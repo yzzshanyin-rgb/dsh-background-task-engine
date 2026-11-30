@@ -1,6 +1,7 @@
 # dsh-background-task-engine
 
-[![npm](https://img.shields.io/npm/v/dsh-background-task-engine)](https://www.npmjs.com/package/dsh-background-task-engine)
+[![GitHub Release](https://img.shields.io/github/v/release/yzzshanyin-rgb/dsh-background-task-engine?label=GitHub%20Release)](https://github.com/yzzshanyin-rgb/dsh-background-task-engine/releases/latest)
+[![npm latest](https://img.shields.io/npm/v/dsh-background-task-engine?label=npm%20latest)](https://www.npmjs.com/package/dsh-background-task-engine)
 [![license](https://img.shields.io/github/license/yzzshanyin-rgb/dsh-background-task-engine)](LICENSE)
 
 **English | [中文](README.md)**
