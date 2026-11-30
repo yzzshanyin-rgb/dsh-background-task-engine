@@ -225,22 +225,38 @@ unexpected failure is never reported as a misleading PRD code.
 - Scheduling is bound to the creating Session, so a scheduled run executes in the
   Session that owns the task.
 
-### Deployment model and known boundary
+### Deployment model and access boundary
 
-**This plugin is designed for a single local user.** The board reads tasks through local
-HTTP routes on the host `ctx.webServer`, and the host does **not** authenticate those static
-routes per request (its authentication layer covers only the RPC gateway). Therefore:
+**This plugin is designed for a single local user.** The board reads tasks through local HTTP
+routes on the host `ctx.webServer`.
 
-- The routes are reachable from this machine only: `ctx.webServer` refuses to bind a wildcard
-  address and accepts one concrete local interface.
-- **The Session id is a data selector, not a verified identity.** The board passes the Session
-  of the page it runs in and the server filters by it; the server neither has nor proves that
-  the caller *is* that Session — any local process can build the same request.
-- So **do not** deploy this plugin as a shared multi-user instance or expose it publicly. In such
-  a deployment the board routes provide no access isolation; isolation is enforced at the tool
-  layer only (`task_*` resolve the Session from `exec.agent.session.id`, which cannot be forged).
-- The hint at the bottom of the board panel and `deploymentModel` / `sessionVerified: false` in
-  `/status` are this boundary declaring itself — not a security problem that has been solved.
+The host does not put plugin-registered routes behind its RPC admission layer
+(`connection.admit` / `requestRejection`), so these routes get no DSH peer authentication. The
+plugin adds its own same-origin fence in front of every handler:
+
+- `Sec-Fetch-Site: cross-site` is refused outright. The browser sets that header and a page cannot
+  forge it, which is what stops "you have some site open, it POSTs to the local plugin" CSRF.
+- A present `Origin` must match this listener's `Host`, and `Host` must be a loopback address (or
+  the host's configured bind address), so DNS rebinding cannot reach it either.
+- Past the fence there is still no identity: **the Session id is a data selector, not a verified
+  identity**. The board passes the Session of the page it runs in and the server filters by it;
+  any local process (curl, a script) can build the same request.
+
+So the boundary is:
+
+| Scenario | Result |
+|---|---|
+| Another website in the browser calls a board route | refused (fence + cross-site header) |
+| Local curl / a local script builds the request | **allowed** (no identity check) |
+| Another Session's taskId | 404 `TASK_NOT_FOUND`, identical to absent |
+| Public or shared multi-user deployment | **not supported** — do not deploy this way |
+
+`/status` reports `boardFence: 'same-origin'`, `boardAuthenticated: false` and
+`deploymentModel: 'local-single-user'` so the boundary is stated rather than left to be guessed.
+The board panel shows the same note at its foot.
+
+The tool layer is unaffected: `task_*` resolve the Session from `exec.agent.session.id`, which is
+host-injected and cannot be forged by a model.
 
 If a future host supplies a trustworthy peer identity for static routes, the board should derive
 the Session from it instead of trusting a query parameter.

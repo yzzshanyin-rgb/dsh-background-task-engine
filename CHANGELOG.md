@@ -4,6 +4,33 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.6] - 2026-11-30
+
+安全修复：看板路由可被任意网页调用。此问题由 DSHMarket 维护者在合并投稿时指出
+（PR #19207 评论），本轮在合并该反馈后发布新版。
+
+### Security
+
+- **看板 HTTP 路由缺少同源拦截（CSRF）**。宿主不会把插件注册的 `webServer` 路由纳入它的
+  RPC 准入层，而插件此前只校验了 `session` 查询参数，因此浏览器里打开的任意网页都能向
+  `http://127.0.0.1:<port>/dsh-background-task/api/action` 发起请求，用用户的浏览器暂停、
+  恢复或归档任务。已复现：带 `Origin: https://evil.example`、`Sec-Fetch-Site: cross-site`、
+  伪造 `Host` 的请求此前全部返回 200。
+- 现在每个处理器之前执行 `admissionVerdict()`：`Sec-Fetch-Site: cross-site` 一律拒绝；
+  带 `Origin` 时必须与本监听 `Host` 同源；`Host` 必须是回环地址或宿主配置的绑定地址
+  （挡 DNS rebinding）。拒绝时返回 403 `TASK_PERMISSION_DENIED`。
+- `/status` 与 `task_engine_status` 增加 `boardFence` / `boardAuthenticated` 字段，
+  如实说明「有同源拦截、但没有 DSH 对等认证」。
+
+### Changed
+
+- `engines.dsh` 收紧为 `>=0.2.2-rc.3`（宿主基线未变，但去掉了此前 README 里「更高版本理论兼容」的模糊表述）。
+
+### Tests
+
+- 173 项（+6）：跨站 `Sec-Fetch-Site` 被拒、异源 `Origin` 被拒、同源请求放行、
+  非回环 `Host` 被拒、跨站写操作被拒且任务未被改动，以及 `admissionVerdict` 的边界矩阵。
+
 ## [1.2.5] - 2026-11-30
 
 恢复、对账与历史查询的加固版。接口、存储 schema 与错误码均未变，可安全替换 1.2.4。

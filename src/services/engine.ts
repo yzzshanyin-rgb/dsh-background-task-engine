@@ -71,6 +71,7 @@ export class TaskEngine {
   private tasks?: TaskService
   private runs?: RunService
   private initError?: TaskEngineError
+  private boardFence = false
   private disposed = false
 
   private readonly diagnostics: EngineDiagnostics = {
@@ -212,6 +213,16 @@ export class TaskEngine {
   get repository(): Repository {
     if (!this.repo) throw new TaskEngineError('TASK_STORAGE_ERROR', '插件尚未完成存储初始化')
     return this.repo
+  }
+
+  /** True when board routes are protected by the same-origin fence. */
+  get boardFenceActive(): boolean {
+    return this.boardFence
+  }
+
+  /** Set by the plugin entry once the routes are registered behind the fence. */
+  markBoardFenceActive(): void {
+    this.boardFence = true
   }
 
   get startupError(): TaskEngineError | undefined {

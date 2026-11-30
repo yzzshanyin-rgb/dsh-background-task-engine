@@ -4,7 +4,10 @@
  * The board lives in the DSH Web/Desktop page, so it talks to the plugin over
  * the host's own `webServer` — the same channel dshmarket and dsh-context use.
  *
- * Two rules shape this file:
+ * Three rules shape this file:
+ *   - every request passes a same-origin fence before any work happens. The host
+ *     does not gate plugin routes with its RPC admission layer, so a route that
+ *     skipped this would be callable by any web page the user has open.
  *   - the session is the *only* authority: every query is filtered by the
  *     `session` the page supplies, and no endpoint lists sessions. A caller
  *     cannot reach another session's tasks by guessing a task id, because the
@@ -26,13 +29,112 @@ interface WebServerLike {
   register(route: { kind: 'exact' | 'prefix'; path: string; handler: (req: any, res: any) => unknown }): () => void
 }
 
-export function registerUiRoutes(ctx: HostContextLike, engine: () => TaskEngine): void {
+/**
+ * Decide whether a request may touch plugin data.
+ *
+ * The host applies its Host/Origin fence to the RPC gateway, not to routes a
+ * plugin registers, so this repeats the parts that matter for a local board:
+ *
+ *  - `Sec-Fetch-Site: cross-site` is refused outright: that header is set by the
+ *    browser and cannot be forged by the page that triggers the request.
+ *  - a present `Origin` must be this listener's own authority. That is what stops
+ *    a page on another site from POSTing to `/action` with the user's cookies.
+ *  - `Host` must be a loopback literal (or the configured bind host), so a DNS
+ *    rebinding attack cannot make the board answer for an attacker-controlled name.
+ *
+ * A request without `Origin` (curl, a native client, a same-origin navigation) is
+ * allowed when its Host passes, matching how the host treats its own routes.
+ */
+export interface AdmissionInput {
+  headers: Record<string, string | string[] | undefined>
+  allowedHosts?: readonly string[]
+}
+
+export type AdmissionVerdict = { ok: true } | { ok: false; status: number; reason: string }
+
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) return value[0]
+  return undefined
+}
+
+/** `host[:port]` → lowercase hostname, tolerating IPv6 brackets. */
+function hostnameOf(authority: string): string | undefined {
+  const trimmed = authority.trim()
+  if (trimmed === '') return undefined
+  if (trimmed.startsWith('[')) {
+    const close = trimmed.indexOf(']')
+    if (close === -1) return undefined
+    return trimmed.slice(0, close + 1).toLowerCase()
+  }
+  const colon = trimmed.lastIndexOf(':')
+  return (colon === -1 ? trimmed : trimmed.slice(0, colon)).toLowerCase()
+}
+
+function isLoopbackName(name: string | undefined): boolean {
+  if (name === undefined) return false
+  if (LOOPBACK_HOSTNAMES.has(name)) return true
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name)
+}
+
+export function admissionVerdict(request: AdmissionInput): AdmissionVerdict {
+  const host = headerValue(request.headers.host)
+  if (host === undefined || host.trim() === '') return { ok: false, status: 400, reason: '缺少 Host 头' }
+  const hostName = hostnameOf(host)
+  const allowed = request.allowedHosts ?? []
+  const hostAllowed = isLoopbackName(hostName)
+    || allowed.some((entry) => entry.trim().toLowerCase() === host.trim().toLowerCase())
+
+  if (headerValue(request.headers['sec-fetch-site']) === 'cross-site') {
+    return { ok: false, status: 403, reason: '拒绝跨站请求' }
+  }
+  const origin = headerValue(request.headers.origin)
+  if (origin !== undefined && origin !== '') {
+    let originHost: string
+    try {
+      originHost = new URL(origin).host.toLowerCase()
+    } catch {
+      return { ok: false, status: 403, reason: 'Origin 无法解析' }
+    }
+    if (originHost !== host.trim().toLowerCase()) {
+      return { ok: false, status: 403, reason: 'Origin 与 Host 不一致' }
+    }
+  }
+  if (!hostAllowed) {
+    return { ok: false, status: 403, reason: 'Host 不是本机回环地址' }
+  }
+  return { ok: true }
+}
+
+export function registerUiRoutes(
+  ctx: HostContextLike,
+  engine: () => TaskEngine,
+  onRegistered?: (active: boolean) => void,
+): void {
   const inject = (ctx as unknown as { inject?: (deps: string[], cb: (scoped: any) => void) => unknown }).inject
   if (typeof inject !== 'function') return
   inject.call(ctx, ['webServer'], (scoped: HostContextLike & { webServer?: WebServerLike }) => {
     const server = scoped.webServer
     if (!server || typeof server.register !== 'function') return
     const disposers: Array<() => void> = []
+    const allowedHosts = (() => {
+      const configured = (scoped as unknown as { webServer?: { host?: string } }).webServer?.host
+      return typeof configured === 'string' && configured !== '' ? [configured] : []
+    })()
+    /** Every handler reaches the engine only through here. */
+    const guard = (handler: (req: any, res: any) => Promise<void>) => async (req: any, res: any): Promise<void> => {
+      const verdict = admissionVerdict({ headers: req?.headers ?? {}, allowedHosts })
+      if (!verdict.ok) {
+        writeJson(res, verdict.status, {
+          success: false,
+          error: { code: 'TASK_PERMISSION_DENIED', message: verdict.reason, retryable: false },
+        })
+        return
+      }
+      await handler(req, res)
+    }
     const routes: Array<{ path: string; handler: (req: any, res: any) => Promise<void> }> = [
       { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine) },
       { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
@@ -42,11 +144,12 @@ export function registerUiRoutes(ctx: HostContextLike, engine: () => TaskEngine)
     ]
     for (const route of routes) {
       try {
-        disposers.push(server.register({ kind: 'exact', path: route.path, handler: route.handler }))
+        disposers.push(server.register({ kind: 'exact', path: route.path, handler: guard(route.handler) }))
       } catch (error) {
         ctx.logger?.warn?.(`[background-task-engine] 注册 UI 路由 ${route.path} 失败：${String(error)}`)
       }
     }
+    onRegistered?.(disposers.length > 0)
     scoped.effect?.(() => () => {
       for (const dispose of disposers) {
         try {
@@ -81,6 +184,11 @@ function statusRoute(engine: () => TaskEngine) {
         // verified identity. Saying so in the payload keeps the UI honest.
         deploymentModel: 'local-single-user',
         sessionVerified: false,
+        // Say plainly what the routes rely on: they are fenced to this listener's
+        // own origin, which stops other web pages, but they still carry no DSH
+        // peer authentication of their own.
+        boardFence: 'same-origin',
+        boardAuthenticated: false,
       }
     })
   }

@@ -59,6 +59,7 @@ export declare class TaskEngine {
     private tasks?;
     private runs?;
     private initError?;
+    private boardFence;
     private disposed;
     private readonly diagnostics;
     constructor(ctx: HostContextLike, config: EngineConfig, now?: () => string);
@@ -70,6 +71,10 @@ export declare class TaskEngine {
     /** TaskService may be used for schedule-only operations; storage must be ready. */
     get scheduleAdapter(): ScheduleAdapter;
     get repository(): Repository;
+    /** True when board routes are protected by the same-origin fence. */
+    get boardFenceActive(): boolean;
+    /** Set by the plugin entry once the routes are registered behind the fence. */
+    markBoardFenceActive(): void;
     get startupError(): TaskEngineError | undefined;
     /**
      * Diagnostics for one caller.

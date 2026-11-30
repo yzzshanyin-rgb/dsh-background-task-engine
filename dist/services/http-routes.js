@@ -4,7 +4,10 @@
  * The board lives in the DSH Web/Desktop page, so it talks to the plugin over
  * the host's own `webServer` — the same channel dshmarket and dsh-context use.
  *
- * Two rules shape this file:
+ * Three rules shape this file:
+ *   - every request passes a same-origin fence before any work happens. The host
+ *     does not gate plugin routes with its RPC admission layer, so a route that
+ *     skipped this would be callable by any web page the user has open.
  *   - the session is the *only* authority: every query is filtered by the
  *     `session` the page supplies, and no endpoint lists sessions. A caller
  *     cannot reach another session's tasks by guessing a task id, because the
@@ -16,7 +19,65 @@ import { TaskEngineError, toErrorPayload } from '../errors.js';
 import { HEALTH_LABELS, runHealth } from '../domain/state.js';
 import { describeNextRun } from './schedule-adapter.js';
 export const ROUTE_PREFIX = '/dsh-background-task/api';
-export function registerUiRoutes(ctx, engine) {
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+function headerValue(value) {
+    if (typeof value === 'string')
+        return value;
+    if (Array.isArray(value))
+        return value[0];
+    return undefined;
+}
+/** `host[:port]` → lowercase hostname, tolerating IPv6 brackets. */
+function hostnameOf(authority) {
+    const trimmed = authority.trim();
+    if (trimmed === '')
+        return undefined;
+    if (trimmed.startsWith('[')) {
+        const close = trimmed.indexOf(']');
+        if (close === -1)
+            return undefined;
+        return trimmed.slice(0, close + 1).toLowerCase();
+    }
+    const colon = trimmed.lastIndexOf(':');
+    return (colon === -1 ? trimmed : trimmed.slice(0, colon)).toLowerCase();
+}
+function isLoopbackName(name) {
+    if (name === undefined)
+        return false;
+    if (LOOPBACK_HOSTNAMES.has(name))
+        return true;
+    return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name);
+}
+export function admissionVerdict(request) {
+    const host = headerValue(request.headers.host);
+    if (host === undefined || host.trim() === '')
+        return { ok: false, status: 400, reason: '缺少 Host 头' };
+    const hostName = hostnameOf(host);
+    const allowed = request.allowedHosts ?? [];
+    const hostAllowed = isLoopbackName(hostName)
+        || allowed.some((entry) => entry.trim().toLowerCase() === host.trim().toLowerCase());
+    if (headerValue(request.headers['sec-fetch-site']) === 'cross-site') {
+        return { ok: false, status: 403, reason: '拒绝跨站请求' };
+    }
+    const origin = headerValue(request.headers.origin);
+    if (origin !== undefined && origin !== '') {
+        let originHost;
+        try {
+            originHost = new URL(origin).host.toLowerCase();
+        }
+        catch {
+            return { ok: false, status: 403, reason: 'Origin 无法解析' };
+        }
+        if (originHost !== host.trim().toLowerCase()) {
+            return { ok: false, status: 403, reason: 'Origin 与 Host 不一致' };
+        }
+    }
+    if (!hostAllowed) {
+        return { ok: false, status: 403, reason: 'Host 不是本机回环地址' };
+    }
+    return { ok: true };
+}
+export function registerUiRoutes(ctx, engine, onRegistered) {
     const inject = ctx.inject;
     if (typeof inject !== 'function')
         return;
@@ -25,6 +86,22 @@ export function registerUiRoutes(ctx, engine) {
         if (!server || typeof server.register !== 'function')
             return;
         const disposers = [];
+        const allowedHosts = (() => {
+            const configured = scoped.webServer?.host;
+            return typeof configured === 'string' && configured !== '' ? [configured] : [];
+        })();
+        /** Every handler reaches the engine only through here. */
+        const guard = (handler) => async (req, res) => {
+            const verdict = admissionVerdict({ headers: req?.headers ?? {}, allowedHosts });
+            if (!verdict.ok) {
+                writeJson(res, verdict.status, {
+                    success: false,
+                    error: { code: 'TASK_PERMISSION_DENIED', message: verdict.reason, retryable: false },
+                });
+                return;
+            }
+            await handler(req, res);
+        };
         const routes = [
             { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine) },
             { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
@@ -34,12 +111,13 @@ export function registerUiRoutes(ctx, engine) {
         ];
         for (const route of routes) {
             try {
-                disposers.push(server.register({ kind: 'exact', path: route.path, handler: route.handler }));
+                disposers.push(server.register({ kind: 'exact', path: route.path, handler: guard(route.handler) }));
             }
             catch (error) {
                 ctx.logger?.warn?.(`[background-task-engine] 注册 UI 路由 ${route.path} 失败：${String(error)}`);
             }
         }
+        onRegistered?.(disposers.length > 0);
         scoped.effect?.(() => () => {
             for (const dispose of disposers) {
                 try {
@@ -73,6 +151,11 @@ function statusRoute(engine) {
                 // verified identity. Saying so in the payload keeps the UI honest.
                 deploymentModel: 'local-single-user',
                 sessionVerified: false,
+                // Say plainly what the routes rely on: they are fenced to this listener's
+                // own origin, which stops other web pages, but they still carry no DSH
+                // peer authentication of their own.
+                boardFence: 'same-origin',
+                boardAuthenticated: false,
             };
         });
     };

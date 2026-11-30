@@ -84,6 +84,7 @@ export function createEngineTools(engine) {
             runCount: { type: 'integer' },
             schemaVersion: { type: 'integer' },
             integrityStatus: { type: 'string', enum: ['ok', 'issues', 'unknown'] },
+            boardFence: { type: 'string', enum: ['same-origin', 'none'] },
             integrityIssues: { type: 'array', items: { type: 'object', additionalProperties: true } },
             lastRecoveryScanAt: { type: 'string' },
             lastPruneAt: { type: 'string' },
@@ -105,6 +106,7 @@ export function createEngineTools(engine) {
                 `运行：活动 ${String(record.activeRunCount ?? 0)} · 阻塞 ${String(record.blockedRunCount ?? 0)} · 中断 ${String(record.interruptedRunCount ?? 0)}`,
                 `数据：任务 ${String(record.taskCount ?? 0)} · 运行 ${String(record.runCount ?? 0)} · schemaVersion ${String(record.schemaVersion ?? '')}`,
                 `完整性：${String(record.integrityStatus ?? 'unknown')}`,
+                `看板路由：同源拦截 ${record.boardFence === 'same-origin' ? '已启用' : '未启用'}（无 DSH 对等认证）`,
             ];
             if (record.lastRecoveryScanAt !== undefined)
                 lines.push(`最近恢复扫描：${String(record.lastRecoveryScanAt)}`);

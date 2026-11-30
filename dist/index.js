@@ -60,7 +60,10 @@ export function apply(ctx, rawConfig) {
     registerTools(tools, () => engine);
     // The task board reads through the plugin's own HTTP routes (1.2.0 §6); when
     // the host has no webServer the board is simply absent, tools unaffected.
-    registerUiRoutes(ctx, () => engine);
+    registerUiRoutes(ctx, () => engine, (active) => {
+        if (active)
+            engine.markBoardFenceActive();
+    });
     ctx.effect?.(() => () => {
         void engine.dispose();
     });

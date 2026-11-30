@@ -45,7 +45,7 @@ function createServer(): {
 async function call(
   routes: Map<string, (req: unknown, res: unknown) => Promise<void>>,
   path: string,
-  options: { method?: string; body?: unknown } = {},
+  options: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
 ): Promise<Reply> {
   const handler = routes.get(`${ROUTE_PREFIX}${path.split('?')[0]}`)
   if (handler === undefined) throw new Error(`未注册路由 ${path}`)
@@ -53,6 +53,7 @@ async function call(
   const req = {
     method: options.method ?? 'GET',
     url: `${ROUTE_PREFIX}${path}`,
+    headers: { host: '127.0.0.1:62070', ...(options.headers ?? {}) },
     async *[Symbol.asyncIterator]() {
       if (bodyText !== '') yield Buffer.from(bodyText)
     },
@@ -208,5 +209,79 @@ describe('board routes', () => {
     const other = await call(routes, `/status?session=${SESSION_B}`)
     expect(other.body).toMatchObject({ activeRunCount: 0 })
     await engine.dispose()
+  })
+})
+
+describe('same-origin fence', () => {
+  // The host does not gate plugin routes, so this fence is the only thing that
+  // stops a page on another site from driving the board with the user's browser.
+  it('refuses a cross-site fetch even when the Host looks local', async () => {
+    const { routes, engine } = await build()
+    const reply = await call(routes, `/tasks?session=${SESSION_A}`, {
+      headers: { 'sec-fetch-site': 'cross-site' },
+    })
+    expect(reply.status).toBe(403)
+    expect((reply.body.error as { code: string }).code).toBe('TASK_PERMISSION_DENIED')
+    await engine.dispose()
+  })
+
+  it('refuses an Origin that is not this listener', async () => {
+    const { routes, engine } = await build()
+    const reply = await call(routes, `/tasks?session=${SESSION_A}`, {
+      headers: { origin: 'https://evil.example' },
+    })
+    expect(reply.status).toBe(403)
+    await engine.dispose()
+  })
+
+  it('accepts the same-origin request the real page makes', async () => {
+    const { routes, engine } = await build()
+    const reply = await call(routes, `/tasks?session=${SESSION_A}`, {
+      headers: { origin: 'http://127.0.0.1:62070', host: '127.0.0.1:62070' },
+    })
+    expect(reply.status).toBe(200)
+    await engine.dispose()
+  })
+
+  it('refuses a Host that is not loopback, so DNS rebinding cannot reach it', async () => {
+    const { routes, engine } = await build()
+    const reply = await call(routes, `/tasks?session=${SESSION_A}`, {
+      headers: { host: 'attacker.example:62070' },
+    })
+    expect(reply.status).toBe(403)
+    await engine.dispose()
+  })
+
+  it('refuses a writable action from another origin', async () => {
+    const { routes, engine, taskId } = await build()
+    const reply = await call(routes, '/action', {
+      method: 'POST',
+      body: { session: SESSION_A, taskId, action: 'archive' },
+      headers: { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+    })
+    expect(reply.status).toBe(403)
+    // The task is untouched.
+    const detail = await call(routes, `/task?session=${SESSION_A}&taskId=${taskId}`)
+    expect(detail.status).toBe(200)
+    expect((detail.body.task as { status: string }).status).toBe('active')
+    await engine.dispose()
+  })
+})
+
+describe('admissionVerdict', () => {
+  it('treats a bare request as same-origin but still requires a loopback Host', async () => {
+    const { admissionVerdict } = await import('../../src/services/http-routes.js')
+    expect(admissionVerdict({ headers: { host: '127.0.0.1:62070' } })).toEqual({ ok: true })
+    expect(admissionVerdict({ headers: { host: 'localhost:62070' } })).toEqual({ ok: true })
+    expect(admissionVerdict({ headers: { host: '[::1]:62070' } })).toEqual({ ok: true })
+    expect(admissionVerdict({ headers: {} })).toMatchObject({ ok: false, status: 400 })
+    expect(admissionVerdict({ headers: { host: 'example.com' } })).toMatchObject({ ok: false, status: 403 })
+    expect(admissionVerdict({ headers: { host: '127.0.0.1:1', origin: 'https://evil.example' } }))
+      .toMatchObject({ ok: false, status: 403 })
+    expect(admissionVerdict({ headers: { host: '127.0.0.1:1', 'sec-fetch-site': 'cross-site' } }))
+      .toMatchObject({ ok: false, status: 403 })
+    // A configured non-loopback bind address is admitted by exact match.
+    expect(admissionVerdict({ headers: { host: '10.0.0.7:62070' }, allowedHosts: ['10.0.0.7:62070'] }))
+      .toEqual({ ok: true })
   })
 })
