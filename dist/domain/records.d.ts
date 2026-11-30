@@ -728,7 +728,11 @@ export declare const scheduleOpRecordSchema: z.ZodObject<{
     scheduleId: z.ZodOptional<z.ZodString>;
     action: z.ZodEnum<["create", "update", "pause", "resume", "delete"]>;
     status: z.ZodEnum<["pending", "processing", "succeeded", "failed", "reconciling"]>;
-    /** Timing the operation was asked to install, replayed by reconciliation. */
+    /** Local revision when the request was issued. Older rows have no revision proof. */
+    taskRevision: z.ZodOptional<z.ZodNumber>;
+    /** A coupled task update or archive must be retried by its original caller. */
+    taskStatus: z.ZodOptional<z.ZodEnum<["active", "paused", "archived"]>>;
+    /** Timing the operation was asked to install. */
     timing: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
     createdAt: z.ZodString;
     updatedAt: z.ZodString;
@@ -746,6 +750,8 @@ export declare const scheduleOpRecordSchema: z.ZodObject<{
     scheduleId?: string | undefined;
     timing?: Record<string, unknown> | undefined;
     lastError?: string | undefined;
+    taskRevision?: number | undefined;
+    taskStatus?: "active" | "paused" | "archived" | undefined;
     reconciledAt?: string | undefined;
 }, {
     status: "succeeded" | "failed" | "pending" | "processing" | "reconciling";
@@ -758,6 +764,8 @@ export declare const scheduleOpRecordSchema: z.ZodObject<{
     scheduleId?: string | undefined;
     timing?: Record<string, unknown> | undefined;
     lastError?: string | undefined;
+    taskRevision?: number | undefined;
+    taskStatus?: "active" | "paused" | "archived" | undefined;
     reconciledAt?: string | undefined;
 }>;
 export type ScheduleOpRecord = z.infer<typeof scheduleOpRecordSchema>;

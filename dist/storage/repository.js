@@ -7,6 +7,7 @@
  * someone else, which is also what stops the tools from being an existence
  * oracle.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { TaskEngineError, invalidArguments } from '../errors.js';
 import { TABLES, activeRunRecordSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, } from '../domain/records.js';
 import { runTransitionProblem, stepTransitionProblem } from '../domain/state.js';
@@ -251,6 +252,7 @@ export class Repository {
             idempotencyKey: input.key,
             ownerSessionId: input.ownerSessionId,
             state: 'reserved',
+            runId: input.runId,
             createdAt: input.at,
             updatedAt: input.at,
         });
@@ -281,9 +283,10 @@ export class Repository {
             startedAt: run.startedAt,
             leaseExpiresAt: run.leaseExpiresAt,
         });
-        if (this.activeRuns.get(run.runId) === undefined)
+        const existing = this.activeRuns.get(run.runId);
+        if (existing === undefined)
             await this.activeRuns.put(run.runId, row);
-        else
+        else if (!isDeepStrictEqual(activeRunRecordSchema.parse(existing), row))
             await this.activeRuns.update(run.runId, () => row);
     }
     async removeActiveRun(runId) {
@@ -307,9 +310,10 @@ export class Repository {
             status: run.status,
             startedAt: run.startedAt,
         });
-        if (this.runIndex.get(key) === undefined)
+        const existing = this.runIndex.get(key);
+        if (existing === undefined)
             await this.runIndex.put(key, row);
-        else
+        else if (!isDeepStrictEqual(existing, row))
             await this.runIndex.update(key, () => row);
     }
     async deleteRunIndex(run) {
@@ -326,23 +330,40 @@ export class Repository {
      */
     listRunIndexByTask(taskId, options) {
         const prefix = `${taskId}/`;
-        const all = [...this.runIndex.entries()]
-            .filter(([key]) => key.startsWith(prefix))
-            .map(([, row]) => row)
-            .sort((a, b) => (a.startedAt === b.startedAt ? (a.runId < b.runId ? 1 : -1) : (a.startedAt < b.startedAt ? 1 : -1)));
-        // A status write can reach the run before its index row. Always filter
-        // against the run so pages also work with indexes written by older versions.
-        const filtered = all.filter((row) => {
-            const run = this.runs.get(row.runId);
-            return run !== undefined && (options.status === undefined || run.status === options.status);
-        });
         const before = options.before;
-        const paged = before === undefined
-            ? filtered
-            : filtered.filter((row) => row.startedAt < before.startedAt
-                || (row.startedAt === before.startedAt && row.runId < before.runId));
-        const rows = paged.slice(0, options.limit);
-        return { rows, hasMore: paged.length > rows.length };
+        // One pass: keep only this task's keys that sort after the cursor. Collecting
+        // straight into the candidate list avoids materializing every index entry
+        // and sorting rows the page will never show.
+        const candidates = [];
+        for (const [key, row] of this.runIndex.entries()) {
+            if (!key.startsWith(prefix))
+                continue;
+            if (before !== undefined && !(row.startedAt < before.startedAt
+                || (row.startedAt === before.startedAt && row.runId < before.runId)))
+                continue;
+            candidates.push(row);
+        }
+        candidates.sort((a, b) => (a.startedAt === b.startedAt
+            ? (a.runId < b.runId ? 1 : -1)
+            : (a.startedAt < b.startedAt ? 1 : -1)));
+        // A status write can reach the run before its index row, so the run stays the
+        // authority. A status filter needs every candidate resolved; an unfiltered
+        // page only needs the window it returns, which keeps the common case cheap.
+        const rows = [];
+        let hasMore = false;
+        for (const row of candidates) {
+            if (rows.length === options.limit) {
+                hasMore = true;
+                break;
+            }
+            const run = this.runs.get(row.runId);
+            if (run === undefined)
+                continue;
+            if (options.status !== undefined && run.status !== options.status)
+                continue;
+            rows.push(row);
+        }
+        return { rows, hasMore };
     }
     // -------------------------------------------------------------------------
     // Schedule journal
@@ -362,7 +383,7 @@ export class Repository {
         return taskId === undefined ? rows : rows.filter((row) => row.taskId === taskId);
     }
     listUnsettledScheduleOps() {
-        return this.listScheduleOps().filter((row) => row.status !== 'succeeded');
+        return this.listScheduleOps().filter((row) => row.status !== 'succeeded' && !(row.status === 'failed' && row.reconciledAt !== undefined));
     }
     // -------------------------------------------------------------------------
     // Meta

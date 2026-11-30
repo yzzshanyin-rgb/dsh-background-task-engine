@@ -17,6 +17,8 @@ import { buildSchedulePrompt } from '../prompt/guidance.js';
 import { isOlderThanMinutes } from '../utils/time.js';
 import { DEFAULT_TIME_ZONE, buildWallClockRrule, describeNextOccurrence, requireTimeZone, } from './schedule-time.js';
 const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+/** Lowest interval the host Schedule accepts, in seconds. */
+export const MIN_EVERY_SECONDS = 60;
 function pad(value) {
     return String(value).padStart(2, '0');
 }
@@ -36,9 +38,9 @@ function assertIntegerInRange(value, min, max, field) {
  * input problem, so it surfaces as the documented arguments error rather than
  * an internal one.
  */
-function wallClockRuleOrThrow(timeZone, hour, minute, weeklyDay) {
+function wallClockRuleOrThrow(timeZone, hour, minute, now, weeklyDay) {
     try {
-        return buildWallClockRrule(timeZone ?? DEFAULT_TIME_ZONE, hour, minute, weeklyDay);
+        return buildWallClockRrule(timeZone ?? DEFAULT_TIME_ZONE, hour, minute, weeklyDay, now);
     }
     catch (error) {
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', error instanceof Error ? error.message : String(error));
@@ -62,20 +64,23 @@ export function describeNextRun(timing, now = new Date()) {
     }
     return undefined;
 }
-export function toHostTiming(input) {
+export function toHostTiming(input, now = new Date()) {
     switch (input.kind) {
         case 'at': {
             const millis = Date.parse(input.at);
             if (!Number.isFinite(millis)) {
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'at 必须是可解析的 RFC3339 时间，例如 2026-12-01T09:00:00+08:00');
             }
-            if (millis < Date.now() - 60_000) {
+            if (millis < now.getTime() - 60_000) {
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'at 必须晚于当前时间');
             }
             return { kind: 'at', at: new Date(millis).toISOString() };
         }
         case 'every': {
-            const seconds = assertIntegerInRange(input.everySeconds, 30, 30 * 24 * 3600, 'everySeconds');
+            // The host's own record decoder refuses `everySeconds < 60`, so anything
+            // lower is rejected here with an argument error instead of a wrapped
+            // TASK_SCHEDULE_FAILED after the call.
+            const seconds = assertIntegerInRange(input.everySeconds, MIN_EVERY_SECONDS, 30 * 24 * 3600, 'everySeconds');
             return { kind: 'every', every_seconds: seconds };
         }
         case 'rrule': {
@@ -99,14 +104,14 @@ export function toHostTiming(input) {
         case 'daily': {
             const hour = assertIntegerInRange(input.hour, 0, 23, 'hour');
             const minute = assertIntegerInRange(input.minute, 0, 59, 'minute');
-            const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute);
+            const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute, now);
             return { kind: 'rrule', rrule };
         }
         case 'weekly': {
             const dayOfWeek = assertIntegerInRange(input.dayOfWeek, 0, 6, 'dayOfWeek');
             const hour = assertIntegerInRange(input.hour, 0, 23, 'hour');
             const minute = assertIntegerInRange(input.minute, 0, 59, 'minute');
-            const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute, dayOfWeek);
+            const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute, now, dayOfWeek);
             return { kind: 'rrule', rrule };
         }
         default:
@@ -137,24 +142,29 @@ export function describeTiming(timing) {
     }
 }
 export class ScheduleAdapter {
-    schedule;
+    source;
     log;
-    constructor(schedule, log) {
-        this.schedule = schedule;
+    constructor(source, log) {
+        this.source = source;
         this.log = log;
     }
+    get schedule() {
+        const service = typeof this.source === 'function' ? this.source() : this.source;
+        return typeof service?.create === 'function' && typeof service.edit === 'function' ? service : undefined;
+    }
     get available() {
-        return typeof this.schedule?.create === 'function' && typeof this.schedule?.edit === 'function';
+        return this.schedule !== undefined;
     }
     require() {
-        if (!this.available || !this.schedule) {
+        const schedule = this.schedule;
+        if (!schedule) {
             throw new TaskEngineError('TASK_SCHEDULE_UNAVAILABLE', '当前宿主未挂载 Schedule 能力，定时任务不可用；手动任务仍可正常执行');
         }
-        return this.schedule;
+        return schedule;
     }
     async create(input) {
         const schedule = this.require();
-        const hostTiming = toHostTiming(input.timing);
+        const hostTiming = toHostTiming(input.timing, input.now);
         const title = `后台任务 · ${input.taskTitle}`.slice(0, 120);
         const prompt = buildSchedulePrompt({ taskId: input.taskId, taskTitle: input.taskTitle });
         try {
@@ -177,7 +187,7 @@ export class ScheduleAdapter {
         const schedule = this.require();
         const patch = {};
         if (input.patch.timing)
-            patch.timing = toHostTiming(input.patch.timing);
+            patch.timing = toHostTiming(input.patch.timing, input.now);
         if (input.patch.title)
             patch.title = input.patch.title.slice(0, 120);
         if (input.patch.prompt)
@@ -213,9 +223,12 @@ export class ScheduleAdapter {
     async view(scheduleId) {
         const schedule = this.require();
         const result = (await schedule.view({ id: scheduleId }));
-        if (result.code === 'schedule_not_found')
+        const code = result.code;
+        if (code === 'schedule_not_found')
             return undefined;
-        return result;
+        if (code || result.id !== scheduleId)
+            throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主未返回可核验的定时规则');
+        return this.withTiming(result);
     }
     /**
      * Every live schedule whose delivery prompt names this task.
@@ -223,17 +236,56 @@ export class ScheduleAdapter {
      * Reconciliation needs this after a crash between "host created the rule" and
      * "we stored its id": the only link left is the prompt we injected.
      */
-    async findByTaskId(taskId) {
+    async findByTaskId(taskId, sessionId) {
         if (!this.available)
             return [];
-        const schedule = this.require();
         try {
-            const result = await schedule.list({ limit: 500 });
-            const items = Array.isArray(result?.items) ? result.items : [];
-            return items.filter((item) => typeof item.prompt === 'string' && item.prompt.includes(taskId));
+            return await this.scanRules((item) => typeof item.prompt === 'string'
+                && item.prompt.split('\n').includes(`task_id_json: ${JSON.stringify(taskId)}`)
+                && item.target?.kind === 'session' && item.target.sessionId === sessionId);
         }
         catch (error) {
             throw this.wrap('读取定时规则列表', error);
+        }
+    }
+    /**
+     * Any rule that mentions this task at all, matched loosely.
+     *
+     * Reconciliation uses it as a second opinion before declaring that a create
+     * never happened: a host that rewrites the prompt would otherwise make a live
+     * rule look absent, and marking the journal row `failed` would invite a
+     * duplicate rule on retry.
+     */
+    async hasTaskHint(taskId, _sessionId) {
+        if (!this.available)
+            return false;
+        try {
+            const matches = await this.scanRules((item) => typeof item.prompt === 'string' && item.prompt.includes(taskId));
+            return matches.length > 0;
+        }
+        catch (error) {
+            throw this.wrap('读取定时规则列表', error);
+        }
+    }
+    /** Page through every host rule; an unreadable page is an error, not an empty answer. */
+    async scanRules(match) {
+        const schedule = this.require();
+        const limit = 500;
+        const matches = [];
+        let offset = 0;
+        while (true) {
+            const page = await schedule.list({ limit, offset });
+            if (!Array.isArray(page?.items))
+                throw new Error('宿主未返回规则列表');
+            for (const item of page.items) {
+                if (match(item))
+                    matches.push(this.withTiming(item));
+            }
+            offset += page.items.length;
+            if (page.total !== undefined ? offset >= page.total : page.items.length < limit)
+                return matches;
+            if (page.items.length === 0 || page.offset !== offset - page.items.length)
+                throw new Error('无法核验完整的宿主规则列表');
         }
     }
     async runNow(scheduleId) {
@@ -247,6 +299,23 @@ export class ScheduleAdapter {
         }
         catch (error) {
             throw this.wrap('立即运行定时规则', error);
+        }
+    }
+    withTiming(entry) {
+        if (entry.timing !== undefined)
+            return entry;
+        // The desktop host exposes rule fields directly on Schedule entries.
+        switch (entry.kind) {
+            case 'at':
+                return { ...entry, timing: { kind: 'at', at: entry.scheduledAt } };
+            case 'every':
+                return { ...entry, timing: { kind: 'every', every_seconds: entry.everySeconds } };
+            case 'rrule':
+                return { ...entry, timing: { kind: 'rrule', rrule: entry.rrule } };
+            case 'cron':
+                return { ...entry, timing: { kind: 'cron', cron: { expression: entry.expression, time_zone: entry.timeZone } } };
+            default:
+                return entry;
         }
     }
     wrap(action, error) {

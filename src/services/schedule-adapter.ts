@@ -36,6 +36,9 @@ export type TimingInput =
 
 const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const
 
+/** Lowest interval the host Schedule accepts, in seconds. */
+export const MIN_EVERY_SECONDS = 60
+
 export interface HostTiming {
   kind: string
   [key: string]: unknown
@@ -67,10 +70,11 @@ function wallClockRuleOrThrow(
   timeZone: string | undefined,
   hour: number,
   minute: number,
+  now: Date,
   weeklyDay?: number,
 ): { rrule: string; firstOccurrence: string } {
   try {
-    return buildWallClockRrule(timeZone ?? DEFAULT_TIME_ZONE, hour, minute, weeklyDay)
+    return buildWallClockRrule(timeZone ?? DEFAULT_TIME_ZONE, hour, minute, weeklyDay, now)
   } catch (error) {
     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', error instanceof Error ? error.message : String(error))
   }
@@ -95,20 +99,23 @@ export function describeNextRun(timing: HostTiming, now: Date = new Date()): str
   return undefined
 }
 
-export function toHostTiming(input: TimingInput): HostTiming {
+export function toHostTiming(input: TimingInput, now = new Date()): HostTiming {
   switch (input.kind) {
     case 'at': {
       const millis = Date.parse(input.at)
       if (!Number.isFinite(millis)) {
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'at 必须是可解析的 RFC3339 时间，例如 2026-12-01T09:00:00+08:00')
       }
-      if (millis < Date.now() - 60_000) {
+      if (millis < now.getTime() - 60_000) {
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'at 必须晚于当前时间')
       }
       return { kind: 'at', at: new Date(millis).toISOString() }
     }
     case 'every': {
-      const seconds = assertIntegerInRange(input.everySeconds, 30, 30 * 24 * 3600, 'everySeconds')
+      // The host's own record decoder refuses `everySeconds < 60`, so anything
+      // lower is rejected here with an argument error instead of a wrapped
+      // TASK_SCHEDULE_FAILED after the call.
+      const seconds = assertIntegerInRange(input.everySeconds, MIN_EVERY_SECONDS, 30 * 24 * 3600, 'everySeconds')
       return { kind: 'every', every_seconds: seconds }
     }
     case 'rrule': {
@@ -132,14 +139,14 @@ export function toHostTiming(input: TimingInput): HostTiming {
     case 'daily': {
       const hour = assertIntegerInRange(input.hour, 0, 23, 'hour')
       const minute = assertIntegerInRange(input.minute, 0, 59, 'minute')
-      const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute)
+      const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute, now)
       return { kind: 'rrule', rrule }
     }
     case 'weekly': {
       const dayOfWeek = assertIntegerInRange(input.dayOfWeek, 0, 6, 'dayOfWeek')
       const hour = assertIntegerInRange(input.hour, 0, 23, 'hour')
       const minute = assertIntegerInRange(input.minute, 0, 59, 'minute')
-      const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute, dayOfWeek)
+      const { rrule } = wallClockRuleOrThrow(input.timeZone, hour, minute, now, dayOfWeek)
       return { kind: 'rrule', rrule }
     }
     default:
@@ -178,22 +185,28 @@ export interface CreateScheduleResult {
 
 export class ScheduleAdapter {
   constructor(
-    private readonly schedule: ScheduleServiceLike | undefined,
+    private readonly source: ScheduleServiceLike | (() => ScheduleServiceLike | undefined) | undefined,
     private readonly log?: { warn(...args: unknown[]): void },
   ) {}
 
+  private get schedule(): ScheduleServiceLike | undefined {
+    const service = typeof this.source === 'function' ? this.source() : this.source
+    return typeof service?.create === 'function' && typeof service.edit === 'function' ? service : undefined
+  }
+
   get available(): boolean {
-    return typeof this.schedule?.create === 'function' && typeof this.schedule?.edit === 'function'
+    return this.schedule !== undefined
   }
 
   private require(): ScheduleServiceLike {
-    if (!this.available || !this.schedule) {
+    const schedule = this.schedule
+    if (!schedule) {
       throw new TaskEngineError(
         'TASK_SCHEDULE_UNAVAILABLE',
         '当前宿主未挂载 Schedule 能力，定时任务不可用；手动任务仍可正常执行',
       )
     }
-    return this.schedule
+    return schedule
   }
 
   async create(input: {
@@ -201,9 +214,10 @@ export class ScheduleAdapter {
     taskTitle: string
     timing: TimingInput
     sessionId: string
+    now?: Date
   }): Promise<CreateScheduleResult> {
     const schedule = this.require()
-    const hostTiming = toHostTiming(input.timing)
+    const hostTiming = toHostTiming(input.timing, input.now)
     const title = `后台任务 · ${input.taskTitle}`.slice(0, 120)
     const prompt = buildSchedulePrompt({ taskId: input.taskId, taskTitle: input.taskTitle })
     try {
@@ -229,10 +243,11 @@ export class ScheduleAdapter {
     scheduleId: string
     patch: { timing?: TimingInput; title?: string; prompt?: string; active?: boolean }
     sessionId: string
+    now?: Date
   }): Promise<ScheduleRecordLike> {
     const schedule = this.require()
     const patch: Record<string, unknown> = {}
-    if (input.patch.timing) patch.timing = toHostTiming(input.patch.timing)
+    if (input.patch.timing) patch.timing = toHostTiming(input.patch.timing, input.now)
     if (input.patch.title) patch.title = input.patch.title.slice(0, 120)
     if (input.patch.prompt) patch.prompt = input.patch.prompt
     if (input.patch.active !== undefined) patch.active = input.patch.active
@@ -271,8 +286,10 @@ export class ScheduleAdapter {
     const result = (await schedule.view({ id: scheduleId })) as
       | ScheduleRecordLike
       | { id: string; code: string }
-    if ((result as { code?: string }).code === 'schedule_not_found') return undefined
-    return result as ScheduleRecordLike
+    const code = (result as { code?: string }).code
+    if (code === 'schedule_not_found') return undefined
+    if (code || result.id !== scheduleId) throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主未返回可核验的定时规则')
+    return this.withTiming(result as ScheduleRecordLike)
   }
 
   /**
@@ -281,15 +298,50 @@ export class ScheduleAdapter {
    * Reconciliation needs this after a crash between "host created the rule" and
    * "we stored its id": the only link left is the prompt we injected.
    */
-  async findByTaskId(taskId: string): Promise<ScheduleRecordLike[]> {
+  async findByTaskId(taskId: string, sessionId: string): Promise<ScheduleRecordLike[]> {
     if (!this.available) return []
-    const schedule = this.require()
     try {
-      const result = await schedule.list({ limit: 500 })
-      const items = Array.isArray(result?.items) ? result.items : []
-      return items.filter((item) => typeof item.prompt === 'string' && item.prompt.includes(taskId))
+      return await this.scanRules((item) => typeof item.prompt === 'string'
+        && item.prompt.split('\n').includes(`task_id_json: ${JSON.stringify(taskId)}`)
+        && item.target?.kind === 'session' && item.target.sessionId === sessionId)
     } catch (error) {
       throw this.wrap('读取定时规则列表', error)
+    }
+  }
+
+  /**
+   * Any rule that mentions this task at all, matched loosely.
+   *
+   * Reconciliation uses it as a second opinion before declaring that a create
+   * never happened: a host that rewrites the prompt would otherwise make a live
+   * rule look absent, and marking the journal row `failed` would invite a
+   * duplicate rule on retry.
+   */
+  async hasTaskHint(taskId: string, _sessionId: string): Promise<boolean> {
+    if (!this.available) return false
+    try {
+      const matches = await this.scanRules((item) => typeof item.prompt === 'string' && item.prompt.includes(taskId))
+      return matches.length > 0
+    } catch (error) {
+      throw this.wrap('读取定时规则列表', error)
+    }
+  }
+
+  /** Page through every host rule; an unreadable page is an error, not an empty answer. */
+  private async scanRules(match: (item: ScheduleRecordLike) => boolean): Promise<ScheduleRecordLike[]> {
+    const schedule = this.require()
+    const limit = 500
+    const matches: ScheduleRecordLike[] = []
+    let offset = 0
+    while (true) {
+      const page = await schedule.list({ limit, offset })
+      if (!Array.isArray(page?.items)) throw new Error('宿主未返回规则列表')
+      for (const item of page.items) {
+        if (match(item)) matches.push(this.withTiming(item))
+      }
+      offset += page.items.length
+      if (page.total !== undefined ? offset >= page.total : page.items.length < limit) return matches
+      if (page.items.length === 0 || page.offset !== offset - page.items.length) throw new Error('无法核验完整的宿主规则列表')
     }
   }
 
@@ -303,6 +355,23 @@ export class ScheduleAdapter {
       return { pending: false, entry: result as ScheduleRecordLike }
     } catch (error) {
       throw this.wrap('立即运行定时规则', error)
+    }
+  }
+
+  private withTiming(entry: ScheduleRecordLike): ScheduleRecordLike {
+    if (entry.timing !== undefined) return entry
+    // The desktop host exposes rule fields directly on Schedule entries.
+    switch (entry.kind) {
+      case 'at':
+        return { ...entry, timing: { kind: 'at', at: entry.scheduledAt } }
+      case 'every':
+        return { ...entry, timing: { kind: 'every', every_seconds: entry.everySeconds } }
+      case 'rrule':
+        return { ...entry, timing: { kind: 'rrule', rrule: entry.rrule } }
+      case 'cron':
+        return { ...entry, timing: { kind: 'cron', cron: { expression: entry.expression, time_zone: entry.timeZone } } }
+      default:
+        return entry
     }
   }
 

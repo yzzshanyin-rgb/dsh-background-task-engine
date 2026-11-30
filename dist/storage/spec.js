@@ -154,11 +154,15 @@ const v2Indexes = {
         const active = table(TABLES.activeRuns);
         const index = table(TABLES.runIndex);
         const wantedIdempotency = new Map();
+        const conflictingKeys = new Set();
         const wantedActive = new Map();
         const wantedIndex = new Map();
         for (const [, run] of runs.entries()) {
             if (run.idempotencyKey !== undefined && run.idempotencyKey !== '') {
-                wantedIdempotency.set(idempotencyKeyOf(run.taskId, run.idempotencyKey), {
+                const key = idempotencyKeyOf(run.taskId, run.idempotencyKey);
+                if (wantedIdempotency.has(key))
+                    conflictingKeys.add(key);
+                wantedIdempotency.set(key, {
                     taskId: run.taskId,
                     key: run.idempotencyKey,
                     owner: run.taskOwnerSessionId,
@@ -189,6 +193,8 @@ const v2Indexes = {
                 await idempotency.delete(key);
         }
         for (const [key, fact] of wantedIdempotency) {
+            if (conflictingKeys.has(key))
+                continue;
             const row = idempotencyRecordSchema.parse({
                 taskId: fact.taskId,
                 idempotencyKey: fact.key,
@@ -258,6 +264,7 @@ export function verifyIntegrity(domain) {
     const idempotency = domain.table(TABLES.idempotency);
     const issues = [];
     const runIds = new Set();
+    const firstRunByKey = new Map();
     // One pass over the step table, bucketed by run: the run loop below must not
     // rescan every step for every run (that is quadratic on the 50k-run dataset).
     const stepsByRun = new Map();
@@ -295,8 +302,27 @@ export function verifyIntegrity(domain) {
         if (index.get(runIndexKey(run.taskId, run.startedAt, run.runId)) === undefined) {
             issues.push({ kind: 'index-drift', severity: 'auto-fixable', runId: run.runId, detail: '缺少按任务的运行索引' });
         }
-        if (run.idempotencyKey !== undefined && run.idempotencyKey !== '' && idempotency.get(idempotencyKeyOf(run.taskId, run.idempotencyKey)) === undefined) {
-            issues.push({ kind: 'idempotency-drift', severity: 'auto-fixable', runId: run.runId, detail: '运行没有幂等键却存在幂等记录' });
+        if (run.idempotencyKey) {
+            const key = idempotencyKeyOf(run.taskId, run.idempotencyKey);
+            const first = firstRunByKey.get(key);
+            if (first) {
+                issues.push({ kind: 'idempotency-drift', severity: 'manual', taskId: run.taskId, runId: run.runId,
+                    detail: `运行 ${run.runId} 的幂等键对应多条运行记录` });
+            }
+            else {
+                firstRunByKey.set(key, run);
+            }
+            const row = idempotency.get(key);
+            if (row?.state !== 'committed' || row.runId !== run.runId || row.ownerSessionId !== run.taskOwnerSessionId) {
+                issues.push({ kind: 'idempotency-drift', severity: row ? 'manual' : 'auto-fixable', taskId: run.taskId, runId: run.runId,
+                    detail: '运行与幂等记录不一致，需核对运行归属及触发记录' });
+            }
+        }
+        for (const stepId of snapshotIds) {
+            if (!runSteps.some(([, step]) => step.stepId === stepId)) {
+                issues.push({ kind: 'missing-snapshot-step', severity: 'manual', taskId: run.taskId, runId: run.runId, stepId,
+                    detail: '运行快照中的步骤缺少持久化记录' });
+            }
         }
         const required = runSteps.map(([, step]) => step);
         const done = required.filter((step) => step.required && step.status === 'completed').length;
@@ -308,7 +334,7 @@ export function verifyIntegrity(domain) {
     }
     for (const [stepRowKey, step] of steps.entries()) {
         if (!runIds.has(step.runId)) {
-            issues.push({ kind: 'orphan-step', severity: 'manual', stepId: step.stepId, runId: step.runId, detail: `孤立步骤记录 ${stepRowKey}` });
+            issues.push({ kind: 'orphan-step', severity: 'manual', stepId: step.stepId, runId: step.runId, taskId: step.taskId, detail: `孤立步骤记录 ${stepRowKey}` });
         }
     }
     for (const [runId] of active.entries()) {
@@ -318,10 +344,14 @@ export function verifyIntegrity(domain) {
     }
     for (const [key, row] of idempotency.entries()) {
         if (row.state === 'reserved') {
-            issues.push({ kind: 'expired-reservation', severity: 'auto-fixable', taskId: row.taskId, detail: `未提交的幂等占位 ${key}` });
+            issues.push({ kind: 'expired-reservation', severity: 'manual', taskId: row.taskId, runId: row.runId,
+                detail: '未提交的幂等占位仍需核验' });
+        }
+        if (key !== idempotencyKeyOf(row.taskId, row.idempotencyKey)) {
+            issues.push({ kind: 'idempotency-drift', severity: 'manual', taskId: row.taskId, detail: '幂等记录键与内容不一致' });
         }
         if (row.state === 'committed' && (row.runId === undefined || !runIds.has(row.runId))) {
-            issues.push({ kind: 'idempotency-drift', severity: 'auto-fixable', taskId: row.taskId, detail: `幂等记录 ${key} 指向不存在的运行` });
+            issues.push({ kind: 'idempotency-drift', severity: 'auto-fixable', taskId: row.taskId, detail: `幂等记录指向不存在的运行 ${row.runId ?? '（缺少 ID）'}` });
         }
     }
     for (const [key] of index.entries()) {

@@ -25,7 +25,7 @@ const TIMING_SCHEMA: JsonSchemaNode = {
       description: '定时类型：at 一次性时间点；every 固定间隔；rrule 重复规则；cron 5 段表达式；daily 每天；weekly 每周。',
     },
     at: { type: 'string', description: 'kind=at 时必填：RFC3339 时间，例如 2026-12-01T09:00:00+08:00。' },
-    everySeconds: { type: 'integer', description: 'kind=every 时必填：间隔秒数（30–2592000）。' },
+    everySeconds: { type: 'integer', description: 'kind=every 时必填：间隔秒数（60–2592000，宿主下限 60 秒）。' },
     rrule: { type: 'string', description: 'kind=rrule 时必填：DTSTART 行 + RRULE 行，用换行分隔。' },
     expression: { type: 'string', description: 'kind=cron 时必填：5 段 Cron，例如 "0 9 * * 1-5"。' },
     timeZone: { type: 'string', description: 'IANA 时区，默认 Asia/Shanghai。' },
@@ -39,7 +39,7 @@ const TIMING_SCHEMA: JsonSchemaNode = {
 const timingSchema = z.object({
   kind: z.enum(['at', 'every', 'rrule', 'cron', 'daily', 'weekly']),
   at: z.string().trim().max(64).optional(),
-  everySeconds: z.number().int().min(30).max(2_592_000).optional(),
+  everySeconds: z.number().int().min(60).max(2_592_000).optional(),
   rrule: z.string().max(1000).optional(),
   expression: z.string().trim().max(200).optional(),
   timeZone: z.string().trim().max(64).optional(),

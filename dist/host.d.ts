@@ -124,6 +124,8 @@ export interface ScheduleServiceLike {
     run(request: unknown, signal?: AbortSignal): Promise<ScheduleRunResultLike>;
     list(request?: unknown): Promise<{
         items: ScheduleRecordLike[];
+        total?: number;
+        offset?: number;
     }>;
 }
 export interface LoggerLike {

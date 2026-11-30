@@ -8,6 +8,7 @@
  * could not decide — it never assumes the call did not happen, and it never
  * blindly creates or deletes a second time.
  */
+import { KeyedMutex } from '../utils/mutex.js';
 import type { ScheduleAction, ScheduleOpRecord, TaskRecord } from '../domain/records.js';
 import type { AuditTrail } from './audit.js';
 import type { Repository } from '../storage/repository.js';
@@ -18,6 +19,7 @@ export interface ScheduleOpInput {
     sessionId: string;
     scheduleId?: string;
     timing?: TimingInput;
+    taskStatus?: TaskRecord['status'];
 }
 export interface ReconcileReport {
     checked: number;
@@ -32,7 +34,8 @@ export declare class ScheduleLedger {
     private readonly adapter;
     private readonly audit;
     private readonly now;
-    constructor(repo: Repository, adapter: ScheduleAdapter, audit: AuditTrail, now: () => Date);
+    private readonly ownerLock;
+    constructor(repo: Repository, adapter: ScheduleAdapter, audit: AuditTrail, now: () => Date, ownerLock?: KeyedMutex);
     /**
      * Journal one mutation.
      *
@@ -43,15 +46,9 @@ export declare class ScheduleLedger {
         result: T;
         op: ScheduleOpRecord;
     }>;
-    /**
-     * Settle whatever the previous process left behind.
-     *
-     * Safe repair only: a rule that exists is adopted, a rule that is gone is
-     * recorded as gone, a delete that already happened is accepted. Anything
-     * where the truth cannot be read without guessing stays `reconciling` so a
-     * human can look at it — the PRD's explicit rule over a helpful invention.
-     */
+    /** Reconcile persisted intents under the same owner lock as live mutations. */
     reconcile(): Promise<ReconcileReport>;
+    private reconcileOperation;
     /** Human description of the journal row, for diagnostics and the UI. */
     describe(op: ScheduleOpRecord): string;
     private mark;

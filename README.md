@@ -41,7 +41,7 @@
 `ctx.tools.register`、`ctx.storageDomain.open`、`ctx.schedule.create/edit/view/run`、`ctx.webServer.register`、插件配置表单（volatile）。
 
 ```sh
-# 从 npm 安装（当前版本 1.2.3）
+# 从 npm 安装默认发布版本
 dsh plugin --profile <名称> add dsh-background-task-engine
 
 # 或从本地目录安装

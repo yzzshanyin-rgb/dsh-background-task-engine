@@ -38,24 +38,27 @@ export type TimingInput = {
     minute: number;
     timeZone?: string;
 };
+/** Lowest interval the host Schedule accepts, in seconds. */
+export declare const MIN_EVERY_SECONDS = 60;
 export interface HostTiming {
     kind: string;
     [key: string]: unknown;
 }
 /** Next occurrence for display, or undefined when the rule cannot be parsed. */
 export declare function describeNextRun(timing: HostTiming, now?: Date): string | undefined;
-export declare function toHostTiming(input: TimingInput): HostTiming;
+export declare function toHostTiming(input: TimingInput, now?: Date): HostTiming;
 export declare function describeTiming(timing: TimingInput | HostTiming): string;
 export interface CreateScheduleResult {
     scheduleId: string;
     entry: ScheduleRecordLike;
 }
 export declare class ScheduleAdapter {
-    private readonly schedule;
+    private readonly source;
     private readonly log?;
-    constructor(schedule: ScheduleServiceLike | undefined, log?: {
+    constructor(source: ScheduleServiceLike | (() => ScheduleServiceLike | undefined) | undefined, log?: {
         warn(...args: unknown[]): void;
     } | undefined);
+    private get schedule();
     get available(): boolean;
     private require;
     create(input: {
@@ -63,6 +66,7 @@ export declare class ScheduleAdapter {
         taskTitle: string;
         timing: TimingInput;
         sessionId: string;
+        now?: Date;
     }): Promise<CreateScheduleResult>;
     update(input: {
         scheduleId: string;
@@ -73,6 +77,7 @@ export declare class ScheduleAdapter {
             active?: boolean;
         };
         sessionId: string;
+        now?: Date;
     }): Promise<ScheduleRecordLike>;
     remove(scheduleId: string, sessionId: string): Promise<{
         deleted: boolean;
@@ -85,11 +90,23 @@ export declare class ScheduleAdapter {
      * Reconciliation needs this after a crash between "host created the rule" and
      * "we stored its id": the only link left is the prompt we injected.
      */
-    findByTaskId(taskId: string): Promise<ScheduleRecordLike[]>;
+    findByTaskId(taskId: string, sessionId: string): Promise<ScheduleRecordLike[]>;
+    /**
+     * Any rule that mentions this task at all, matched loosely.
+     *
+     * Reconciliation uses it as a second opinion before declaring that a create
+     * never happened: a host that rewrites the prompt would otherwise make a live
+     * rule look absent, and marking the journal row `failed` would invite a
+     * duplicate rule on retry.
+     */
+    hasTaskHint(taskId: string, _sessionId: string): Promise<boolean>;
+    /** Page through every host rule; an unreadable page is an error, not an empty answer. */
+    private scanRules;
     runNow(scheduleId: string): Promise<{
         pending: boolean;
         entry?: ScheduleRecordLike;
     }>;
+    private withTiming;
     private wrap;
 }
 /** Loose staleness helper used by diagnostics (kept here to avoid cycles). */

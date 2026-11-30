@@ -143,6 +143,8 @@ function taskRoute(engine) {
                 schedule,
                 operations: active.taskService.scheduleOperations(session, taskId).map((op) => ({
                     operationId: op.operationId,
+                    taskId: op.taskId,
+                    scheduleId: op.scheduleId ?? null,
                     action: op.action,
                     status: op.status,
                     lastError: op.lastError ?? null,

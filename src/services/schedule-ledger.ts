@@ -11,6 +11,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import { TaskEngineError, sanitizeMessage } from '../errors.js';
+import { KeyedMutex } from '../utils/mutex.js';
 import { newRunId } from '../utils/id.js';
 import type { ScheduleAction, ScheduleOpRecord, TaskRecord } from '../domain/records.js';
 import type { AuditTrail } from './audit.js';
@@ -23,7 +24,11 @@ export interface ScheduleOpInput {
   sessionId: string;
   scheduleId?: string;
   timing?: TimingInput;
+  taskStatus?: TaskRecord['status'];
 }
+
+/** Raised only when the evidence proves the host never applied the operation. */
+class NotAppliedError extends Error {}
 
 export interface ReconcileReport {
   checked: number;
@@ -40,6 +45,7 @@ export class ScheduleLedger {
     private readonly adapter: ScheduleAdapter,
     private readonly audit: AuditTrail,
     private readonly now: () => Date,
+    private readonly ownerLock = new KeyedMutex(),
   ) {}
 
   /**
@@ -55,6 +61,8 @@ export class ScheduleLedger {
       taskId: input.task.taskId,
       ownerSessionId: input.task.ownerSessionId,
       scheduleId: input.scheduleId,
+      taskRevision: input.task.revision,
+      taskStatus: input.taskStatus,
       action: input.action,
       status: 'pending',
       timing: input.timing === undefined ? undefined : (input.timing as unknown as Record<string, unknown>),
@@ -87,187 +95,158 @@ export class ScheduleLedger {
       });
       return { result, op: settled };
     } catch (error) {
-      const failed: ScheduleOpRecord = {
+      // A validation or availability failure happens before the host is called,
+      // so it is a definitive failure: parking it in `reconciling` would leave a
+      // journal row nobody can ever settle.
+      const rejected = error instanceof TaskEngineError
+        && (error.code === 'TASK_INVALID_ARGUMENTS' || error.code === 'TASK_SCHEDULE_UNAVAILABLE'
+          || error.code === 'TASK_PERMISSION_DENIED');
+      const settledAt = this.now().toISOString();
+      const uncertain: ScheduleOpRecord = {
         ...processing,
-        status: 'failed',
+        status: rejected ? 'failed' : 'reconciling',
         lastError: sanitizeMessage(error instanceof Error ? error.message : String(error)),
-        updatedAt: this.now().toISOString(),
+        updatedAt: settledAt,
+        ...(rejected ? { reconciledAt: settledAt } : {}),
       };
-      await this.repo.putScheduleOp(failed).catch(() => undefined);
+      await this.repo.putScheduleOp(uncertain).catch(() => undefined);
       this.audit.record({
         name: 'task.schedule.changed',
         taskId: op.taskId,
         sessionId: input.sessionId,
         from: String(processing.status),
-        to: 'failed',
-        detail: `${op.action} ${firstLine(failed.lastError)}`,
+        to: String(uncertain.status),
+        detail: `${op.action} ${firstLine(uncertain.lastError)}`,
       });
       throw error;
     }
   }
 
-  /**
-   * Settle whatever the previous process left behind.
-   *
-   * Safe repair only: a rule that exists is adopted, a rule that is gone is
-   * recorded as gone, a delete that already happened is accepted. Anything
-   * where the truth cannot be read without guessing stays `reconciling` so a
-   * human can look at it — the PRD's explicit rule over a helpful invention.
-   */
+  /** Reconcile persisted intents under the same owner lock as live mutations. */
   async reconcile(): Promise<ReconcileReport> {
     const at = this.now().toISOString();
-    const pending = this.repo.listUnsettledScheduleOps();
-    const notes: string[] = [];
-    let settled = 0;
-    let ambiguous = 0;
-    let failed = 0;
-
-    for (const op of pending) {
-      if (op.action === 'create') {
-        if (!this.adapter.available) {
-          ambiguous += 1;
-          notes.push(`${op.operationId}: 宿主未挂载 Schedule，无法核验创建结果。`);
-          await this.mark(op, 'reconciling', '宿主未挂载 Schedule 能力，无法核验创建结果', at);
-          continue;
-        }
+    const report: ReconcileReport = { checked: 0, settled: 0, ambiguous: 0, failed: 0, checkedAt: at, notes: [] };
+    for (const snapshot of this.repo.listUnsettledScheduleOps()) {
+      await this.ownerLock.runExclusive(snapshot.ownerSessionId, async () => {
+        const op = this.repo.getScheduleOp(snapshot.operationId);
+        if (!op || op.reconciledAt !== undefined || op.status === 'succeeded') return;
+        report.checked += 1;
+        let status: 'failed' | 'succeeded' | 'reconciling' = 'succeeded';
+        let reason: string | undefined;
         let scheduleId = op.scheduleId;
-        if (scheduleId !== undefined) {
-          try {
-            if (await this.adapter.view(scheduleId) === undefined) scheduleId = undefined;
-          } catch {
-            await this.mark(op, 'reconciling', '无法读取宿主定时规则', at);
-            ambiguous += 1;
-            continue;
-          }
-        }
-        if (scheduleId === undefined) {
-          const matches = await this.adapter.findByTaskId(op.taskId).catch(() => undefined);
-          if (matches === undefined) {
-            await this.mark(op, 'reconciling', '无法读取宿主定时规则', at);
-            ambiguous += 1;
-            continue;
-          }
-          if (matches.length === 1) {
-            scheduleId = matches[0]?.id;
-            notes.push(`${op.operationId}: 已按投递提示词匹配到唯一规则 ${String(scheduleId)}，采纳为任务的定时规则。`);
-          } else if (matches.length > 1) {
-            ambiguous += 1;
-            notes.push(`${op.operationId}: 匹配到 ${matches.length} 条可能的定时规则，保留待人工确认。`);
-            await this.mark(op, 'reconciling', `匹配到 ${matches.length} 条候选定时规则`, at);
-            continue;
-          } else {
-            notes.push(`${op.operationId}: 宿主上没有该任务的定时规则，创建未生效。`);
-            await this.mark({ ...op, status: 'failed' }, 'failed', '创建未在宿主上生效', at);
-            failed += 1;
-            continue;
-          }
-        }
-        const task = this.repo.getTask(op.taskId);
-        if (!task || task.status === 'archived' || (task.scheduleRef && task.scheduleRef.scheduleId !== scheduleId)) {
-          await this.mark({ ...op, scheduleId }, 'reconciling', '宿主规则与当前任务关联不一致', at);
-          ambiguous += 1;
-          continue;
-        }
-        if (!task.scheduleRef && scheduleId !== undefined) {
-          const id = scheduleId;
-          try {
-            const timing = op.timing as TimingInput | undefined;
-            await this.repo.mutateTask(task.taskId, task.revision, (current) => ({
-              ...current,
-              revision: current.revision + 1,
-              scheduleRef: {
-                scheduleId: id,
-                timingKind: timing?.kind ?? 'unknown',
-                timing: timing === undefined ? {} : toHostTiming(timing),
-                state: 'active',
-                title: `后台任务 · ${current.title}`.slice(0, 120),
-                createdAt: at,
-                updatedAt: at,
-              },
-            }));
-          } catch (error) {
-            await this.mark({ ...op, scheduleId }, 'reconciling', String(error), at);
-            ambiguous += 1;
-            continue;
-          }
-        }
-        await this.mark({ ...op, scheduleId }, 'succeeded', undefined, at);
-        settled += 1;
-        continue;
-      }
-
-      if (op.action === 'delete') {
-        if (!this.adapter.available) {
-          await this.mark(op, 'reconciling', '宿主未挂载 Schedule 能力', at);
-          ambiguous += 1;
-          continue;
-        }
-        if (op.scheduleId === undefined) {
-          await this.mark(op, 'succeeded', undefined, at);
-          settled += 1;
-          continue;
-        }
-        // Deleting an absent rule is the same outcome as deleting a present one,
-        // so retrying is safe and needs no judgement.
         try {
-          await this.adapter.remove(op.scheduleId, op.ownerSessionId);
-          const task = this.repo.getTask(op.taskId);
-          if (task?.scheduleRef?.scheduleId === op.scheduleId) {
-            await this.repo.mutateTask(task.taskId, task.revision, (current) => {
-              const next = { ...current, revision: current.revision + 1 };
-              delete next.scheduleRef;
-              return next;
-            });
+          if (op.status === 'pending') {
+            status = 'failed';
+            reason = '操作在发送至宿主前中断，请重试原操作。';
+          } else {
+            scheduleId = await this.reconcileOperation(op, at);
           }
         } catch (error) {
-          await this.mark(op, 'reconciling', String(error), at);
-          ambiguous += 1;
-          continue;
+          status = error instanceof NotAppliedError ? 'failed' : 'reconciling';
+          reason = sanitizeMessage(error instanceof Error ? error.message : String(error), 400);
         }
-        await this.mark(op, 'succeeded', undefined, at);
-        settled += 1;
-        continue;
-      }
-
-      // Check both records before settling an update. Replaying an older
-      // operation could overwrite a later change to the same schedule.
-      if (!this.adapter.available) {
-        await this.mark(op, 'reconciling', '宿主未挂载 Schedule 能力', at);
-        ambiguous += 1;
-        continue;
-      }
-      if (op.scheduleId === undefined) {
-        await this.mark(op, 'failed', '缺少 scheduleId，无法核验', at);
-        failed += 1;
-        continue;
-      }
-      const live = await this.adapter.view(op.scheduleId).catch(() => undefined);
-      const ref = this.repo.getTask(op.taskId)?.scheduleRef;
-      const timing = op.timing as TimingInput | undefined;
-      const expectedState = op.action === 'pause' ? 'paused' : 'active';
-      const applied = op.action === 'update'
-        ? timing !== undefined && isDeepStrictEqual(live?.timing, toHostTiming(timing))
-          && isDeepStrictEqual(ref?.timing, live?.timing)
-        : live?.status === expectedState && ref?.state === expectedState;
-      if (ref?.scheduleId !== op.scheduleId || !applied) {
-        await this.mark(op, 'reconciling', '无法确认宿主规则和本地关联均已应用此变更', at);
-        ambiguous += 1;
-        continue;
-      }
-      await this.mark(op, 'succeeded', undefined, at);
-      settled += 1;
+        await this.mark({ ...op, scheduleId }, status, reason, at);
+        if (status === 'succeeded') report.settled += 1;
+        else if (status === 'failed') report.failed += 1;
+        else report.ambiguous += 1;
+        if (reason !== undefined) report.notes.push(`${op.operationId}: ${reason}`);
+      });
     }
-
     const meta = this.repo.readMetaState() ?? { schemaVersion: 2, appliedMigrations: {} };
     await this.repo.writeMetaState({ ...meta, lastScheduleReconcileAt: at });
-    if (notes.length > 0) {
+    if (report.checked > 0) {
       this.audit.record({
         name: 'task.schedule.changed',
         to: 'reconciled',
-        detail: `${settled} settled / ${ambiguous} ambiguous / ${failed} failed`,
+        detail: `${report.settled} settled / ${report.ambiguous} ambiguous / ${report.failed} failed`,
       });
     }
-    return { checked: pending.length, settled, ambiguous, failed, checkedAt: at, notes };
+    return report;
+  }
+
+  private async reconcileOperation(op: ScheduleOpRecord, at: string): Promise<string> {
+    if (!this.adapter.available) throw new Error('宿主未挂载 Schedule，启用 Schedule 后重启插件以重新对账。');
+    const task = this.repo.getTask(op.taskId);
+    if (task?.ownerSessionId !== op.ownerSessionId) throw new Error('无法确认操作归属，请核验任务与规则。');
+    const ref = task.scheduleRef;
+    const canRepair = op.taskRevision === task.revision && op.taskStatus === undefined
+      && !this.repo.listScheduleOps(task.taskId).some((other) =>
+        other.operationId !== op.operationId && other.createdAt >= op.createdAt
+        && (other.taskRevision === undefined || other.taskRevision >= task.revision));
+    const timing = op.timing as TimingInput | undefined;
+    let hostTiming: ReturnType<typeof toHostTiming> | undefined;
+    try {
+      hostTiming = timing === undefined ? undefined : toHostTiming(timing, new Date(op.createdAt));
+    } catch (error) {
+      throw new NotAppliedError(`参数无法转换成宿主定时规则，原请求未发送：${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    if (op.action === 'create') {
+      const matches = op.scheduleId === undefined
+        ? await this.adapter.findByTaskId(task.taskId, task.ownerSessionId)
+        : [await this.adapter.view(op.scheduleId)].filter((item) => item !== undefined);
+      const live = matches[0];
+      if (matches.length === 0) {
+        if (await this.adapter.hasTaskHint(task.taskId, task.ownerSessionId)) {
+          throw new Error('宿主存在与该任务相关的规则但无法精确匹配，请在宿主核对创建结果。');
+        }
+        throw new NotAppliedError('创建未在宿主生效：没有找到该任务的任何定时规则。');
+      }
+      if (!live) throw new Error(`找到 ${matches.length} 条候选规则，请在宿主核对创建结果。`);
+      if (ref?.scheduleId === live.id) return live.id;
+      if (!canRepair || ref || task.status === 'archived' || !timing || !hostTiming
+        || !isDeepStrictEqual(live.timing, hostTiming) || (live.status !== 'active' && live.status !== 'paused')) {
+        throw new Error('无法确认候选规则可安全关联，请在宿主核对规则及任务版本。');
+      }
+      const state = live.status;
+      await this.repo.mutateTask(task.taskId, task.revision, (current) => ({
+        ...current,
+        revision: current.revision + 1,
+        scheduleRef: {
+          scheduleId: live.id, timingKind: timing.kind, timing: hostTiming, state,
+          title: live.title.slice(0, 120), createdAt: at, updatedAt: at,
+        },
+      }));
+      return live.id;
+    }
+
+    const id = op.scheduleId;
+    if (id === undefined) throw new Error('缺少规则 ID，请在宿主核验操作结果。');
+    const live = await this.adapter.view(id);
+    const taskStatusApplied = op.taskStatus === undefined || task.status === op.taskStatus;
+    if (op.action === 'delete') {
+      if (!live && ref?.scheduleId !== id && taskStatusApplied) return id;
+      if (live || !canRepair || ref?.scheduleId !== id) {
+        throw new Error('无法确认删除已完成，请核验宿主规则并重试原操作。');
+      }
+      await this.repo.mutateTask(task.taskId, task.revision, (current) => {
+        const next = { ...current, revision: current.revision + 1 };
+        delete next.scheduleRef;
+        return next;
+      });
+      return id;
+    }
+
+    const expectedState = op.action === 'pause' ? 'paused' : 'active';
+    const applied = live !== undefined && (op.action === 'update'
+      ? hostTiming !== undefined && isDeepStrictEqual(live.timing, hostTiming)
+      : live.status === expectedState);
+    if (!applied || ref?.scheduleId !== id) throw new Error('宿主状态与预期不一致，请核验规则并重试原操作。');
+    const localApplied = op.action === 'update' ? isDeepStrictEqual(ref.timing, hostTiming) : ref.state === expectedState;
+    if (localApplied && taskStatusApplied) return id;
+    if (!canRepair) throw new Error('本地关联仍未确认，请核验任务版本并重试原操作。');
+    await this.repo.mutateTask(task.taskId, task.revision, (current) => {
+      const scheduleRef = { ...ref, updatedAt: at };
+      delete scheduleRef.lastError;
+      if (op.action === 'update' && timing && hostTiming) {
+        scheduleRef.timing = hostTiming;
+        scheduleRef.timingKind = timing.kind;
+      } else {
+        scheduleRef.state = expectedState;
+      }
+      return { ...current, scheduleRef, revision: current.revision + 1 };
+    });
+    return id;
   }
 
   /** Human description of the journal row, for diagnostics and the UI. */
@@ -282,7 +261,7 @@ export class ScheduleLedger {
       status,
       lastError: lastError === undefined ? undefined : sanitizeMessage(lastError),
       updatedAt: at,
-      reconciledAt: status === 'succeeded' ? at : op.reconciledAt,
+      reconciledAt: status === 'reconciling' ? undefined : at,
     };
     try {
       await this.repo.putScheduleOp(next);

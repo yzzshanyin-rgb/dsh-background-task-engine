@@ -875,6 +875,9 @@ window.__ModuleLoader__.load({
                   { className: 'dbte-row', key: op.operationId },
                   h('span', { className: 'dbte-tag', 'data-tone': op.status === 'succeeded' ? 'ok' : op.status === 'failed' ? 'bad' : 'warn' }, op.status),
                   h('span', null, op.action),
+                  op.lastError
+                    ? h('span', { className: 'dbte-meta', title: [op.operationId, op.scheduleId].filter(Boolean).join(' · ') }, op.lastError)
+                    : null,
                   h('span', { className: 'dbte-spacer' }),
                   h('span', { className: 'dbte-meta' }, shortTime(op.updatedAt)),
                 )

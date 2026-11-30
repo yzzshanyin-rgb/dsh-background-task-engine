@@ -97,3 +97,16 @@ describe('human description', () => {
     expect(describeNextOccurrence('Asia/Shanghai', 'RRULE:FREQ=DAILY')).toBeUndefined()
   })
 })
+
+describe('host-compatible timing bounds', () => {
+  it('rejects an every interval the host would refuse', async () => {
+    const { toHostTiming, MIN_EVERY_SECONDS } = await import('../../src/services/schedule-adapter.js')
+    // The host's own record decoder refuses everySeconds < 60; accepting 30 here
+    // would only move the failure to a wrapped Schedule error after the call.
+    expect(MIN_EVERY_SECONDS).toBe(60)
+    for (const everySeconds of [1, 30, 59]) {
+      expect(() => toHostTiming({ kind: 'every', everySeconds })).toThrow(/整数/)
+    }
+    expect(toHostTiming({ kind: 'every', everySeconds: 60 })).toEqual({ kind: 'every', every_seconds: 60 })
+  })
+})

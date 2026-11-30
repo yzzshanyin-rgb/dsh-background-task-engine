@@ -60,10 +60,19 @@ export class TaskEngine {
         this.ctx = ctx;
         this.now = now;
         this.config = config;
-        const schedule = optionalService(ctx, 'schedule');
-        this.schedules = new ScheduleAdapter(schedule, { warn: (...args) => ctx.logger?.warn?.(...args) });
+        this.schedules = new ScheduleAdapter(() => optionalService(ctx, 'schedule'), { warn: (...args) => ctx.logger?.warn?.(...args) });
         this.diagnostics.scheduleAvailable = this.schedules.available;
         this.ready = this.init();
+        if (!this.schedules.available) {
+            ctx.inject(['schedule'], () => {
+                void this.ready.then(async () => {
+                    if (this.disposed || !this.ledger || !this.scheduleAdapter.available)
+                        return;
+                    const report = await this.ledger.reconcile();
+                    this.diagnostics.lastScheduleReconcileAt = report.checkedAt;
+                }).catch((error) => ctx.logger?.warn?.('[background-task-engine] 定时对账未完成', error));
+            });
+        }
     }
     async init() {
         const facility = this.ctx.storageDomain;
@@ -83,14 +92,12 @@ export class TaskEngine {
             this.domain = domain;
             this.repo = new Repository(domain, () => new Date(this.now()));
             this.audit = new AuditTrail(this.ctx, this.ctx.logger);
-            this.ledger = new ScheduleLedger(this.repo, this.schedules, this.audit, () => new Date(this.now()));
             const ownerLock = new KeyedMutex();
+            this.ledger = new ScheduleLedger(this.repo, this.schedules, this.audit, () => new Date(this.now()), ownerLock);
             this.tasks = new TaskService(this.repo, this.config, this.audit, this.schedules, this.ledger, this.now, ownerLock);
             this.runs = new RunService(this.repo, this.config, this.audit, () => new Date(this.now()), ownerLock);
             this.diagnostics.migrations = await runMigrations(domain, MIGRATIONS, () => new Date(this.now()), (message) => this.ctx.logger?.info?.(message));
-            const integrity = verifyIntegrity(domain);
-            this.diagnostics.integrity = integrity;
-            this.diagnostics.integrityStatus = integrity.issues.length === 0 ? 'ok' : 'issues';
+            await this.runs.recoverCreations();
             this.diagnostics.storageAvailable = true;
             this.diagnostics.taskCount = this.repo.listTasks().length;
             this.diagnostics.runCount = this.repo.listRuns().length;
@@ -112,6 +119,7 @@ export class TaskEngine {
             if (pruned.runsDeleted > 0 || pruned.stepsDeleted > 0) {
                 this.ctx.logger?.info?.(`[background-task-engine] prune removed ${pruned.runsDeleted} runs / ${pruned.stepsDeleted} step records`);
             }
+            this.recheckIntegrity();
             this.refreshCounters();
         }
         catch (error) {
@@ -169,8 +177,12 @@ export class TaskEngine {
         const interruptedRunCount = runs.filter((run) => run.status === 'interrupted').length;
         const unsettled = this.repo.listUnsettledScheduleOps().filter((op) => op.ownerSessionId === sessionId).length;
         const taskCount = this.repo.listTasksByOwner(sessionId).filter((task) => task.status !== 'archived').length;
+        const integrity = this.scopeIntegrity(this.diagnostics.integrity, sessionId);
         return {
             ...this.diagnostics,
+            integrity,
+            scheduleAvailable: this.scheduleAdapter.available,
+            integrityStatus: integrity === null ? 'unknown' : integrity.ok ? 'ok' : 'issues',
             taskCount,
             runCount: runs.length,
             activeRunCount,
@@ -180,13 +192,31 @@ export class TaskEngine {
         };
     }
     /** Re-verify integrity on demand (used by the status tool and the UI). */
-    recheckIntegrity() {
+    recheckIntegrity(sessionId) {
         if (!this.domain)
             return null;
         const report = verifyIntegrity(this.domain);
         this.diagnostics.integrity = report;
         this.diagnostics.integrityStatus = report.issues.length === 0 ? 'ok' : 'issues';
-        return report;
+        return sessionId === undefined ? report : this.scopeIntegrity(report, sessionId);
+    }
+    scopeIntegrity(report, sessionId) {
+        if (!report || !this.repo)
+            return null;
+        const repo = this.repo;
+        const issues = report.issues.filter((issue) => {
+            const run = issue.runId === undefined ? undefined : repo.getRun(issue.runId);
+            const task = issue.taskId === undefined ? undefined : repo.getTask(issue.taskId);
+            return (run?.taskOwnerSessionId ?? task?.ownerSessionId) === sessionId;
+        });
+        const runs = repo.listRunsByOwner(sessionId);
+        return {
+            issues,
+            ok: issues.length === 0,
+            runCount: runs.length,
+            taskCount: repo.listTasksByOwner(sessionId).length,
+            stepCount: runs.reduce((sum, run) => sum + run.totalSteps, 0),
+        };
     }
     /** Recompute the cached counters without touching persistence. */
     refreshCounters() {

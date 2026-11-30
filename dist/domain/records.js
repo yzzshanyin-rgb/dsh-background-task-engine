@@ -229,7 +229,11 @@ export const scheduleOpRecordSchema = z.object({
     scheduleId: z.string().max(128).optional(),
     action: z.enum(SCHEDULE_ACTIONS),
     status: z.enum(SCHEDULE_OP_STATUSES),
-    /** Timing the operation was asked to install, replayed by reconciliation. */
+    /** Local revision when the request was issued. Older rows have no revision proof. */
+    taskRevision: z.number().int().positive().optional(),
+    /** A coupled task update or archive must be retried by its original caller. */
+    taskStatus: z.enum(TASK_STATUSES).optional(),
+    /** Timing the operation was asked to install. */
     timing: z.record(z.unknown()).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,

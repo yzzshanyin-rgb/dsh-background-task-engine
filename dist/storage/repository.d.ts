@@ -89,6 +89,7 @@ export declare class Repository {
         key: string;
         ownerSessionId: string;
         at: string;
+        runId?: string;
     }): Promise<IdempotencyRecord | undefined>;
     commitIdempotency(taskId: string, key: string, runId: string): Promise<void>;
     releaseIdempotency(taskId: string, key: string): Promise<void>;

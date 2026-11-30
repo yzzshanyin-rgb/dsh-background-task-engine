@@ -101,24 +101,16 @@ export function buildWallClockRrule(timeZone, hour, minute, weeklyDay, now = new
         const target = ((weeklyDay % 7) + 7) % 7;
         anchorDayOffset = (target - today.weekday + 7) % 7;
     }
-    let anchor = new Date(zonedWallClockToInstant(zone, {
-        year: today.year,
-        month: today.month,
-        day: today.day,
-        hour,
-        minute,
-    }));
-    if (anchorDayOffset > 0) {
-        // Move by whole calendar days first, then recompute in the zone so a DST
-        // change between now and the anchor cannot shift the wall clock.
-        const shifted = new Date(anchor.getTime() + anchorDayOffset * 86_400_000);
-        const shiftedParts = zonedParts(zone, shifted);
-        anchor = zonedWallClockToInstant(zone, { ...shiftedParts, hour, minute });
-    }
-    else if (anchor.getTime() < now.getTime()) {
-        const tomorrow = new Date(anchor.getTime() + 86_400_000);
-        const tomorrowParts = zonedParts(zone, tomorrow);
-        anchor = zonedWallClockToInstant(zone, { ...tomorrowParts, year: tomorrowParts.year, month: tomorrowParts.month, day: tomorrowParts.day, hour, minute });
+    const wallClockAtOffset = (days) => {
+        const date = new Date(Date.UTC(today.year, today.month - 1, today.day + days));
+        return zonedWallClockToInstant(zone, {
+            year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(),
+            hour, minute,
+        });
+    };
+    let anchor = wallClockAtOffset(anchorDayOffset);
+    if (anchor.getTime() < now.getTime()) {
+        anchor = wallClockAtOffset(anchorDayOffset + (weeklyDay === undefined ? 1 : 7));
     }
     const localAnchor = zonedParts(zone, anchor);
     const dayPart = weeklyDay !== undefined ? `;BYDAY=${DAY_CODES[localAnchor.weekday]}` : '';

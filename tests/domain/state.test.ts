@@ -93,12 +93,12 @@ describe('run state machine', () => {
 
   it('classifies statuses into active, occupying, resumable and terminal sets', () => {
     expect(ACTIVE_RUN_STATUSES).toEqual(['queued', 'running'])
-    expect(OCCUPYING_RUN_STATUSES).toEqual(['queued', 'running', 'blocked'])
+    expect(OCCUPYING_RUN_STATUSES).toEqual(['queued', 'running'])
     expect(RESUMABLE_RUN_STATUSES).toEqual(['failed', 'interrupted', 'blocked'])
     expect(TERMINAL_RUN_STATUSES).toEqual(['succeeded', 'failed', 'interrupted', 'skipped'])
     expect(isActiveRun('blocked')).toBe(false)
     // A blocked run waits for a human but still holds the concurrency slot.
-    expect(occupiesSlot('blocked')).toBe(true)
+    expect(occupiesSlot('blocked')).toBe(false)
     expect(occupiesSlot('interrupted')).toBe(false)
     expect(isTerminalRun('failed')).toBe(true)
   })

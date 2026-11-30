@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 
 import { TaskEngineError } from '../errors.js';
 import type { RunRecord, RunStepRecord, StepError, FailureCategory, RetryPolicy } from '../domain/records.js';
-import { DEFAULT_RETRY_POLICY, runIndexKey } from '../domain/records.js';
+import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey } from '../domain/records.js';
 import {
   ACTIVE_RUN_STATUSES,
   RESUMABLE_RUN_STATUSES,
@@ -130,6 +130,7 @@ export interface HistoryResult {
 
 export class RunService {
   private readonly lock = new KeyedMutex();
+  private readonly conflictedKeys = new Set<string>();
 
   constructor(
     private readonly repo: Repository,
@@ -168,19 +169,24 @@ export class RunService {
       const currentTask = this.repo.requireOwnedTask(taskId, input.sessionId);
 
       if (idempotencyKey !== undefined) {
-        const existing = this.repo.getIdempotency(currentTask.taskId, idempotencyKey);
+        const storageKey = idempotencyKeyOf(taskId, idempotencyKey);
+        if (this.conflictedKeys.has(storageKey)) {
+          throw new TaskEngineError('TASK_STORAGE_ERROR', '此触发键关联的运行记录存在冲突，请检查引擎完整性诊断后再试。');
+        }
+        const existing = this.repo.getIdempotency(taskId, idempotencyKey);
         if (existing !== undefined) {
-          if (existing.state === 'committed' && existing.runId !== undefined) {
-            const run = this.repo.getRun(existing.runId);
-            if (run !== undefined) {
-              return { run, steps: this.repo.listSteps(run.runId), deduplicated: true };
-            }
-            // The run was pruned away; the reservation is stale, so take it over.
-            await this.repo.releaseIdempotency(currentTask.taskId, idempotencyKey);
-          } else {
-            // A reservation without a committed run is a crashed attempt.
-            await this.repo.releaseIdempotency(currentTask.taskId, idempotencyKey);
+          const existingRun = existing.runId === undefined ? undefined : this.repo.getRun(existing.runId);
+          if (existing.state === 'committed' && existingRun?.idempotencyKey === idempotencyKey
+            && existingRun.taskId === taskId && existingRun.taskOwnerSessionId === input.sessionId
+            && existing.ownerSessionId === input.sessionId) {
+            return { run: existingRun, steps: this.repo.listSteps(existingRun.runId), deduplicated: true };
           }
+          const candidates = this.repo.listRunsByTask(taskId).filter((run) => run.idempotencyKey === idempotencyKey);
+          const found = await this.recoverIdempotency(taskId, idempotencyKey, candidates);
+          if (this.conflictedKeys.has(storageKey)) {
+            throw new TaskEngineError('TASK_STORAGE_ERROR', '此触发键关联的运行记录存在冲突，请检查引擎完整性诊断后再试。');
+          }
+          if (found !== undefined) return { run: found, steps: this.repo.listSteps(found.runId), deduplicated: true };
         }
       }
 
@@ -241,6 +247,7 @@ export class RunService {
           key: idempotencyKey,
           ownerSessionId: currentTask.ownerSessionId,
           at,
+          runId,
         });
       if (reserved !== undefined) {
         if (reserved.state === 'committed' && reserved.runId !== undefined) {
@@ -619,6 +626,82 @@ export class RunService {
     });
   }
 
+  /** Repair derived rows once storage is open and before callers can start runs. */
+  async recoverCreations(): Promise<void> {
+    const groups = new Map<string, RunRecord[]>();
+    for (const run of this.repo.listRuns()) {
+      await this.repairRunIndexes(run);
+      if (!run.idempotencyKey) continue;
+      const key = idempotencyKeyOf(run.taskId, run.idempotencyKey);
+      const group = groups.get(key) ?? [];
+      group.push(run);
+      groups.set(key, group);
+    }
+    for (const [key, row] of [...this.repo.idempotency.entries()]) {
+      if (key !== idempotencyKeyOf(row.taskId, row.idempotencyKey)) continue;
+      await this.recoverIdempotency(row.taskId, row.idempotencyKey, groups.get(key) ?? []);
+      groups.delete(key);
+    }
+    for (const group of groups.values()) {
+      const run = group[0]!;
+      await this.recoverIdempotency(run.taskId, run.idempotencyKey!, group);
+    }
+    for (const [key] of [...this.repo.activeRuns.entries()]) {
+      if (this.repo.getRun(key) === undefined) await this.repo.activeRuns.delete(key);
+    }
+    for (const [key, row] of [...this.repo.runIndex.entries()]) {
+      const run = this.repo.getRun(row.runId);
+      if (run === undefined || key !== runIndexKey(run.taskId, run.startedAt, run.runId)) await this.repo.runIndex.delete(key);
+    }
+  }
+
+  private async repairRunIndexes(run: RunRecord): Promise<void> {
+    if (occupiesSlot(run.status)) await this.repo.addActiveRun(run);
+    else await this.repo.removeActiveRun(run.runId);
+    await this.repo.putRunIndex(run);
+  }
+
+  private async recoverIdempotency(taskId: string, key: string, candidates: RunRecord[]): Promise<RunRecord | undefined> {
+    const existing = this.repo.getIdempotency(taskId, key);
+    const owner = this.repo.getTask(taskId)?.ownerSessionId;
+    const run = candidates[0];
+    if (owner === undefined || candidates.length > 1
+      || (run !== undefined && run.taskOwnerSessionId !== owner)
+      || (existing !== undefined && (
+        existing.taskId !== taskId || existing.idempotencyKey !== key || existing.ownerSessionId !== owner
+        || (existing.runId !== undefined && existing.runId !== run?.runId && this.repo.getRun(existing.runId) !== undefined)
+        || (run !== undefined && existing.runId !== undefined && existing.runId !== run.runId)
+      ))) {
+      this.conflictedKeys.add(idempotencyKeyOf(taskId, key));
+      return undefined;
+    }
+    if (run === undefined) {
+      if (existing?.state === 'reserved' && existing.runId !== undefined) {
+        const steps = this.repo.listSteps(existing.runId);
+        if (steps.some((step) => step.taskId !== taskId || step.status !== 'pending' || step.attempt !== 0)) {
+          this.conflictedKeys.add(idempotencyKeyOf(taskId, key));
+          return undefined;
+        }
+        await this.repo.deleteSteps(existing.runId);
+      }
+      if (existing !== undefined) await this.repo.releaseIdempotency(taskId, key);
+      return undefined;
+    }
+    if (existing?.state === 'committed' && existing.runId === run.runId) return run;
+    const steps = this.repo.listSteps(run.runId);
+    if (run.templateSnapshot.steps.some((definition) =>
+      !steps.some((step) => step.stepId === definition.stepId && step.taskId === taskId))) {
+      this.conflictedKeys.add(idempotencyKeyOf(taskId, key));
+      return undefined;
+    }
+    await this.repairRunIndexes(run);
+    if (existing === undefined) {
+      await this.repo.reserveIdempotency({ taskId, key, ownerSessionId: owner, at: run.startedAt, runId: run.runId });
+    }
+    await this.repo.commitIdempotency(taskId, key, run.runId);
+    return run;
+  }
+
   /**
    * Find runs whose executor is gone.
    *
@@ -795,30 +878,23 @@ export class RunService {
     const cutoff = daysAgoIso(retentionDays, this.now().getTime());
     let runsDeleted = 0;
     let stepsDeleted = 0;
-    const touched: Array<{ taskId: string; runId: string }> = [];
     for (const run of this.repo.listRuns()) {
       if (runsDeleted >= batchSize) break;
       if (!isTerminalRun(run.status)) continue;
+      if (run.idempotencyKey !== undefined && this.conflictedKeys.has(idempotencyKeyOf(run.taskId, run.idempotencyKey))) continue;
       const finished = run.finishedAt ?? run.updatedAt;
       if (finished >= cutoff) continue;
       const result = await this.repo.deleteRunCascade(run);
-      runsDeleted += 1;
+      runsDeleted += Number(result.runDeleted);
       stepsDeleted += result.stepsDeleted;
-      if (run.idempotencyKey !== undefined) {
-        await this.repo.releaseIdempotency(run.taskId, run.idempotencyKey).catch(() => undefined);
+      if (result.runDeleted && run.idempotencyKey !== undefined
+        && this.repo.getIdempotency(run.taskId, run.idempotencyKey)?.runId === run.runId) {
+        await this.repo.releaseIdempotency(run.taskId, run.idempotencyKey);
       }
-      touched.push({ taskId: run.taskId, runId: run.runId });
-    }
-    // Expired reservations from crashed creations are not runs; clear them too.
-    for (const [key, row] of this.repo.idempotency.entries()) {
-      if (row.state !== 'reserved') continue;
-      if (!isOlderThanMinutes(row.updatedAt, this.config.staleRunAfterMinutes.get(), this.now().getTime())) continue;
-      await this.repo.idempotency.delete(key).catch(() => undefined);
     }
     const at = this.nowIso();
     const meta = this.repo.readMetaState() ?? { schemaVersion: 2, appliedMigrations: {} };
     await this.repo.writeMetaState({ ...meta, lastPruneAt: at });
-    void touched;
     return { runsDeleted, stepsDeleted, at };
   }
 
@@ -891,12 +967,15 @@ export class RunService {
   }
 
   private async rollbackCreation(run: RunRecord): Promise<void> {
-    await this.repo.deleteRunIndex(run).catch(() => undefined);
-    await this.repo.removeActiveRun(run.runId).catch(() => undefined);
-    await this.repo.runs.delete(run.runId).catch(() => undefined);
-    await this.repo.deleteSteps(run.runId).catch(() => undefined);
-    if (run.idempotencyKey !== undefined) {
-      await this.repo.releaseIdempotency(run.taskId, run.idempotencyKey).catch(() => undefined);
+    try {
+      await this.repo.deleteRunIndex(run);
+      await this.repo.removeActiveRun(run.runId);
+      await this.repo.runs.delete(run.runId);
+      await this.repo.deleteSteps(run.runId);
+      if (run.idempotencyKey !== undefined) await this.repo.releaseIdempotency(run.taskId, run.idempotencyKey);
+    } catch {
+      // Keep the reservation when rollback stops halfway; a retry can inspect it.
+      this.audit.record({ name: 'task.run.finished', taskId: run.taskId, runId: run.runId, detail: '创建回滚未完成，请检查存储完整性' });
     }
   }
 

@@ -108,6 +108,7 @@ export declare class RunService {
     private readonly now;
     private readonly ownerLock;
     private readonly lock;
+    private readonly conflictedKeys;
     constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, now: () => Date, ownerLock?: KeyedMutex);
     /**
      * Create (or find) the run for one trigger.
@@ -164,6 +165,10 @@ export declare class RunService {
      * touch it.
      */
     resume(input: ResumeInput): Promise<StartRunResult>;
+    /** Repair derived rows once storage is open and before callers can start runs. */
+    recoverCreations(): Promise<void>;
+    private repairRunIndexes;
+    private recoverIdempotency;
     /**
      * Find runs whose executor is gone.
      *

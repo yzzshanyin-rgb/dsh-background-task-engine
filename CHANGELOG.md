@@ -4,6 +4,39 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5] - 2026-11-30
+
+恢复、对账与历史查询的加固版。接口、存储 schema 与错误码均未变，可安全替换 1.2.4。
+
+### Fixed
+
+- **宿主拒绝的定时创建会永久悬空**：`task_schedule(create)` 在宿主报错后把台账写成 `reconciling`，
+  而对账永远找不到规则、无法收敛，`unsettledScheduleOps` 只增不减。现在区分两类失败：
+  适配器预检失败（`TASK_INVALID_ARGUMENTS` / `TASK_SCHEDULE_UNAVAILABLE` / `TASK_PERMISSION_DENIED`）
+  与对账时证明「宿主确实没有这条规则」的情况直接落 `failed` 并写 `reconciledAt`；
+  只有存在模糊匹配证据时才保留 `reconciling` 交人工判断。
+- **模糊匹配可能误判为「未生效」**：新增 `ScheduleAdapter.hasTaskHint()`，在宣布创建未生效前
+  再做一次宽松匹配（宿主改写 prompt 时仍能认出规则），避免把已存在的规则判成失败后重复创建。
+- **`everySeconds` 下限与宿主不符**：宿主记录解码器拒绝 `< 60` 秒，插件此前按 30 秒放行，
+  失败被包装成 `TASK_SCHEDULE_FAILED` 而不是参数错误。现在下限改为 60 并返回
+  `TASK_INVALID_ARGUMENTS`。
+- **定时对账与实时操作竞争**：`reconcile()` 现在逐条在 owner 锁内重读并复核
+  `taskRevision` / `taskStatus` 证据，只对证据一致的操作做自动修复。
+- **历史翻页成本**：`listRunIndexByTask` 改为单趟游标过滤后排序，未按状态筛选时只解析到
+  窗口内的运行。10,000 次运行时第一页 P50 由 14.3ms 降到 11.7ms，P95 由 19.5ms 降到 12.7ms。
+
+### Added
+
+- `scripts/benchmark-history.mjs` 与 `npm run bench`：固定规模的内存基准，输出任务列表、
+  筛选历史两页与步骤读取的 P50/P95 及堆增量。
+- `docs/RECOVERY-VERIFICATION.md`：运行恢复的启动修复、定时待核验的人工处理流程、
+  真实投递验收步骤与历史基准数据。
+
+### Tests
+
+- 167 项（新增 4 项）：被拒创建收敛为 `failed` 且不再出现在待核验集合、模糊命中时保持
+  `reconciling`、适配器预检失败立即落 `failed` 且未触碰宿主、`everySeconds` 下限与宿主一致。
+
 ## [1.2.4] - 2026-11-27
 
 并发与定时一致性的加固补丁：把「检查 → 占位 → 落库」真正收进同一临界区，

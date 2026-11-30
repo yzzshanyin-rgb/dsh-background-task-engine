@@ -130,7 +130,7 @@ export interface ScheduleServiceLike {
   edit(request: unknown, actorSessionId?: string, signal?: AbortSignal): Promise<ScheduleEditResultLike>
   view(request: unknown): Promise<ScheduleRecordLike | { id: string; code: string }>
   run(request: unknown, signal?: AbortSignal): Promise<ScheduleRunResultLike>
-  list(request?: unknown): Promise<{ items: ScheduleRecordLike[] }>
+  list(request?: unknown): Promise<{ items: ScheduleRecordLike[]; total?: number; offset?: number }>
 }
 
 export interface LoggerLike {

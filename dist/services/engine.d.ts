@@ -79,7 +79,8 @@ export declare class TaskEngine {
      */
     diagnosticsFor(sessionId: string): Promise<EngineDiagnostics>;
     /** Re-verify integrity on demand (used by the status tool and the UI). */
-    recheckIntegrity(): IntegrityReport | null;
+    recheckIntegrity(sessionId?: string): IntegrityReport | null;
+    private scopeIntegrity;
     /** Recompute the cached counters without touching persistence. */
     refreshCounters(): void;
     /** Release the domain handle. User data is never deleted. */

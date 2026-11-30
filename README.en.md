@@ -42,7 +42,7 @@ covered by the promise**. After a host upgrade, run `task_engine_status` and fol
 re-verification steps in `docs/TEST-REPORT.md`.
 
 ```sh
-# from npm (current: 1.2.3)
+# Install the default release from npm
 dsh plugin --profile <name> add dsh-background-task-engine
 
 # or from a local checkout

@@ -13,7 +13,7 @@ export const ACTIVE_RUN_STATUSES: readonly RunStatus[] = ['queued', 'running'];
 export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ['succeeded', 'failed', 'interrupted', 'skipped'];
 export const RESUMABLE_RUN_STATUSES: readonly RunStatus[] = ['failed', 'interrupted', 'blocked'];
 /** Statuses that hold a concurrency slot. */
-export const OCCUPYING_RUN_STATUSES: readonly RunStatus[] = ['queued', 'running', 'blocked'];
+export const OCCUPYING_RUN_STATUSES: readonly RunStatus[] = ACTIVE_RUN_STATUSES;
 
 export function isRunStatus(value: unknown): value is RunStatus {
   return value === 'queued' || value === 'running' || value === 'blocked'

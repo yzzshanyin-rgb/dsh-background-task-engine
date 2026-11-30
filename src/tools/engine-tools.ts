@@ -145,7 +145,7 @@ export function createEngineTools(engine: () => TaskEngine): ToolDefinitionLike[
       async execute(args, active) {
         const sessionId = String(args.sessionId)
         const diagnostics = await active.diagnosticsFor(sessionId)
-        const integrity = args.includeIntegrity === true ? active.recheckIntegrity() : diagnostics.integrity
+        const integrity = args.includeIntegrity === true ? active.recheckIntegrity(sessionId) : diagnostics.integrity
         const runs = active.repository
           .listRunsByOwner(sessionId)
           .sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0))
@@ -175,7 +175,7 @@ export function createEngineTools(engine: () => TaskEngine): ToolDefinitionLike[
           taskCount: diagnostics.taskCount,
           runCount: diagnostics.runCount,
           schemaVersion: diagnostics.schemaVersion,
-          integrityStatus: diagnostics.integrityStatus,
+          integrityStatus: integrity === null ? diagnostics.integrityStatus : integrity.ok ? 'ok' : 'issues',
           integrityIssues: (integrity?.issues ?? []).slice(0, 20),
           ...(diagnostics.lastRecoveryScanAt === undefined ? {} : { lastRecoveryScanAt: diagnostics.lastRecoveryScanAt }),
           ...(diagnostics.lastPruneAt === undefined ? {} : { lastPruneAt: diagnostics.lastPruneAt }),

@@ -6,7 +6,7 @@
  * entry point takes the caller SessionId and verifies ownership first.
  */
 import { z } from 'zod';
-import { TaskEngineError } from '../errors.js';
+import { sanitizeMessage, TaskEngineError } from '../errors.js';
 import { SCHEMA_VERSION, } from '../domain/records.js';
 import { newStepId, newTaskId } from '../utils/id.js';
 import { nowIso } from '../utils/time.js';
@@ -204,11 +204,11 @@ export class TaskService {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '任务标题长度必须为 2–80 个字符');
         }
         const description = input.description !== undefined ? truncateText(input.description.trim(), 2000) : undefined;
-        if (input.status && input.status !== task.status) {
-            // Schedule first: a failed host update must leave the task status untouched.
-            await this.applyStatusWithSchedule(task, input.status, input.sessionId);
-        }
-        const updated = await this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
+        const ref = task.scheduleRef;
+        const status = input.status;
+        const changeSchedule = status !== undefined && status !== task.status
+            && ref !== undefined && ref.state !== 'unlinked' && ref.state !== status;
+        const persist = () => this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
             const next = {
                 ...current,
                 revision: current.revision + 1,
@@ -224,10 +224,18 @@ export class TaskService {
             }
             if (steps)
                 next.steps = steps;
-            if (input.status)
-                next.status = input.status;
+            if (status)
+                next.status = status;
+            if (changeSchedule)
+                next.scheduleRef = { ...ref, state: status, updatedAt: this.now() };
             return next;
         });
+        const updated = changeSchedule
+            ? (await this.ledger.run({ action: status === 'paused' ? 'pause' : 'resume', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, taskStatus: status }, async () => {
+                await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: status === 'active' }, sessionId: input.sessionId });
+                return persist();
+            })).result
+            : await persist();
         this.audit.record({
             name: 'task.updated',
             taskId: updated.taskId,
@@ -240,36 +248,6 @@ export class TaskService {
                 .join(','),
         });
         return updated;
-    }
-    async applyStatusWithSchedule(task, target, sessionId) {
-        const ref = task.scheduleRef;
-        if (!ref || ref.state === 'unlinked')
-            return;
-        if (target === 'paused' && ref.state === 'active') {
-            await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: false }, sessionId });
-            await this.patchScheduleRef(task.taskId, (current) => ({ ...current, state: 'paused', updatedAt: this.now() }));
-            this.audit.record({
-                name: 'task.schedule.changed',
-                taskId: task.taskId,
-                from: 'active',
-                to: 'paused',
-                sessionId,
-                source: 'task_update',
-            });
-            return;
-        }
-        if (target === 'active' && ref.state === 'paused') {
-            await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: true }, sessionId });
-            await this.patchScheduleRef(task.taskId, (current) => ({ ...current, state: 'active', updatedAt: this.now() }));
-            this.audit.record({
-                name: 'task.schedule.changed',
-                taskId: task.taskId,
-                from: 'paused',
-                to: 'active',
-                sessionId,
-                source: 'task_update',
-            });
-        }
     }
     async patchScheduleRef(taskId, mutate) {
         try {
@@ -298,27 +276,18 @@ export class TaskService {
         if (active.length > 0) {
             throw new TaskEngineError('TASK_ALREADY_RUNNING', `任务仍有活动运行 ${active[0].runId}，请先结束运行再归档`, { relatedRunId: active[0].runId });
         }
-        // Unlink the host schedule first: archiving must not leave a live rule that
-        // can still fire for an archived task.
-        let unlinkedId;
-        if (task.scheduleRef) {
-            const removed = await this.schedules.remove(task.scheduleRef.scheduleId, input.sessionId);
-            unlinkedId = task.scheduleRef.scheduleId;
-            this.audit.record({
-                name: 'task.schedule.changed',
-                taskId: task.taskId,
-                from: task.scheduleRef.state,
-                to: 'deleted',
-                sessionId: input.sessionId,
-                source: 'task_archive',
-                detail: removed.alreadyGone ? 'already-gone' : undefined,
-            });
-        }
-        const archived = await this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
-            const next = { ...current, status: 'archived', revision: current.revision + 1, updatedAt: this.now() };
+        const ref = task.scheduleRef;
+        const persist = () => this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
+            const next = { ...current, status: 'archived', revision: current.revision + 1 };
             delete next.scheduleRef;
             return next;
         });
+        const archived = ref
+            ? (await this.ledger.run({ action: 'delete', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, taskStatus: 'archived' }, async () => {
+                await this.schedules.remove(ref.scheduleId, input.sessionId);
+                return persist();
+            })).result
+            : await persist();
         this.audit.record({
             name: 'task.archived',
             taskId: archived.taskId,
@@ -326,7 +295,7 @@ export class TaskService {
             to: 'archived',
             sessionId: input.sessionId,
             source: 'task_archive',
-            detail: unlinkedId ? `unlinked=${unlinkedId}` : undefined,
+            detail: ref ? `unlinked=${ref.scheduleId}` : undefined,
         });
         return archived;
     }
@@ -343,22 +312,24 @@ export class TaskService {
             throw new TaskEngineError('TASK_SCHEDULE_FAILED', `任务已有定时规则 ${task.scheduleRef.scheduleId}；请使用 action="update" 修改或 action="delete" 后重建`);
         }
         const hasUnsettledCreate = this.repo.listScheduleOps(task.taskId)
-            .some((op) => op.action === 'create' && op.status !== 'succeeded');
-        if (hasUnsettledCreate && (await this.schedules.findByTaskId(task.taskId)).length > 0) {
+            .some((op) => op.action === 'create' && op.status !== 'succeeded' && op.reconciledAt === undefined);
+        if (hasUnsettledCreate && (await this.schedules.findByTaskId(task.taskId, task.ownerSessionId)).length > 0) {
             throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主已有此任务的规则，请先对账以确认关联。');
         }
-        const { result } = await this.ledger.run({ action: 'create', task, sessionId: input.sessionId, timing: input.timing }, async () => {
+        const { result } = await this.ledger.run({ action: 'create', task, sessionId: input.sessionId, timing: input.timing }, async (op) => {
+            const now = new Date(op.createdAt);
             const created = await this.schedules.create({
                 taskId: task.taskId,
                 taskTitle: task.title,
                 timing: input.timing,
                 sessionId: input.sessionId,
+                now,
             });
             const stamp = this.now();
             const ref = {
                 scheduleId: created.scheduleId,
                 timingKind: input.timing.kind,
-                timing: toHostTiming(input.timing),
+                timing: toHostTiming(input.timing, now),
                 state: 'active',
                 title: `后台任务 · ${task.title}`.slice(0, 120),
                 createdAt: stamp,
@@ -392,39 +363,28 @@ export class TaskService {
             throw new TaskEngineError('TASK_SCHEDULE_FAILED', '任务尚未关联定时规则，请先 action="create"');
         if (task.status === 'archived')
             throw new TaskEngineError('TASK_PERMISSION_DENIED', '任务已归档，不能修改定时规则');
-        try {
-            await this.ledger.run({
-                action: 'update',
-                task,
-                sessionId: input.sessionId,
-                scheduleId: ref.scheduleId,
-                timing: input.timing,
-            }, async () => this.schedules.update({
-                scheduleId: ref.scheduleId,
-                patch: { timing: input.timing },
-                sessionId: input.sessionId,
-            }));
-        }
-        catch (error) {
-            // Persist the failure for diagnostics but keep the old rule untouched and
-            // never report success (acceptance 14.3).
-            const message = error instanceof Error ? error.message : String(error);
-            await this.patchScheduleRef(task.taskId, (current) => ({
-                ...current,
-                updatedAt: this.now(),
-                lastError: message.slice(0, 500),
-            }));
-            throw error;
-        }
-        const updated = await this.repo.mutateTask(task.taskId, undefined, (current) => {
-            const nextRef = {
-                ...(current.scheduleRef ?? ref),
-                timingKind: input.timing.kind,
-                timing: toHostTiming(input.timing),
-                updatedAt: this.now(),
-            };
-            delete nextRef.lastError;
-            return { ...current, scheduleRef: nextRef, revision: current.revision + 1, updatedAt: this.now() };
+        const { result: updated } = await this.ledger.run({ action: 'update', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, timing: input.timing }, async (op) => {
+            const now = new Date(op.createdAt);
+            try {
+                await this.schedules.update({ scheduleId: ref.scheduleId, patch: { timing: input.timing }, sessionId: input.sessionId, now });
+            }
+            catch (error) {
+                await this.patchScheduleRef(task.taskId, (current) => ({
+                    ...current,
+                    lastError: sanitizeMessage(error instanceof Error ? error.message : String(error), 500),
+                }));
+                throw error;
+            }
+            return this.repo.mutateTask(task.taskId, task.revision, (current) => {
+                const nextRef = {
+                    ...ref,
+                    timingKind: input.timing.kind,
+                    timing: toHostTiming(input.timing, now),
+                    updatedAt: this.now(),
+                };
+                delete nextRef.lastError;
+                return { ...current, scheduleRef: nextRef, revision: current.revision + 1 };
+            });
         });
         this.audit.record({
             name: 'task.schedule.changed',
@@ -446,21 +406,19 @@ export class TaskService {
         if (!ref)
             throw new TaskEngineError('TASK_SCHEDULE_FAILED', '任务尚未关联定时规则');
         const targetState = input.active ? 'active' : 'paused';
-        if (ref.state === targetState)
-            return { task, changed: false };
-        await this.ledger.run({ action: input.active ? 'resume' : 'pause', task, sessionId: input.sessionId, scheduleId: ref.scheduleId }, async () => this.schedules.update({
-            scheduleId: ref.scheduleId,
-            patch: { active: input.active },
-            sessionId: input.sessionId,
-        }));
-        const updated = await this.repo.mutateTask(task.taskId, undefined, (current) => ({
-            ...current,
-            scheduleRef: current.scheduleRef
-                ? { ...current.scheduleRef, state: targetState, updatedAt: this.now() }
-                : undefined,
-            revision: current.revision + 1,
-            updatedAt: this.now(),
-        }));
+        if (ref.state === targetState) {
+            const live = await this.schedules.view(ref.scheduleId);
+            if (live?.status === targetState)
+                return { task, changed: false };
+        }
+        const { result: updated } = await this.ledger.run({ action: input.active ? 'resume' : 'pause', task, sessionId: input.sessionId, scheduleId: ref.scheduleId }, async () => {
+            await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: input.active }, sessionId: input.sessionId });
+            return this.repo.mutateTask(task.taskId, task.revision, (current) => ({
+                ...current,
+                scheduleRef: { ...ref, state: targetState, updatedAt: this.now() },
+                revision: current.revision + 1,
+            }));
+        });
         this.audit.record({
             name: 'task.schedule.changed',
             taskId: task.taskId,

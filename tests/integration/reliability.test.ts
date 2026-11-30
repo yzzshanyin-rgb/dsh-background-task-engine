@@ -13,15 +13,16 @@ import { TaskEngine } from '../../src/services/engine.js'
 import { configRefs, type EngineConfigValues } from '../../src/config.js'
 import { createDomainSpec, META_KEY, runMigrations, verifyIntegrity } from '../../src/storage/spec.js'
 import { MIGRATIONS } from '../../src/storage/spec.js'
-import { SCHEMA_VERSION, TABLES } from '../../src/domain/records.js'
+import { SCHEMA_VERSION, TABLES, idempotencyKeyOf, type IdempotencyRecord, type RunRecord } from '../../src/domain/records.js'
 
 /** An engine wired to a durable fake domain, for tests that need internals. */
-function buildEngine(config: Partial<EngineConfigValues> = {}): { engine: TaskEngine; domain: FakeDomain } {
+function buildEngine(config: Partial<EngineConfigValues> = {}, stored?: FakeDomain, schedule = new FakeSchedule()): { engine: TaskEngine; domain: FakeDomain } {
   const facility = new FakeDomainFacility()
+  facility.domain = stored
   const engine = new TaskEngine(
     {
       storageDomain: facility,
-      schedule: new FakeSchedule(),
+      schedule,
       emit: () => undefined,
       logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
       inject: () => undefined,
@@ -249,7 +250,7 @@ describe('schedule journal (PRD §4)', () => {
     const input = { sessionId: SESSION_A, taskId: task.taskId, timing: { kind: 'every' as const, everySeconds: 3600 } }
     await expect(engine.taskService.scheduleCreate(input)).rejects.toThrow('本地写入失败')
     await expect(engine.taskService.scheduleCreate(input)).rejects.toMatchObject({ code: 'TASK_SCHEDULE_FAILED' })
-    expect(engine.taskService.scheduleOperations(SESSION_A, task.taskId)[0]?.status).toBe('failed')
+    expect(engine.taskService.scheduleOperations(SESSION_A, task.taskId)[0]?.status).toBe('reconciling')
     expect(engine.repository.getTask(task.taskId)?.scheduleRef).toBeUndefined()
 
     await expect(engine.taskService.reconcileSchedules()).resolves.toMatchObject({ checked: 1, settled: 1 })
@@ -263,11 +264,12 @@ describe('schedule journal (PRD §4)', () => {
     const input = { sessionId: SESSION_A, taskId: task.taskId }
     await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 3600 } })
     vi.spyOn(engine.scheduleAdapter, 'remove').mockRejectedValueOnce(new Error('宿主暂时不可用'))
-      .mockRejectedValueOnce(new Error('宿主仍不可用'))
 
     await expect(engine.taskService.scheduleDelete(input)).rejects.toThrow('宿主暂时不可用')
     await expect(engine.taskService.reconcileSchedules()).resolves.toMatchObject({ settled: 0, ambiguous: 1 })
-    expect(engine.repository.getTask(task.taskId)?.scheduleRef).toBeDefined()
+    const ref = engine.repository.requireTask(task.taskId).scheduleRef!
+    expect(ref).toBeDefined()
+    await engine.scheduleAdapter.remove(ref.scheduleId, input.sessionId)
     await expect(engine.taskService.reconcileSchedules()).resolves.toMatchObject({ settled: 1, ambiguous: 0 })
     expect(engine.repository.getTask(task.taskId)?.scheduleRef).toBeUndefined()
   })
@@ -490,5 +492,216 @@ describe('run and task consistency', () => {
     expect(engine.taskService.get(SESSION_A, task.taskId).recentRuns.map(({ runId }) => runId)).toEqual(expected.map(({ runId }) => runId))
     const cursor = Buffer.from('{}').toString('base64url')
     expect(engine.taskService.list({ sessionId: SESSION_A, cursor }).items).toMatchObject([{ taskId: task.taskId }])
+  })
+})
+
+describe('startup recovery of interrupted writes', () => {
+  it('reopens the persisted state after each run creation write', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '写入边界', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId, manualRunId: 'crash' }
+    const snapshots: FakeDomain[] = []
+    const writes = vi.spyOn(domain.writes, 'push').mockImplementation((write) => {
+      const copy = new FakeDomain(domain.spec)
+      for (const name of Object.values(TABLES)) {
+        for (const [key, row] of domain.table(name).entries()) copy.table(name).seed(key, structuredClone(row))
+      }
+      snapshots.push(copy)
+      return Array.prototype.push.call(domain.writes, write)
+    })
+    const { run } = await engine.runService.start(input)
+    writes.mockRestore()
+    expect(snapshots).toHaveLength(8)
+
+    for (const stored of snapshots) {
+      const hadRun = stored.table(TABLES.runs).get(run.runId) !== undefined
+      const firstBoot = buildEngine({}, stored).engine
+      await firstBoot.ready
+      await firstBoot.dispose()
+      const secondBoot = buildEngine({}, stored).engine
+      await secondBoot.ready
+      const retried = await secondBoot.runService.start(input)
+      expect(retried.deduplicated).toBe(hadRun)
+      if (hadRun) expect(retried.run.runId).toBe(run.runId)
+      expect(secondBoot.repository.listRuns()).toHaveLength(1)
+      expect(secondBoot.repository.listActiveRuns()).toHaveLength(1)
+      expect(secondBoot.repository.steps.size).toBe(3)
+      expect(secondBoot.recheckIntegrity()?.issues).toEqual([])
+      await secondBoot.dispose()
+    }
+  })
+
+  it('retries an interrupted repair and preserves terminal state', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '重复修复', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId, manualRunId: 'repair', defer: true }
+    const { run } = await engine.runService.start(input)
+    await engine.runService.finish({ sessionId: SESSION_A, runId: run.runId, status: 'skipped' })
+    const idem = domain.table<IdempotencyRecord>(TABLES.idempotency)
+    const key = idempotencyKeyOf(task.taskId, run.idempotencyKey!)
+    const { runId: _runId, ...row } = idem.get(key)!
+    idem.seed(key, { ...row, state: 'reserved' }) // 1.2.4 reservations omit runId.
+    await engine.repository.deleteRunIndex(run)
+    await engine.repository.addActiveRun(run)
+    await engine.dispose()
+
+    vi.spyOn(idem, 'update').mockRejectedValueOnce(new Error('修复中断'))
+    await expect(buildEngine({}, domain).engine.ready).rejects.toMatchObject({ code: 'TASK_STORAGE_ERROR' })
+    const restored = buildEngine({}, domain).engine
+    await restored.ready
+    await expect(restored.runService.start(input)).resolves.toMatchObject({
+      deduplicated: true, run: { runId: run.runId, status: 'skipped' },
+    })
+    expect(restored.repository.listActiveRuns()).toHaveLength(0)
+    expect(restored.recheckIntegrity()?.ok).toBe(true)
+  })
+
+  it('blocks duplicate records sharing a key and scopes diagnostics to the owner', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '保留冲突', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId, manualRunId: 'conflict' }
+    const { run } = await engine.runService.start(input)
+    domain.table<RunRecord>(TABLES.runs).seed('run_duplicate', { ...run, runId: 'run_duplicate' })
+    await engine.dispose()
+    const restored = buildEngine({}, domain).engine
+    await restored.ready
+    await expect(restored.runService.start(input)).rejects.toMatchObject({ code: 'TASK_STORAGE_ERROR' })
+    expect(restored.repository.listRuns()).toHaveLength(2)
+    expect(restored.recheckIntegrity(SESSION_A)?.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'idempotency-drift', severity: 'manual' }),
+    ]))
+    expect(restored.recheckIntegrity(SESSION_B)?.issues).toEqual([])
+  })
+})
+
+describe('schedule reconciliation after a local write fails', () => {
+  it.each(['update', 'pause', 'resume'] as const)('repairs a confirmed %s without repeating the host operation', async (action) => {
+    const schedule = new FakeSchedule()
+    const { engine, domain } = buildEngine({}, undefined, schedule)
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '定时对账', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId }
+    const { scheduleId } = await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 300 } })
+    if (action === 'resume') await engine.taskService.scheduleSetActive({ ...input, active: false })
+    vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+    const request = action === 'update'
+      ? engine.taskService.scheduleUpdate({ ...input, timing: { kind: 'every', everySeconds: 600 } })
+      : engine.taskService.scheduleSetActive({ ...input, active: action === 'resume' })
+    await expect(request).rejects.toThrow('本地写入失败')
+    expect(engine.taskService.scheduleOperations(SESSION_A, task.taskId).at(-1)?.status).toBe('reconciling')
+    await engine.dispose()
+    const calls = schedule.calls.length
+    if (action === 'update') {
+      // DSH Desktop returns timing fields on the entry, not under timing.
+      vi.spyOn(schedule, 'view').mockResolvedValueOnce({
+        id: scheduleId, title: '后台任务', prompt: '', status: 'active', kind: 'every', everySeconds: 600,
+      })
+    }
+    const restored = buildEngine({}, domain, schedule).engine
+    await restored.ready
+    const ref = restored.repository.requireTask(task.taskId).scheduleRef
+    expect(ref).toMatchObject(action === 'update'
+      ? { scheduleId, timing: { every_seconds: 600 } }
+      : { scheduleId, state: action === 'pause' ? 'paused' : 'active' })
+    expect(restored.taskService.scheduleOperations(SESSION_A, task.taskId).at(-1)?.status).toBe('succeeded')
+    await expect(restored.taskService.reconcileSchedules()).resolves.toMatchObject({ checked: 0 })
+    expect(schedule.calls).toHaveLength(calls)
+  })
+
+  it('detects a Schedule service mounted after engine startup', async () => {
+    const facility = new FakeDomainFacility()
+    let schedule: FakeSchedule | undefined
+    const engine = new TaskEngine({
+      storageDomain: facility,
+      get: (name) => name === 'schedule' ? schedule : undefined,
+      inject: () => undefined,
+    }, configRefs())
+    await engine.ready
+    expect((await engine.diagnosticsFor(SESSION_A)).scheduleAvailable).toBe(false)
+    schedule = new FakeSchedule()
+    expect((await engine.diagnosticsFor(SESSION_A)).scheduleAvailable).toBe(true)
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '延迟挂载', steps: threeSteps() })
+    await expect(engine.taskService.scheduleCreate({
+      sessionId: SESSION_A, taskId: task.taskId, timing: { kind: 'every', everySeconds: 300 },
+    })).resolves.toHaveProperty('scheduleId')
+    await engine.dispose()
+  })
+
+  it('does not replay a failed delete after a newer update to that rule', async () => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '更新优先', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId }
+    const { scheduleId } = await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 300 } })
+    vi.spyOn(engine.scheduleAdapter, 'remove').mockRejectedValueOnce(new Error('宿主暂时不可用'))
+    await expect(engine.taskService.scheduleDelete(input)).rejects.toThrow('宿主暂时不可用')
+    await engine.taskService.scheduleUpdate({ ...input, timing: { kind: 'every', everySeconds: 600 } })
+    await expect(engine.taskService.reconcileSchedules()).resolves.toMatchObject({ settled: 0, ambiguous: 1 })
+    expect(schedule.entries.get(scheduleId)?.timing).toMatchObject({ every_seconds: 600 })
+    expect(engine.repository.requireTask(task.taskId).scheduleRef?.scheduleId).toBe(scheduleId)
+  })
+})
+
+describe('schedule journal convergence', () => {
+  it('settles a create the host refused instead of parking it in reconciling', async () => {
+    const { engine } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '被拒绝的创建', steps: threeSteps() })
+    vi.spyOn(engine.scheduleAdapter, 'create').mockRejectedValueOnce(new Error('宿主拒绝了该规则'))
+    await expect(engine.taskService.scheduleCreate({
+      sessionId: SESSION_A, taskId: task.taskId, timing: { kind: 'every', everySeconds: 300 },
+    })).rejects.toThrow('宿主拒绝了该规则')
+    expect(engine.repository.listUnsettledScheduleOps()).toHaveLength(1)
+
+    await expect(engine.taskService.reconcileSchedules()).resolves.toMatchObject({ checked: 1, failed: 1, ambiguous: 0 })
+    const [op] = engine.taskService.scheduleOperations(SESSION_A, task.taskId)
+    expect(op).toMatchObject({ action: 'create', status: 'failed' })
+    expect(op?.reconciledAt).toBeDefined()
+    expect(engine.repository.listUnsettledScheduleOps()).toHaveLength(0)
+    // Settled rows are not re-examined on the next boot.
+    await expect(engine.taskService.reconcileSchedules()).resolves.toMatchObject({ checked: 0 })
+    await engine.dispose()
+  })
+
+  it('keeps a create reconciling while a loosely matching rule exists', async () => {
+    const { engine } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '模糊命中', steps: threeSteps() })
+    vi.spyOn(engine.scheduleAdapter, 'create').mockRejectedValueOnce(new Error('宿主中断'))
+    await expect(engine.taskService.scheduleCreate({
+      sessionId: SESSION_A, taskId: task.taskId, timing: { kind: 'every', everySeconds: 300 },
+    })).rejects.toThrow('宿主中断')
+    vi.spyOn(engine.scheduleAdapter, 'findByTaskId').mockResolvedValueOnce([])
+    vi.spyOn(engine.scheduleAdapter, 'hasTaskHint').mockResolvedValueOnce(true)
+
+    await expect(engine.taskService.reconcileSchedules()).resolves.toMatchObject({ checked: 1, ambiguous: 1, failed: 0 })
+    expect(engine.taskService.scheduleOperations(SESSION_A, task.taskId)[0]?.status).toBe('reconciling')
+    expect(engine.repository.listUnsettledScheduleOps()).toHaveLength(1)
+    await engine.dispose()
+  })
+
+  it('fails a request the adapter rejected before the host was called', async () => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '参数不合法', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId }
+    await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 300 } })
+    const hostCalls = schedule.calls.length
+
+    await expect(engine.taskService.scheduleUpdate({
+      ...input, timing: { kind: 'at', at: '2020-01-01T00:00:00+08:00' },
+    })).rejects.toMatchObject({ code: 'TASK_INVALID_ARGUMENTS' })
+
+    expect(schedule.calls).toHaveLength(hostCalls)
+    const op = engine.taskService.scheduleOperations(SESSION_A, task.taskId).at(-1)
+    expect(op).toMatchObject({ action: 'update', status: 'failed' })
+    expect(engine.repository.listUnsettledScheduleOps()).toHaveLength(0)
+    expect(engine.repository.requireTask(task.taskId).scheduleRef?.timing).toMatchObject({ every_seconds: 300 })
+    await engine.dispose()
   })
 })

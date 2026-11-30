@@ -97,7 +97,6 @@ export declare class TaskService {
     };
     update(input: UpdateTaskInput): Promise<TaskRecord>;
     private updateTask;
-    private applyStatusWithSchedule;
     private patchScheduleRef;
     archive(input: {
         sessionId: string;
