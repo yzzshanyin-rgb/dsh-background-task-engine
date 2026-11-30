@@ -402,8 +402,15 @@ window.__ModuleLoader__.load({
       'border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit;cursor:pointer}',
       '.dbte-chip:hover{background:rgba(127,127,127,.12)}',
       '.dbte-chip[data-active="true"]{border-color:rgba(60,160,110,.75)}',
-      '.dbte-panel{margin-top:8px;border:1px solid rgba(127,127,127,.3);border-radius:12px;padding:10px 12px;',
-      'background:rgba(127,127,127,.06);max-height:52vh;overflow:auto}',
+      '.dbte-panel[popover]{position:fixed;inset:auto 12px 12px 12px;margin:0 auto;box-sizing:border-box;',
+      'width:min(38rem,calc(100vw - 24px));max-height:52dvh;overflow:auto;overscroll-behavior:contain;',
+      'border:1px solid rgba(127,127,127,.3);border-radius:12px;padding:10px 12px;',
+      'background:Canvas;color:CanvasText;box-shadow:0 8px 28px rgba(0,0,0,.2)}',
+      '.dbte-panel:not(:popover-open){display:none}',
+      '@supports (position-area:top span-all) and (left:anchor(left)){',
+      '.dbte-panel[popover]{position-area:top span-all;inset:auto;',
+      'left:clamp(12px,anchor(left),max(12px,calc(100% - 38rem - 12px)));',
+      'margin:0 0 8px;align-self:end;max-height:min(52dvh,calc(100% - 20px))}}',
       '.dbte-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}',
       '.dbte-head h4{margin:0;font-size:13px;font-weight:600}',
       '.dbte-spacer{flex:1 1 auto}',
@@ -1162,6 +1169,8 @@ window.__ModuleLoader__.load({
     }
 
     function BoardDock(props) {
+      var panelId = React.useId()
+      var panelRef = React.useRef(null)
       var open = React.useState(false)
       var isOpen = open[0]
       var setOpen = open[1]
@@ -1171,25 +1180,32 @@ window.__ModuleLoader__.load({
       var sessionId = session[0]
       var setSessionId = session[1]
 
+      React.useEffect(function () {
+        var panel = panelRef.current
+        function syncOpen() {
+          setOpen(panel.matches(':popover-open'))
+        }
+        panel.addEventListener('toggle', syncOpen)
+        return function () {
+          panel.removeEventListener('toggle', syncOpen)
+        }
+      }, [])
+
       function adopt(value) {
         rememberSession(value)
         setSessionId(value)
       }
 
-      var panel = null
+      var content = null
       if (isOpen) {
-        panel = h(
-          'div',
-          { className: 'dbte-panel' },
-          sessionId === ''
-            ? h(SessionPrompt, { onSession: adopt })
-            : h(BoardPanel, {
-                session: sessionId,
-                onClose: function () {
-                  setOpen(false)
-                },
-              }),
-        )
+        content = sessionId === ''
+          ? h(SessionPrompt, { onSession: adopt })
+          : h(BoardPanel, {
+              session: sessionId,
+              onClose: function () {
+                panelRef.current.hidePopover()
+              },
+            })
       }
 
       return h(
@@ -1198,15 +1214,26 @@ window.__ModuleLoader__.load({
         h(
           'button',
           {
+            type: 'button',
             className: 'dbte-chip',
+            popoverTarget: panelId,
+            'aria-expanded': isOpen,
             'data-active': isOpen ? 'true' : 'false',
-            onClick: function () {
-              setOpen(!isOpen)
-            },
           },
           '📋 任务',
         ),
-        panel,
+        h(
+          'div',
+          {
+            id: panelId,
+            ref: panelRef,
+            className: 'dbte-panel dbte-board',
+            popover: 'auto',
+            role: 'dialog',
+            'aria-label': '任务看板',
+          },
+          content,
+        ),
       )
     }
 

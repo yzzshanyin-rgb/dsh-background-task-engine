@@ -56,6 +56,9 @@ function createReact() {
       if (children.length > 0) next.children = children.length === 1 ? children[0] : children
       return { type, props: next }
     },
+    useId() {
+      return `id-${currentPath}-${currentIndex++}`
+    },
     useState(initial: unknown) {
       const index = currentIndex++
       const slots = slotsFor(currentPath)
@@ -113,6 +116,12 @@ function createReact() {
       currentPath = outerPath
       currentIndex = outerIndex
       return expanded
+    }
+    // Model the native popover toggle event that React does not synthesize
+    // reliably for divs across host versions.
+    if (tree.props.popover && tree.props.ref) {
+      const ref = tree.props.ref as { current: ReturnType<typeof fakePopover> | null }
+      ref.current ??= fakePopover()
     }
     const props: Record<string, unknown> = { ...tree.props }
     if ('children' in props) props.children = expand(props.children, `${path}/c`)
@@ -534,6 +543,28 @@ const BOARD_FIXTURE = {
   nextCursor: null,
 }
 
+function fakePopover() {
+  let open = false
+  const listeners = new Set<() => void>()
+  return {
+    matches: () => open,
+    addEventListener: (_type: string, handler: () => void) => listeners.add(handler),
+    removeEventListener: (_type: string, handler: () => void) => listeners.delete(handler),
+    toggle(next: boolean) {
+      open = next
+      for (const handler of listeners) handler()
+    },
+  }
+}
+
+function toggleBoard(tree: TreeNode | null, open: boolean): void {
+  const chip = findAll(tree, (node) => node.props.className === 'dbte-chip')[0]!
+  const panel = findAll(tree, (node) => node.props.popover === 'auto')[0]!
+  expect(chip.props.popoverTarget).toBe(panel.props.id)
+  const ref = panel.props.ref as { current: ReturnType<typeof fakePopover> }
+  ref.current.toggle(open)
+}
+
 describe('task board', () => {
   it('registers an entry point above the composer', () => {
     const harness = mountClient(createForm(DEFAULTS), [ROW_ID], { session: 'sess_alpha_0001' })
@@ -548,10 +579,14 @@ describe('task board', () => {
     const chipTree = await settle(harness, Component, {})
     const chip = findAll(chipTree, (node) => node.props.className === 'dbte-chip')
     expect(chip).toHaveLength(1)
-    ;(chip[0]!.props.onClick as () => void)()
+    toggleBoard(chipTree, true)
 
     const opened = await settle(harness, Component, {})
     expect(textOf(opened)).toContain('无法自动识别当前会话')
+    toggleBoard(opened, false)
+    const closed = await settle(harness, Component, {})
+    expect(textOf(closed)).not.toContain('无法自动识别当前会话')
+    expect(findAll(closed, (node) => node.props.className === 'dbte-chip')[0]!.props['aria-expanded']).toBe(false)
   })
 
   it('lists the tasks of the known session through the host route', async () => {
@@ -565,7 +600,7 @@ describe('task board', () => {
     })
     const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
     const chipTree = await settle(harness, Component, {})
-    ;(findAll(chipTree, (node) => node.props.className === 'dbte-chip')[0]!.props.onClick as () => void)()
+    toggleBoard(chipTree, true)
 
     const opened = await settle(harness, Component, {})
     expect(urls[0]).toContain('/dsh-background-task/api/tasks')
@@ -622,7 +657,7 @@ describe('task board', () => {
     })
     const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
     const chipTree = await settle(harness, Component, {})
-    ;(findAll(chipTree, (node) => node.props.className === 'dbte-chip')[0]!.props.onClick as () => void)()
+    toggleBoard(chipTree, true)
 
     const listed = await settle(harness, Component, {})
     const row = findAll(listed, (node) => node.props['data-clickable'] === 'true')
@@ -648,7 +683,7 @@ describe('task board', () => {
     })
     const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
     const chipTree = await settle(harness, Component, {})
-    ;(findAll(chipTree, (node) => node.props.className === 'dbte-chip')[0]!.props.onClick as () => void)()
+    toggleBoard(chipTree, true)
 
     const opened = await settle(harness, Component, {})
     expect(textOf(opened)).toContain('缺少会话信息')

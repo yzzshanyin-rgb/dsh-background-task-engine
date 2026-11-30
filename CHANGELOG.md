@@ -4,6 +4,12 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.7] - 2026-11-30
+
+### Fixed
+
+- 点击输入框下方的「任务」后，看板在按钮上方作为独立浮层打开。长列表在浮层内滚动，打开或收起看板时输入框保持原有尺寸。
+
 ## [1.2.6] - 2026-11-30
 
 安全修复：看板路由可被任意网页调用。此问题由 DSHMarket 维护者在合并投稿时指出
