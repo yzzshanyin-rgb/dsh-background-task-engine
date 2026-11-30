@@ -554,6 +554,13 @@ function fakePopover() {
       open = next
       for (const handler of listeners) handler()
     },
+    // Mirrors the browser: hidePopover() closes and fires the same toggle event,
+    // which is how the bundle learns the popover went away.
+    hidePopover() {
+      if (!open) return
+      open = false
+      for (const handler of listeners) handler()
+    },
   }
 }
 
@@ -563,6 +570,12 @@ function toggleBoard(tree: TreeNode | null, open: boolean): void {
   expect(chip.props.popoverTarget).toBe(panel.props.id)
   const ref = panel.props.ref as { current: ReturnType<typeof fakePopover> }
   ref.current.toggle(open)
+}
+
+function descendantOf(needle: TreeNode, root: TreeNode): boolean {
+  if (needle === root) return true
+  const children = root.children ?? []
+  return children.some((child) => child !== null && descendantOf(needle, child as TreeNode))
 }
 
 describe('task board', () => {
@@ -687,5 +700,74 @@ describe('task board', () => {
 
     const opened = await settle(harness, Component, {})
     expect(textOf(opened)).toContain('缺少会话信息')
+  })
+
+  it('pins the header outside the scrolling body and closes from it', async () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: () => Promise.resolve(jsonResponse(BOARD_FIXTURE)),
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const chipTree = await settle(harness, Component, {})
+    toggleBoard(chipTree, true)
+    const opened = await settle(harness, Component, {})
+
+    // The header, including the close control, must not live inside the body:
+    // a long task list scrolls under it rather than scrolling it away.
+    const body = findAll(opened, (node) => node.props.className === 'dbte-board-body')
+    expect(body).toHaveLength(1)
+    const header = findAll(opened, (node) => node.props.className === 'dbte-board-header')
+    expect(header).toHaveLength(1)
+    expect(descendantOf(header[0]!, body[0]!)).toBe(false)
+
+    const close = findAll(opened, (node) => node.props.className === 'dbte-btn dbte-close')
+    expect(close).toHaveLength(1)
+    expect(close[0]!.props['aria-label']).toBe('收起任务看板')
+
+    const panel = findAll(opened, (node) => node.props.popover === 'auto')[0]!
+    const ref = panel.props.ref as { current: ReturnType<typeof fakePopover> }
+    ;(close[0]!.props.onClick as () => void)()
+    expect(ref.current.matches()).toBe(false)
+  })
+
+  it('renders each task as a keyboard-reachable row with name, trigger and last run', async () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: () => Promise.resolve(jsonResponse(BOARD_FIXTURE)),
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const chipTree = await settle(harness, Component, {})
+    toggleBoard(chipTree, true)
+    const opened = await settle(harness, Component, {})
+
+    const rows = findAll(opened, (node) => node.props.className === 'dbte-task-row')
+    expect(rows.length).toBeGreaterThan(0)
+    // A div with an onClick is invisible to the keyboard; a button is not.
+    expect(rows.every((row) => row.type === 'button' && row.props.type === 'button')).toBe(true)
+    const name = findAll(rows[0]!, (node) => node.props.className === 'dbte-task-name')
+    expect(name).toHaveLength(1)
+    expect(name[0]!.props.title).toBe('每周巡检')
+    expect(textOf(rows[0]!)).toContain('手动')
+    expect(findAll(rows[0]!, (node) => node.props.className === 'dbte-tag').length).toBe(2)
+  })
+
+  it('moves the access note into a collapsible footer', async () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: () => Promise.resolve(jsonResponse(BOARD_FIXTURE)),
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const chipTree = await settle(harness, Component, {})
+    toggleBoard(chipTree, true)
+    const opened = await settle(harness, Component, {})
+
+    const footer = findAll(opened, (node) => node.props.className === 'dbte-board-footer')
+    expect(footer).toHaveLength(1)
+    expect(footer[0]!.type).toBe('details')
+    expect(textOf(footer[0]!)).toContain('本机访问范围')
+    expect(textOf(footer[0]!)).toContain('宿主不会为这些请求再验一次身份')
+    // It must not be rendered as a standing wall of text next to the list.
+    const body = findAll(opened, (node) => node.props.className === 'dbte-board-body')[0]!
+    expect(descendantOf(footer[0]!, body)).toBe(false)
   })
 })

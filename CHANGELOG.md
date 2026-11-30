@@ -4,6 +4,33 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.8] - 2026-11-30
+
+### Changed
+
+- 看板重新排布：标题栏固定在顶部、带独立的关闭按钮，任务列表与详情在单独的滚动区里，
+  超长列表不会把标题栏滚走。面板最高 56dvh，超出部分在面板内滚动。
+- 任务列表每行改为按钮（可用 Tab 到达、回车打开），一行显示名称、来源（手动/定时）、
+  更新时间与两个状态标签；空列表区分「还没有任务」与「没有匹配的任务」。
+- 工具栏改为同一网格：搜索框、状态筛选、刷新按钮对齐在同一行，窄视口（≤390px）下
+  搜索框独占一行。
+- 颜色改用 `light-dark()` 与 `color-mix()`，标签底色在明暗主题下各自取值，不再用固定
+  色值硬抗两套主题。
+- 「本机访问范围」说明从常驻文字改为页脚折叠项（`<details>`），不再占列表空间。
+- 配置表单的样式选择器限定在 `.dbte-card` 内，避免与看板里同名的 `.dbte-row`、
+  `.dbte-title` 等互相污染。
+
+### Fixed
+
+- 详情页与运行页的加载、错误、空态补上 `role="status"` / `role="alert"`，错误不再
+  只有颜色区别。
+
+### Removed
+
+- `.github/workflows/npm-publish-v1.2.7.yml`：一次性工作流把版本号与提交 SHA 写死，
+  1.2.7 发布后必然失败。换成可按 tag 触发的 `npm-publish.yml`，发布前校验 tag 与
+  `package.json` 版本一致。
+
 ## [1.2.7] - 2026-11-30
 
 ### Fixed

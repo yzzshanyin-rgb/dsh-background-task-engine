@@ -1,0 +1,68 @@
+name: Publish to npm
+
+# Manual only. Publishing is the one irreversible step in a release, so it stays
+# a deliberate click rather than something a push can trigger.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (for example v1.2.8)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.13.0'
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+
+      # A tag that does not match package.json would publish the wrong version
+      # under the right name, so refuse before touching the registry.
+      - name: Check the tag matches package.json
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          node -e '
+            const expected = process.env.TAG.replace(/^v/, "");
+            const actual = require("./package.json").version;
+            if (expected !== actual) {
+              console.error(`tag ${process.env.TAG} != package.json version ${actual}`);
+              process.exit(1);
+            }
+            console.log(`publishing ${actual}`);
+          '
+
+      - name: Verify, test, and build
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::Add the NPM_TOKEN repository secret before running this workflow."
+            exit 1
+          fi
+          npm publish --ignore-scripts --access public --tag latest

@@ -104,18 +104,18 @@ window.__ModuleLoader__.load({
 
     var CSS = [
       '.dbte-card{display:flex;flex-direction:column;gap:14px;color:inherit;font-size:13px;line-height:1.5}',
-      '.dbte-head{display:flex;flex-direction:column;gap:2px}',
-      '.dbte-title{font-size:14px;font-weight:600;letter-spacing:.01em}',
+      '.dbte-card .dbte-head{display:flex;flex-direction:column;gap:2px}',
+      '.dbte-card .dbte-title{font-size:14px;font-weight:600;letter-spacing:.01em}',
       '.dbte-sub{opacity:.62;font-size:12px}',
       '.dbte-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}',
       '@media (max-width:720px){.dbte-grid{grid-template-columns:minmax(0,1fr)}}',
       '.dbte-field{display:flex;flex-direction:column;gap:5px;min-width:0}',
       '.dbte-label{font-weight:500}',
-      '.dbte-hint{opacity:.6;font-size:11.5px}',
-      '.dbte-row{display:flex;align-items:center;gap:8px}',
-      '.dbte-input{width:100%;min-width:0;box-sizing:border-box;padding:6px 9px;border-radius:8px;border:1px solid rgba(127,127,127,.34);background:rgba(127,127,127,.07);color:inherit;font:inherit;font-variant-numeric:tabular-nums}',
-      '.dbte-input:focus{outline:2px solid rgba(84,150,255,.45);outline-offset:1px;border-color:rgba(84,150,255,.55)}',
-      '.dbte-input:disabled{opacity:.5;cursor:not-allowed}',
+      '.dbte-card .dbte-hint{opacity:.6;font-size:11.5px}',
+      '.dbte-card .dbte-row{display:flex;align-items:center;gap:8px}',
+      '.dbte-card .dbte-input{width:100%;min-width:0;box-sizing:border-box;padding:6px 9px;border-radius:8px;border:1px solid rgba(127,127,127,.34);background:rgba(127,127,127,.07);color:inherit;font:inherit;font-variant-numeric:tabular-nums}',
+      '.dbte-card .dbte-input:focus{outline:2px solid rgba(84,150,255,.45);outline-offset:1px;border-color:rgba(84,150,255,.55)}',
+      '.dbte-card .dbte-input:disabled{opacity:.5;cursor:not-allowed}',
       '.dbte-reset{flex:none;padding:5px 9px;border-radius:8px;border:1px solid rgba(127,127,127,.3);background:transparent;color:inherit;font:inherit;font-size:12px;opacity:.72;cursor:pointer}',
       '.dbte-reset:hover:not(:disabled){opacity:1;border-color:rgba(127,127,127,.5)}',
       '.dbte-reset:disabled{opacity:.35;cursor:not-allowed}',
@@ -123,9 +123,9 @@ window.__ModuleLoader__.load({
       '.dbte-save{padding:6px 16px;border-radius:8px;border:1px solid transparent;background:rgba(84,150,255,.16);color:inherit;font:inherit;font-weight:500;cursor:pointer}',
       '.dbte-save:hover:not(:disabled){background:rgba(84,150,255,.26)}',
       '.dbte-save:disabled{opacity:.45;cursor:not-allowed}',
-      '.dbte-note{font-size:12px;opacity:.7}',
-      '.dbte-note[data-kind="error"]{color:#d9534f;opacity:.95}',
-      '.dbte-note[data-kind="ok"]{color:#2e9e5b;opacity:.95}',
+      '.dbte-card .dbte-note{font-size:12px;opacity:.7}',
+      '.dbte-card .dbte-note[data-kind="error"]{color:#d9534f;opacity:.95}',
+      '.dbte-card .dbte-note[data-kind="ok"]{color:#2e9e5b;opacity:.95}',
       '.dbte-banner{padding:10px 12px;border-radius:9px;border:1px solid rgba(217,83,79,.35);background:rgba(217,83,79,.08);font-size:12.5px}'
     ].join('')
 
@@ -397,45 +397,77 @@ window.__ModuleLoader__.load({
     var SESSION_STORAGE_KEY = 'dsh-background-task-engine:session'
 
     var BOARD_CSS = [
-      '.dbte-board{font-size:12px;line-height:1.5;color:inherit}',
+      '.dbte-board{font-family:inherit;font-size:13px;line-height:1.5;text-align:left}',
       '.dbte-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;',
       'border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit;cursor:pointer}',
-      '.dbte-chip:hover{background:rgba(127,127,127,.12)}',
-      '.dbte-chip[data-active="true"]{border-color:rgba(60,160,110,.75)}',
-      '.dbte-panel[popover]{position:fixed;inset:auto 12px 12px 12px;margin:0 auto;box-sizing:border-box;',
-      'width:min(38rem,calc(100vw - 24px));max-height:52dvh;overflow:auto;overscroll-behavior:contain;',
-      'border:1px solid rgba(127,127,127,.3);border-radius:12px;padding:10px 12px;',
-      'background:Canvas;color:CanvasText;box-shadow:0 8px 28px rgba(0,0,0,.2)}',
-      '.dbte-panel:not(:popover-open){display:none}',
+      '.dbte-chip:hover,.dbte-chip[data-active="true"]{background:rgba(127,127,127,.12)}',
+      '.dbte-panel[popover]{display:none;position:fixed;inset:auto 12px 12px 12px;margin:0 auto;box-sizing:border-box;',
+      'width:min(38rem,calc(100vw - 24px));max-height:56dvh;overflow:hidden;padding:0;',
+      '--dbte-line:color-mix(in srgb,CanvasText 13%,Canvas);--dbte-soft:color-mix(in srgb,CanvasText 4%,Canvas);',
+      '--dbte-muted:color-mix(in srgb,CanvasText 65%,Canvas);--dbte-accent:light-dark(#2e51a2,#b6c7ff);',
+      'border:1px solid var(--dbte-line);border-radius:16px;',
+      'background:Canvas;color:CanvasText;box-shadow:0 16px 48px rgba(0,0,0,.19),0 2px 8px rgba(0,0,0,.06)}',
+      '.dbte-panel:popover-open{display:flex;flex-direction:column}',
       '@supports (position-area:top span-all) and (left:anchor(left)){',
       '.dbte-panel[popover]{position-area:top span-all;inset:auto;',
       'left:clamp(12px,anchor(left),max(12px,calc(100% - 38rem - 12px)));',
-      'margin:0 0 8px;align-self:end;max-height:min(52dvh,calc(100% - 20px))}}',
-      '.dbte-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}',
-      '.dbte-head h4{margin:0;font-size:13px;font-weight:600}',
-      '.dbte-spacer{flex:1 1 auto}',
-      '.dbte-btn{border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit;',
-      'cursor:pointer;padding:2px 8px;border-radius:8px}',
-      '.dbte-btn:hover{background:rgba(127,127,127,.14)}',
-      '.dbte-btn[disabled]{opacity:.45;cursor:not-allowed}',
-      '.dbte-input,.dbte-select{border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;',
-      'font:inherit;padding:3px 8px;border-radius:8px;min-width:0}',
-      '.dbte-row{display:flex;align-items:center;gap:8px;padding:7px 6px;border-top:1px solid rgba(127,127,127,.18)}',
-      '.dbte-row:first-child{border-top:0}',
-      '.dbte-row[data-clickable="true"]{cursor:pointer;border-radius:8px}',
-      '.dbte-row[data-clickable="true"]:hover{background:rgba(127,127,127,.1)}',
-      '.dbte-title{font-weight:600;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.dbte-meta{opacity:.7;white-space:nowrap}',
+      'margin:0 0 8px;align-self:end;max-height:min(56dvh,calc(100% - 20px))}}',
+      '.dbte-panel .dbte-board-header{flex:none;display:flex;align-items:center;justify-content:space-between;',
+      'gap:12px;padding:12px 16px;border-bottom:1px solid var(--dbte-line)}',
+      '.dbte-board-header h2{margin:0;color:inherit;font-size:16px;line-height:1.35;font-weight:650}',
+      '.dbte-board-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px 16px 12px}',
+      '.dbte-panel .dbte-head{display:flex;flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}',
+      '.dbte-panel .dbte-head h4{margin:0;font-size:13px;font-weight:650;overflow-wrap:anywhere}',
+      '.dbte-panel .dbte-spacer{flex:1 1 auto}',
+      '.dbte-panel .dbte-btn{border:1px solid var(--dbte-line);background:Canvas;color:inherit;font:inherit;',
+      'cursor:pointer;padding:5px 10px;min-height:30px;border-radius:8px;white-space:nowrap}',
+      '.dbte-panel .dbte-btn:hover:not(:disabled){background:var(--dbte-soft)}',
+      '.dbte-panel .dbte-btn:disabled{opacity:.45;cursor:not-allowed}',
+      '.dbte-panel .dbte-close{display:grid;place-items:center;width:30px;padding:0;border-color:transparent;',
+      'color:var(--dbte-muted);font-size:21px;line-height:1}',
+      '.dbte-panel :is(button,input,select,summary):focus-visible{outline:2px solid var(--dbte-accent);outline-offset:2px}',
+      '.dbte-panel .dbte-input,.dbte-panel .dbte-select{box-sizing:border-box;min-height:34px;min-width:0;',
+      'border:1px solid var(--dbte-line);background:var(--dbte-soft);color:inherit;font:inherit;',
+      'padding:5px 10px;border-radius:8px}',
+      '.dbte-panel .dbte-input::placeholder{color:var(--dbte-muted);opacity:1}',
+      '.dbte-panel .dbte-select{padding-right:20px}',
+      '.dbte-panel .dbte-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;',
+      'gap:8px;margin-bottom:12px}',
+      '.dbte-panel .dbte-toolbar .dbte-btn{min-height:34px}',
+      '@media (max-width:390px){.dbte-panel .dbte-toolbar{grid-template-columns:minmax(0,1fr) auto}',
+      '.dbte-panel .dbte-toolbar .dbte-input{grid-column:1/-1}}',
+      '.dbte-panel .dbte-row{display:flex;align-items:center;gap:8px;padding:7px 6px;border-top:1px solid var(--dbte-line)}',
+      '.dbte-panel .dbte-row:first-child{border-top:0}',
+      '.dbte-panel .dbte-row[data-clickable="true"]{cursor:pointer;border-radius:8px}',
+      '.dbte-panel .dbte-row[data-clickable="true"]:hover{background:var(--dbte-soft)}',
+      '.dbte-panel .dbte-title{font-weight:650;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dbte-panel .dbte-task-list{display:grid;gap:6px}',
+      '.dbte-panel .dbte-task-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center;',
+      'width:100%;min-width:0;padding:9px 10px;border:1px solid var(--dbte-line);border-radius:10px;',
+      'background:Canvas;color:inherit;text-align:left;font:inherit;cursor:pointer}',
+      '.dbte-panel .dbte-task-row:hover{background:var(--dbte-soft);border-color:color-mix(in srgb,var(--dbte-accent) 27%,Canvas)}',
+      '.dbte-task-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650}',
+      '.dbte-task-meta{display:block;color:var(--dbte-muted);font-size:11px;overflow-wrap:anywhere}',
+      '.dbte-task-status{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px}',
+      '.dbte-panel .dbte-list-message{display:grid;gap:4px;padding:20px 14px;border:1px dashed var(--dbte-line);',
+      'border-radius:10px;background:var(--dbte-soft);color:var(--dbte-muted);text-align:center}',
+      '.dbte-list-message strong{color:CanvasText;font-weight:650}',
+      '.dbte-panel .dbte-board-footer{margin-top:12px;padding-top:9px;border-top:1px solid var(--dbte-line);',
+      'color:var(--dbte-muted);font-size:11px}',
+      '.dbte-board-footer summary{width:fit-content;cursor:pointer}',
+      '.dbte-board-footer p{margin:5px 0 0}',
+      '.dbte-panel .dbte-session-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin:10px 0}',
+      '.dbte-meta{color:var(--dbte-muted);overflow-wrap:anywhere}',
       '.dbte-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;opacity:.6;font-size:11px}',
-      '.dbte-tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid transparent}',
-      '.dbte-tag[data-tone="ok"]{color:#2f9e6b;border-color:rgba(47,158,107,.5)}',
-      '.dbte-tag[data-tone="run"]{color:#3b82f6;border-color:rgba(59,130,246,.5)}',
-      '.dbte-tag[data-tone="warn"]{color:#c78a1b;border-color:rgba(199,138,27,.5)}',
-      '.dbte-tag[data-tone="bad"]{color:#d05252;border-color:rgba(208,82,82,.5)}',
-      '.dbte-tag[data-tone="mute"]{opacity:.65;border-color:rgba(127,127,127,.4)}',
-      '.dbte-note{opacity:.75}',
-      '.dbte-note[data-kind="error"]{color:#d05252;opacity:1}',
-      '.dbte-note[data-kind="ok"]{color:#2f9e6b;opacity:1}',
+      '.dbte-tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid transparent;white-space:nowrap}',
+      '.dbte-tag[data-tone="ok"]{color:light-dark(#206347,#93dfba);background:light-dark(#e7f5ed,#243f34)}',
+      '.dbte-tag[data-tone="run"]{color:light-dark(#2e51a2,#b6c7ff);background:light-dark(#e9efff,#273457)}',
+      '.dbte-tag[data-tone="warn"]{color:light-dark(#785017,#f0ce91);background:light-dark(#fcf2de,#423721)}',
+      '.dbte-tag[data-tone="bad"]{color:light-dark(#9e343b,#ffb4ba);background:light-dark(#fcebec,#482e33)}',
+      '.dbte-tag[data-tone="mute"]{color:var(--dbte-muted);background:var(--dbte-soft)}',
+      '.dbte-panel .dbte-note{opacity:.75}',
+      '.dbte-panel .dbte-note[data-kind="error"]{color:#d05252;opacity:1}',
+      '.dbte-panel .dbte-note[data-kind="ok"]{color:#2f9e6b;opacity:1}',
       '.dbte-bar{height:4px;border-radius:999px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:6px}',
       '.dbte-bar > i{display:block;height:100%;background:currentColor;opacity:.65}',
       '.dbte-steps{margin:8px 0 0;padding:0;list-style:none}',
@@ -565,7 +597,7 @@ window.__ModuleLoader__.load({
     }
 
     function statusTone(status) {
-      if (status === 'succeeded') return 'ok'
+      if (status === 'succeeded' || status === 'active') return 'ok'
       if (status === 'failed') return 'bad'
       if (status === 'interrupted') return 'bad'
       if (status === 'blocked') return 'warn'
@@ -635,7 +667,7 @@ window.__ModuleLoader__.load({
 
     function StepList(props) {
       var steps = props.steps || []
-      if (steps.length === 0) return h('div', { className: 'dbte-empty' }, '没有步骤记录。')
+      if (steps.length === 0) return h('div', { className: 'dbte-empty', role: 'status' }, '没有步骤记录。')
       return h(
         'ul',
         { className: 'dbte-steps' },
@@ -681,10 +713,10 @@ window.__ModuleLoader__.load({
       )
       var snapshot = loaded[0]
       if (snapshot.phase === 'error') {
-        return h('div', { className: 'dbte-error' }, snapshot.error.message)
+        return h('div', { className: 'dbte-error', role: 'alert' }, snapshot.error.message)
       }
       var data = snapshot.data
-      if (!data) return h('div', { className: 'dbte-empty' }, '读取运行详情…')
+      if (!data) return h('div', { className: 'dbte-empty', role: 'status' }, '读取运行详情…')
       var run = data.run
 
       return h(
@@ -779,9 +811,9 @@ window.__ModuleLoader__.load({
         [session, taskId, props.reloadToken],
       )
       var snapshot = loaded[0]
-      if (snapshot.phase === 'error') return h('div', { className: 'dbte-error' }, snapshot.error.message)
+      if (snapshot.phase === 'error') return h('div', { className: 'dbte-error', role: 'alert' }, snapshot.error.message)
       var data = snapshot.data
-      if (!data) return h('div', { className: 'dbte-empty' }, '读取任务详情…')
+      if (!data) return h('div', { className: 'dbte-empty', role: 'status' }, '读取任务详情…')
       var task = data.task
       var latest = data.runs && data.runs.length > 0 ? data.runs[0] : null
 
@@ -893,7 +925,7 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'dbte-head', style: { marginTop: '10px' } }, h('h4', null, '最近运行')),
         data.runs.length === 0
-          ? h('div', { className: 'dbte-empty' }, '还没有运行记录。')
+          ? h('div', { className: 'dbte-empty', role: 'status' }, '还没有运行记录。')
           : data.runs.map(function (run) {
               return h(
                 'div',
@@ -932,18 +964,25 @@ window.__ModuleLoader__.load({
 
       var rows
       if (snapshot.phase === 'error') {
-        rows = h('div', { className: 'dbte-error' }, snapshot.error.message)
+        rows = h('div', { className: 'dbte-error', role: 'alert' }, snapshot.error.message)
       } else if (!snapshot.data) {
-        rows = h('div', { className: 'dbte-empty' }, '读取任务列表…')
+        rows = h('div', { className: 'dbte-list-message', role: 'status' }, '读取任务列表…')
       } else if (snapshot.data.items.length === 0) {
-        rows = h('div', { className: 'dbte-empty' }, '还没有任务。可以让 Agent 调用 task_create 建一个。')
+        var filtered = Boolean(current.status || current.query.trim())
+        rows = h(
+          'div',
+          { className: 'dbte-list-message', role: 'status' },
+          h('strong', null, filtered ? '没有匹配的任务' : '还没有任务'),
+          h('span', null, filtered ? '试试其他关键词或任务状态。' : '在对话里告诉 Agent 想创建什么任务。'),
+        )
       } else {
-        rows = snapshot.data.items.map(function (row) {
+        rows = h('div', { className: 'dbte-task-list' }, snapshot.data.items.map(function (row) {
           var lastRun = row.lastRun
           return h(
-            'div',
+            'button',
             {
-              className: 'dbte-row',
+              type: 'button',
+              className: 'dbte-task-row',
               key: row.taskId,
               'data-clickable': 'true',
               onClick: function () {
@@ -952,21 +991,26 @@ window.__ModuleLoader__.load({
             },
             h(
               'span',
-              { className: 'dbte-tag', 'data-tone': statusTone(row.status) },
-              labelOf(TASK_STATUS_LABELS, row.status),
+              null,
+              h('span', { className: 'dbte-task-name', title: row.title }, row.title),
+              h('span', { className: 'dbte-task-meta' }, (row.trigger === 'schedule' ? '定时' : '手动') + ' · ' + shortTime(row.updatedAt)),
             ),
-            h('span', { className: 'dbte-title' }, row.title),
-            h('span', { className: 'dbte-meta' }, row.trigger === 'schedule' ? '定时' : '手动'),
-            lastRun === null
-              ? h('span', { className: 'dbte-meta' }, '未运行')
-              : h(
-                  'span',
-                  { className: 'dbte-tag', 'data-tone': statusTone(lastRun.status) },
-                  labelOf(RUN_STATUS_LABELS, lastRun.status),
-                ),
-            h('span', { className: 'dbte-meta' }, shortTime(row.updatedAt)),
+            h(
+              'span',
+              { className: 'dbte-task-status' },
+              h(
+                'span',
+                { className: 'dbte-tag', 'data-tone': statusTone(row.status) },
+                labelOf(TASK_STATUS_LABELS, row.status),
+              ),
+              h(
+                'span',
+                { className: 'dbte-tag', 'data-tone': lastRun ? statusTone(lastRun.status) : 'mute' },
+                lastRun ? labelOf(RUN_STATUS_LABELS, lastRun.status) : '未运行',
+              ),
+            ),
           )
-        })
+        }))
       }
 
       return h(
@@ -974,13 +1018,25 @@ window.__ModuleLoader__.load({
         null,
         h(
           'div',
-          { className: 'dbte-head' },
-          h('h4', null, '任务'),
-          h('span', { className: 'dbte-spacer' }),
+          { className: 'dbte-toolbar' },
+          h('input', {
+            type: 'search',
+            className: 'dbte-input',
+            'aria-label': '按名称搜索任务',
+            placeholder: '按名称搜索',
+            value: current.query,
+            onChange: function (event) {
+              var next = event.target.value
+              setFilter(function (previous) {
+                return { status: previous.status, query: next }
+              })
+            },
+          }),
           h(
             'select',
             {
               className: 'dbte-select',
+              'aria-label': '按任务状态筛选',
               value: current.status,
               onChange: function (event) {
                 var next = event.target.value
@@ -994,18 +1050,7 @@ window.__ModuleLoader__.load({
             h('option', { value: 'paused' }, '已暂停'),
             h('option', { value: 'archived' }, '已归档'),
           ),
-          h('input', {
-            className: 'dbte-input',
-            placeholder: '按名称搜索',
-            value: current.query,
-            onChange: function (event) {
-              var next = event.target.value
-              setFilter(function (previous) {
-                return { status: previous.status, query: next }
-              })
-            },
-          }),
-          h('button', { className: 'dbte-btn', onClick: loaded[1] }, '刷新'),
+          h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, '刷新'),
         ),
         rows,
       )
@@ -1018,12 +1063,13 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         null,
-        h('div', { className: 'dbte-empty' }, '无法自动识别当前会话。请粘贴会话 id（Session ID）后继续。'),
+        h('div', { className: 'dbte-list-message' }, '无法自动识别当前会话。请粘贴会话 ID 后继续。'),
         h(
           'div',
-          { className: 'dbte-head' },
+          { className: 'dbte-session-form' },
           h('input', {
             className: 'dbte-input',
+            'aria-label': '会话 ID',
             placeholder: 'sess_…',
             value: draft[0],
             onChange: function (event) {
@@ -1155,15 +1201,10 @@ window.__ModuleLoader__.load({
           : null,
         body,
         h(
-          'div',
-          { className: 'dbte-head', style: { marginTop: '8px' } },
-          h(
-            'span',
-            { className: 'dbte-hint' },
-            '本机单用户模式：路由只接受本页同源请求，但宿主不会为这些请求再验一次身份。',
-          ),
-          h('span', { className: 'dbte-spacer' }),
-          h('button', { className: 'dbte-btn', onClick: props.onClose }, '收起'),
+          'details',
+          { className: 'dbte-board-footer' },
+          h('summary', null, '本机访问范围'),
+          h('p', null, '仅接受本页同源请求。宿主不会为这些请求再验一次身份。'),
         ),
       )
     }
@@ -1200,12 +1241,7 @@ window.__ModuleLoader__.load({
       if (isOpen) {
         content = sessionId === ''
           ? h(SessionPrompt, { onSession: adopt })
-          : h(BoardPanel, {
-              session: sessionId,
-              onClose: function () {
-                panelRef.current.hidePopover()
-              },
-            })
+          : h(BoardPanel, { session: sessionId })
       }
 
       return h(
@@ -1232,7 +1268,29 @@ window.__ModuleLoader__.load({
             role: 'dialog',
             'aria-label': '任务看板',
           },
-          content,
+          isOpen
+            ? [
+                h(
+                  'header',
+                  { className: 'dbte-board-header', key: 'header' },
+                  h('h2', null, '任务看板'),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbte-btn dbte-close',
+                      'aria-label': '收起任务看板',
+                      title: '收起任务看板',
+                      onClick: function () {
+                        panelRef.current.hidePopover()
+                      },
+                    },
+                    '×',
+                  ),
+                ),
+                h('div', { className: 'dbte-board-body', key: 'body' }, content),
+              ]
+            : null,
         ),
       )
     }
