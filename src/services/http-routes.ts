@@ -212,6 +212,7 @@ function tasksRoute(engine: () => TaskEngine) {
       const items = page.items.map((row) => {
         const run = row.lastRun === null ? undefined : active.repository.getRun(row.lastRun.runId)
         const health = run === undefined ? null : healthOf(active, run, now).health
+        const currentStep = run?.templateSnapshot.steps.find((step) => step.stepId === run.currentStepId)
         return {
           taskId: row.taskId,
           title: row.title,
@@ -221,7 +222,17 @@ function tasksRoute(engine: () => TaskEngine) {
           updatedAt: row.updatedAt,
           trigger: row.schedule === null ? 'manual' : 'schedule',
           schedule: row.schedule,
-          lastRun: row.lastRun === null ? null : { ...row.lastRun, health },
+          lastRun: row.lastRun === null ? null : {
+            ...row.lastRun,
+            health,
+            progress: run?.progress,
+            requiredCompleted: run?.requiredCompleted,
+            requiredTotal: run?.requiredTotal,
+            awaitingAgent: run?.boardRecoveryPreview !== undefined && run.status === 'queued',
+            currentStepId: run?.currentStepId,
+            currentStepTitle: currentStep?.title,
+            updatedAt: run?.updatedAt,
+          },
         }
       })
       return { items, nextCursor: page.nextCursor ?? null }
@@ -291,6 +302,7 @@ function runRoute(engine: () => TaskEngine) {
           .sort((a, b) => a.order - b.order)
           .map((step) => stepView(step)),
         recovery: run.recoveryConfirmation ?? null,
+        resumePreview: active.runService.recoveryPreview(session, runId),
       }
     })
   }
@@ -326,10 +338,16 @@ function actionRoute(engine: () => TaskEngine) {
       }
       if (action === 'resume-run') {
         const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId')
+        const previewVersion = typeof body.previewVersion === 'string' ? body.previewVersion : ''
+        const requestId = typeof body.requestId === 'string' ? body.requestId : ''
+        if (!/^[a-f0-9]{64}$/.test(previewVersion) || !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)) {
+          throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先读取并确认恢复计划。')
+        }
         const result = await active.runService.resume({
           sessionId: session,
           runId,
           confirmation: typeof body.confirmation === 'string' ? body.confirmation : undefined,
+          board: { taskId, previewVersion, requestId },
         })
         return { runId: result.run.runId, status: result.run.status, resumesRunId: result.run.resumesRunId ?? null }
       }
@@ -350,6 +368,8 @@ function summarizeRun(engine: TaskEngine, run: RunRecord, now: Date) {
     status: run.status,
     triggerType: run.triggerType,
     progress: run.progress,
+    currentStepId: run.currentStepId ?? null,
+    awaitingAgent: run.boardRecoveryPreview !== undefined && run.status === 'queued',
     requiredCompleted: run.requiredCompleted,
     requiredTotal: run.requiredTotal,
     startedAt: run.startedAt,

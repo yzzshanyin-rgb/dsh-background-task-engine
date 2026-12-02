@@ -705,3 +705,27 @@ describe('schedule journal convergence', () => {
     await engine.dispose()
   })
 })
+
+describe('board recovery receipts across restart', () => {
+  it('returns the persisted queued recovery for the same confirmed request', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '恢复记录', steps: threeSteps() })
+    const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: run.runId, status: 'blocked', summary: '等待输入' })
+    const preview = engine.runService.recoveryPreview(SESSION_A, run.runId)!
+    const request = {
+      sessionId: SESSION_A, runId: run.runId,
+      board: { taskId: task.taskId, previewVersion: preview.previewVersion, requestId: 'board-restart-001' },
+    }
+    const queued = await engine.runService.resume(request)
+    await engine.dispose()
+    const reopened = buildEngine({}, domain).engine
+    await reopened.ready
+    await expect(reopened.runService.resume(request)).resolves.toMatchObject({
+      deduplicated: true, run: { runId: queued.run.runId, status: 'queued', resumesRunId: run.runId },
+    })
+    expect(reopened.repository.listRuns()).toHaveLength(2)
+    await reopened.dispose()
+  })
+})

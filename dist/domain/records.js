@@ -134,6 +134,8 @@ export const runRecordSchema = z.object({
     summary: z.string().max(20000).optional(),
     error: stepErrorSchema.optional(),
     resumesRunId: idSchema.optional(),
+    /** Version of a recovery plan confirmed on the task board. */
+    boardRecoveryPreview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     templateSnapshot: templateSnapshotSchema,
     schemaVersion: z.number().int().min(0),
     // ---- 1.2.0 liveness. Absent on older rows, and absence means "unknown",

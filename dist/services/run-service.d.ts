@@ -64,6 +64,11 @@ export interface ResumeInput {
     runId: string;
     confirmation?: string;
     note?: string;
+    board?: {
+        taskId: string;
+        previewVersion: string;
+        requestId: string;
+    };
 }
 export interface HistoryInput {
     sessionId: string;
@@ -156,14 +161,27 @@ export declare class RunService {
         run: RunRecord;
         steps: RunStepRecord[];
     }>;
-    /**
-     * Start a new run from a finished one.
-     *
-     * The old run keeps its status and its steps: it is the record of what
-     * happened. The new run carries `resumesRunId`, a fresh execution credential
-     * and a higher generation, so the previous agent's reports can no longer
-     * touch it.
-     */
+    recoveryPreview(sessionId: string, runId: string): {
+        canResume: boolean;
+        reason: string | null;
+        needsConfirmation: boolean;
+        carriedSteps: {
+            stepId: string;
+            title: string;
+            order: number;
+            status: "running" | "failed" | "skipped" | "pending" | "completed";
+        }[];
+        pendingSteps: {
+            stepId: string;
+            title: string;
+            order: number;
+            status: "running" | "failed" | "skipped" | "pending" | "completed";
+        }[];
+        riskyStepIds: string[];
+        previewVersion: string;
+    } | undefined;
+    private planRecovery;
+    /** Keep the source intact and create a new execution from its snapshot. */
     resume(input: ResumeInput): Promise<StartRunResult>;
     /** Repair derived rows once storage is open and before callers can start runs. */
     recoverCreations(): Promise<void>;
@@ -222,10 +240,13 @@ export declare class RunService {
      */
     private assertConcurrency;
     private buildFreshSteps;
+    private findIdempotentRun;
+    private persistCreation;
     private rollbackCreation;
     /** Recompute the run's cached summary from the step rows after a step write. */
     private syncRunSummary;
     private requiresConfirmation;
+    private assertCanReport;
     /**
      * Credential policy, stated once:
      * - a run written before 1.2.0 has no token, so any caller may report on it;

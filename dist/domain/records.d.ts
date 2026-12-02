@@ -366,6 +366,8 @@ export declare const runRecordSchema: z.ZodObject<{
         message: string;
     }>>;
     resumesRunId: z.ZodOptional<z.ZodString>;
+    /** Version of a recovery plan confirmed on the task board. */
+    boardRecoveryPreview: z.ZodOptional<z.ZodString>;
     templateSnapshot: z.ZodObject<{
         revision: z.ZodNumber;
         title: z.ZodString;
@@ -491,6 +493,7 @@ export declare const runRecordSchema: z.ZodObject<{
         message: string;
     } | undefined;
     resumesRunId?: string | undefined;
+    boardRecoveryPreview?: string | undefined;
     lastHeartbeatAt?: string | undefined;
     leaseExpiresAt?: string | undefined;
     executionToken?: string | undefined;
@@ -543,6 +546,7 @@ export declare const runRecordSchema: z.ZodObject<{
         message: string;
     } | undefined;
     resumesRunId?: string | undefined;
+    boardRecoveryPreview?: string | undefined;
     lastHeartbeatAt?: string | undefined;
     leaseExpiresAt?: string | undefined;
     executionToken?: string | undefined;

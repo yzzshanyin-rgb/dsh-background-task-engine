@@ -181,6 +181,10 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
         + '所有进度都由持久化记录计算（completed 必需步骤数 / 必需步骤总数），不依赖调用方自报。',
       parameters: {
         runId: { type: 'string', description: '运行 ID。' },
+        executionToken: {
+          type: 'string',
+          description: '认领运行时返回的执行凭证，看板恢复运行必须携带。',
+        },
         stepId: { type: 'string', description: '步骤 ID（来自 task_run_begin 返回的步骤列表）。' },
         action: {
           type: 'string',
@@ -192,6 +196,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
       },
       args: z.object({
         runId: z.string().trim().min(4).max(64),
+        executionToken: z.string().trim().min(4).max(200).optional(),
         stepId: z.string().trim().min(4).max(64),
         action: z.enum(['started', 'completed', 'failed', 'skipped']),
         summary: z.string().trim().max(2000).optional(),
@@ -226,6 +231,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
         const result = await active.runService.reportStep({
           sessionId: String(args.sessionId),
           runId: String(args.runId),
+          executionToken: args.executionToken as string | undefined,
           stepId: String(args.stepId),
           action: args.action as 'started' | 'completed' | 'failed' | 'skipped',
           summary: args.summary as string | undefined,
@@ -253,6 +259,10 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
         + '阻断类状态（blocked）不是终态，可用 task_resume 创建新运行继续。',
       parameters: {
         runId: { type: 'string', description: '运行 ID。' },
+        executionToken: {
+          type: 'string',
+          description: '认领运行时返回的执行凭证，看板恢复运行必须携带。',
+        },
         status: {
           type: 'string',
           enum: ['succeeded', 'failed', 'blocked', 'interrupted', 'skipped'],
@@ -263,6 +273,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
       },
       args: z.object({
         runId: z.string().trim().min(4).max(64),
+        executionToken: z.string().trim().min(4).max(200).optional(),
         status: z.enum(['succeeded', 'failed', 'blocked', 'interrupted', 'skipped']),
         summary: z.string().trim().max(2000).optional(),
         error: errorInput.optional(),
@@ -294,6 +305,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
         const finished = await active.runService.finish({
           sessionId: String(args.sessionId),
           runId: String(args.runId),
+          executionToken: args.executionToken as string | undefined,
           status: args.status as 'succeeded' | 'failed' | 'blocked' | 'interrupted' | 'skipped',
           summary: args.summary as string | undefined,
           error: toStepError(args.error as { code?: string; message: string } | undefined),

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ROUTE_PREFIX, registerUiRoutes } from '../../src/services/http-routes.js'
 import { TaskEngine } from '../../src/services/engine.js'
+import { createRunTools } from '../../src/tools/run-tools.js'
 import { FakeDomainFacility, FakeSchedule } from '../helpers/fakes.js'
 import { configRefs } from '../../src/config.js'
 import { SESSION_A, SESSION_B, THREE_STEPS } from '../helpers/harness.js'
@@ -283,5 +284,105 @@ describe('admissionVerdict', () => {
     // A configured non-loopback bind address is admitted by exact match.
     expect(admissionVerdict({ headers: { host: '10.0.0.7:62070' }, allowedHosts: ['10.0.0.7:62070'] }))
       .toEqual({ ok: true })
+  })
+})
+
+describe('board recovery and progress', () => {
+  it('reads a recovery plan, checks it at submission, and gives the credential only to one claimant', async () => {
+    const { routes, engine, taskId, runId } = await build()
+    const [first, second, third] = await engine.runService.stepsOf(runId)
+    for (const step of [first!, second!, third!]) {
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId, stepId: step.stepId, action: 'started' })
+      const action = step === first ? 'completed' : step === second ? 'skipped' : 'failed'
+      await engine.runService.reportStep({
+        sessionId: SESSION_A, runId, stepId: step.stepId, action,
+        error: action === 'failed' ? { code: 'TEST', message: '需要人工核对' } : undefined,
+      })
+    }
+    await engine.runService.finish({ sessionId: SESSION_A, runId, status: 'failed' })
+    const sourceUrl = `/run?session=${SESSION_A}&runId=${runId}`
+    const response = await call(routes, sourceUrl)
+    const plan = response.body.resumePreview as { previewVersion: string }
+    expect(response.body.resumePreview).toMatchObject({
+      canResume: true, needsConfirmation: true,
+      carriedSteps: [{ status: 'completed' }, { status: 'skipped' }],
+      pendingSteps: [{ stepId: third!.stepId, status: 'failed' }],
+      riskyStepIds: [third!.stepId],
+    })
+    expect(engine.repository.listRuns()).toHaveLength(1)
+    const post = (extra: Record<string, unknown>) => call(routes, '/action', {
+      method: 'POST', body: {
+        session: SESSION_A, taskId, runId, action: 'resume-run',
+        previewVersion: plan.previewVersion, requestId: 'recovery-request-001', ...extra,
+      },
+    })
+    expect((await post({})).body).toMatchObject({ error: { code: 'TASK_PERMISSION_DENIED' } })
+    expect((await post({ session: SESSION_B, confirmation: '核对完成' })).body).toMatchObject({
+      error: { code: 'TASK_RUN_NOT_FOUND' },
+    })
+    const [a, b] = await Promise.all([post({ confirmation: '核对完成' }), post({ confirmation: '核对完成' })])
+    expect(a.body).toMatchObject({ success: true, status: 'queued', resumesRunId: runId })
+    expect(b.body).toEqual(a.body)
+    const recoveredId = String(a.body.runId)
+    expect(engine.repository.listRuns()).toHaveLength(2)
+    expect((await post({ previewVersion: '0'.repeat(64), confirmation: '核对完成' })).body).toMatchObject({
+      error: { code: 'TASK_REVISION_CONFLICT' },
+    })
+    const projection = (await call(routes, `/run?session=${SESSION_A}&runId=${recoveredId}`)).body
+    expect(projection.run).toMatchObject({ awaitingAgent: true, status: 'queued', currentStepId: third!.stepId })
+    expect(JSON.stringify(projection)).not.toContain('executionToken')
+    await expect(engine.runService.reportStep({
+      sessionId: SESSION_A, runId: recoveredId, stepId: third!.stepId, action: 'started',
+    })).rejects.toMatchObject({ code: 'TASK_STEP_ORDER_INVALID' })
+    const claims = await Promise.allSettled(Array.from({ length: 2 }, () => engine.runService.begin({
+      sessionId: SESSION_A, runId: recoveredId,
+    })))
+    const accepted = claims.filter(claim => claim.status === 'fulfilled')
+    const denied = claims.filter(claim => claim.status === 'rejected')
+    expect(accepted).toHaveLength(1)
+    expect(denied).toMatchObject([{ reason: { code: 'TASK_ALREADY_RUNNING' } }])
+    const executionToken = accepted[0]!.value.run.executionToken!
+    expect(executionToken).toBeTruthy()
+    const list = await call(routes, `/tasks?session=${SESSION_A}`)
+    expect(list.body.items).toMatchObject([{ lastRun: {
+      runId: recoveredId, status: 'running', progress: expect.any(Number),
+      requiredCompleted: expect.any(Number), requiredTotal: expect.any(Number),
+      currentStepId: third!.stepId, currentStepTitle: third!.title, updatedAt: expect.any(String),
+    } }])
+    await expect(engine.runService.reportStep({
+      sessionId: SESSION_A, runId: recoveredId, stepId: third!.stepId, action: 'started',
+    })).rejects.toMatchObject({ code: 'TASK_PERMISSION_DENIED' })
+    const tools = createRunTools(() => engine)
+    const agent = { agent: { session: { id: SESSION_A } }, id: SESSION_A }
+    const report = tools.find(tool => tool.name === 'task_step_report')!
+    const finish = tools.find(tool => tool.name === 'task_run_finish')!
+    expect(await report.execute({
+      runId: recoveredId, stepId: third!.stepId, action: 'started', executionToken,
+    }, agent)).toMatchObject({ stepStatus: 'running' })
+    expect(await report.execute({
+      runId: recoveredId, stepId: third!.stepId, action: 'completed', executionToken,
+    }, agent)).toMatchObject({ stepStatus: 'completed' })
+    expect(await finish.execute({
+      runId: recoveredId, status: 'failed', error: { message: '验证结束' }, executionToken,
+    }, agent)).toMatchObject({ status: 'failed' })
+    await engine.dispose()
+  })
+
+  it('rejects a plan made before a task was paused', async () => {
+    const { routes, engine, taskId, runId } = await build()
+    await engine.runService.finish({ sessionId: SESSION_A, runId, status: 'blocked', summary: '等待确认' })
+    const url = `/run?session=${SESSION_A}&runId=${runId}`
+    const plan = (await call(routes, url)).body.resumePreview as { previewVersion: string }
+    await engine.taskService.update({ sessionId: SESSION_A, taskId, status: 'paused', expectedRevision: 1 })
+    const rejected = await call(routes, '/action', {
+      method: 'POST', body: {
+        session: SESSION_A, taskId, runId, action: 'resume-run',
+        previewVersion: plan.previewVersion, requestId: 'recovery-request-002',
+      },
+    })
+    expect(rejected.body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
+    expect(engine.repository.listRuns()).toHaveLength(1)
+    expect((await call(routes, url)).body.resumePreview).toMatchObject({ canResume: false, reason: expect.stringContaining('暂停') })
+    await engine.dispose()
   })
 })

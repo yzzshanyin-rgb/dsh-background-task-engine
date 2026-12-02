@@ -12,7 +12,7 @@
  *    so a step write that outlived a failed summary write heals on the next
  *    touch instead of leaving a run that can never finish.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { TaskEngineError } from '../errors.js';
 import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey } from '../domain/records.js';
 import { ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, failedSteps, firstPendingStep, isTerminalRun, occupiesSlot, orderedSteps, requiredProgress, runHealth, runTransitionProblem, startBlockers, stepTransitionProblem, unsettledRequiredSteps, } from '../domain/state.js';
@@ -24,6 +24,7 @@ import { truncateText } from '../utils/text.js';
 import { clampLimit, decodeCursor, encodeCursor } from '../utils/page.js';
 export const HISTORY_DEFAULT_LIMIT = 20;
 export const HISTORY_MAX_LIMIT = 50;
+const BOARD_RECOVERY_KEY = 'board-resume:';
 export class RunService {
     repo;
     config;
@@ -60,30 +61,15 @@ export class RunService {
         const scheduleId = input.scheduleId ?? trigger.scheduleId;
         const occurrenceKey = input.occurrenceKey ?? trigger.occurrenceKey;
         const idempotencyKey = this.idempotencyKeyFor({ scheduleId, occurrenceKey, manualRunId: input.manualRunId, idempotencyKey: input.idempotencyKey });
+        if (idempotencyKey?.startsWith(BOARD_RECOVERY_KEY)) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该幂等键前缀保留给看板恢复。');
+        }
         // Check and reserve capacity across every task owned by this session.
         return this.ownerLock.runExclusive(input.sessionId, async () => {
             const currentTask = this.repo.requireOwnedTask(taskId, input.sessionId);
-            if (idempotencyKey !== undefined) {
-                const storageKey = idempotencyKeyOf(taskId, idempotencyKey);
-                if (this.conflictedKeys.has(storageKey)) {
-                    throw new TaskEngineError('TASK_STORAGE_ERROR', '此触发键关联的运行记录存在冲突，请检查引擎完整性诊断后再试。');
-                }
-                const existing = this.repo.getIdempotency(taskId, idempotencyKey);
-                if (existing !== undefined) {
-                    const existingRun = existing.runId === undefined ? undefined : this.repo.getRun(existing.runId);
-                    if (existing.state === 'committed' && existingRun?.idempotencyKey === idempotencyKey
-                        && existingRun.taskId === taskId && existingRun.taskOwnerSessionId === input.sessionId
-                        && existing.ownerSessionId === input.sessionId) {
-                        return { run: existingRun, steps: this.repo.listSteps(existingRun.runId), deduplicated: true };
-                    }
-                    const candidates = this.repo.listRunsByTask(taskId).filter((run) => run.idempotencyKey === idempotencyKey);
-                    const found = await this.recoverIdempotency(taskId, idempotencyKey, candidates);
-                    if (this.conflictedKeys.has(storageKey)) {
-                        throw new TaskEngineError('TASK_STORAGE_ERROR', '此触发键关联的运行记录存在冲突，请检查引擎完整性诊断后再试。');
-                    }
-                    if (found !== undefined)
-                        return { run: found, steps: this.repo.listSteps(found.runId), deduplicated: true };
-                }
+            const existing = await this.findIdempotentRun(currentTask, idempotencyKey);
+            if (existing !== undefined) {
+                return { run: existing, steps: this.repo.listSteps(existing.runId), deduplicated: true };
             }
             if (currentTask.status === 'archived') {
                 throw new TaskEngineError('TASK_PERMISSION_DENIED', `任务 ${currentTask.taskId} 已归档，不能执行。`);
@@ -129,40 +115,7 @@ export class RunService {
                 executionGeneration: 1,
                 needsUserConfirmation: false,
             };
-            // Order matters: the step rows exist before the run that references them,
-            // and the reservation exists before either, so a crash at any point is
-            // visible on the next boot rather than silently half-applied.
-            const reserved = idempotencyKey === undefined
-                ? undefined
-                : await this.repo.reserveIdempotency({
-                    taskId: currentTask.taskId,
-                    key: idempotencyKey,
-                    ownerSessionId: currentTask.ownerSessionId,
-                    at,
-                    runId,
-                });
-            if (reserved !== undefined) {
-                if (reserved.state === 'committed' && reserved.runId !== undefined) {
-                    const existing = this.repo.getRun(reserved.runId);
-                    if (existing !== undefined) {
-                        return { run: existing, steps: this.repo.listSteps(existing.runId), deduplicated: true };
-                    }
-                }
-                throw new TaskEngineError('TASK_ALREADY_RUNNING', '同一触发键正在创建运行，请稍后重试。');
-            }
-            try {
-                await this.repo.putSteps(steps);
-                await this.repo.insertRun(run);
-                if (occupiesSlot(run.status))
-                    await this.repo.addActiveRun(run);
-                await this.repo.putRunIndex(run);
-                if (idempotencyKey !== undefined)
-                    await this.repo.commitIdempotency(run.taskId, idempotencyKey, runId);
-            }
-            catch (error) {
-                await this.rollbackCreation(run);
-                throw error;
-            }
+            await this.persistCreation(run, steps);
             this.audit.record({
                 name: 'task.run.started',
                 taskId: run.taskId,
@@ -180,7 +133,17 @@ export class RunService {
             if (!ACTIVE_RUN_STATUSES.includes(current.status)) {
                 throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 当前为 ${current.status}，不能开始。`);
             }
+            if (current.boardRecoveryPreview !== undefined) {
+                if (current.status === 'running') {
+                    throw new TaskEngineError('TASK_ALREADY_RUNNING', '此恢复运行已由 Agent 认领，请勿重复执行。', { relatedRunId: current.runId });
+                }
+                const task = this.repo.requireOwnedTask(current.taskId, input.sessionId);
+                if (task.status !== 'active') {
+                    throw new TaskEngineError('TASK_PERMISSION_DENIED', '任务已暂停或归档，不能认领运行。');
+                }
+            }
             this.assertToken(current, input.executionToken);
+            const at = this.nowIso();
             const steps = this.repo.listSteps(current.runId);
             const first = firstPendingStep(steps);
             const next = await this.repo.mutateRun(current.runId, (run) => {
@@ -188,8 +151,11 @@ export class RunService {
                     ...run,
                     status: run.status === 'queued' ? 'running' : run.status,
                     currentStepId: first?.stepId ?? run.currentStepId,
-                    lastHeartbeatAt: this.nowIso(),
-                    leaseExpiresAt: this.leaseFrom(this.nowIso()),
+                    lastHeartbeatAt: at,
+                    leaseExpiresAt: this.leaseFrom(at),
+                    executionToken: run.boardRecoveryPreview === undefined
+                        ? run.executionToken
+                        : this.newExecutionToken(run.runId, run.executionGeneration ?? 1),
                     staleDetectedAt: undefined,
                 };
                 return draft;
@@ -218,7 +184,7 @@ export class RunService {
                 throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 已结束（${current.status}），不再接受心跳。`);
             }
             const warning = this.tokenWarning(current, input.executionToken);
-            this.assertToken(current, input.executionToken);
+            this.assertCanReport(current, input.executionToken);
             const at = this.nowIso();
             const next = await this.repo.mutateRun(current.runId, (run) => ({
                 ...run,
@@ -239,7 +205,7 @@ export class RunService {
             if (isTerminalRun(current.status)) {
                 throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 已结束（${current.status}），不能再上报步骤。`);
             }
-            this.assertToken(current, input.executionToken);
+            this.assertCanReport(current, input.executionToken);
             const steps = this.repo.listSteps(current.runId);
             const target = steps.find((step) => step.stepId === input.stepId);
             if (target === undefined) {
@@ -315,7 +281,7 @@ export class RunService {
             if (isTerminalRun(current.status)) {
                 throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 已结束（${current.status}）。`);
             }
-            this.assertToken(current, input.executionToken);
+            this.assertCanReport(current, input.executionToken);
             const steps = this.repo.listSteps(current.runId);
             if (input.status === 'succeeded') {
                 const unsettled = unsettledRequiredSteps(steps);
@@ -367,38 +333,83 @@ export class RunService {
     // -------------------------------------------------------------------------
     // Recovery
     // -------------------------------------------------------------------------
-    /**
-     * Start a new run from a finished one.
-     *
-     * The old run keeps its status and its steps: it is the record of what
-     * happened. The new run carries `resumesRunId`, a fresh execution credential
-     * and a higher generation, so the previous agent's reports can no longer
-     * touch it.
-     */
-    async resume(input) {
-        const source = this.repo.requireOwnedRun(input.runId, input.sessionId);
-        // A run that may still be executing must never be resumed in parallel; that
-        // check has to come first, or the resume would race the original executor.
-        if (ACTIVE_RUN_STATUSES.includes(source.status)) {
-            throw new TaskEngineError('TASK_ALREADY_RUNNING', `运行 ${source.runId} 仍在执行，不能同时启动恢复。`);
-        }
-        if (!RESUMABLE_RUN_STATUSES.includes(source.status)) {
-            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `运行 ${source.runId} 的状态为 ${source.status}，只有 ${RESUMABLE_RUN_STATUSES.join('/')} 可以恢复。`);
-        }
-        return this.ownerLock.runExclusive(input.sessionId, async () => {
-            const task = this.repo.requireOwnedTask(source.taskId, input.sessionId);
+    recoveryPreview(sessionId, runId) {
+        const source = this.repo.requireOwnedRun(runId, sessionId);
+        if (!RESUMABLE_RUN_STATUSES.includes(source.status))
+            return undefined;
+        const task = this.repo.getTask(source.taskId);
+        if (task?.ownerSessionId !== sessionId)
+            return undefined;
+        const plan = this.planRecovery(task, source, this.repo.listSteps(runId));
+        const stepView = ({ stepId, title, order, status }) => ({ stepId, title, order, status });
+        return {
+            canResume: plan.problem === undefined,
+            reason: plan.problem?.message ?? null,
+            needsConfirmation: plan.needsConfirmation,
+            carriedSteps: plan.carried.map(stepView),
+            pendingSteps: plan.pending.map(stepView),
+            riskyStepIds: plan.risky.map((step) => step.stepId),
+            previewVersion: plan.previewVersion,
+        };
+    }
+    planRecovery(task, source, steps) {
+        const sorted = orderedSteps(steps);
+        const carried = sorted.filter((step) => step.status === 'completed' || step.status === 'skipped');
+        const pending = sorted.filter((step) => step.status !== 'completed' && step.status !== 'skipped');
+        const risky = pending.filter((step) => (step.status === 'failed' || step.status === 'running')
+            && (step.retryPolicy ?? DEFAULT_RETRY_POLICY) !== 'safe_retry');
+        const needsConfirmation = risky.length > 0 || source.needsUserConfirmation === true;
+        const previewVersion = createHash('sha256').update(JSON.stringify([
+            task.taskId, task.revision, task.status, source.runId, source.status, source.updatedAt,
+            source.summary, source.error, source.needsUserConfirmation,
+            sorted.map((step) => [step.stepId, step.title, step.order, step.status, step.attempt, step.retryPolicy, step.updatedAt]),
+        ])).digest('hex');
+        let problem;
+        try {
+            if (ACTIVE_RUN_STATUSES.includes(source.status)) {
+                throw new TaskEngineError('TASK_ALREADY_RUNNING', `运行 ${source.runId} 仍在执行，不能同时启动恢复。`);
+            }
+            if (!RESUMABLE_RUN_STATUSES.includes(source.status)) {
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `运行 ${source.runId} 的状态为 ${source.status}，当前不能恢复。`);
+            }
             if (task.status !== 'active') {
                 throw new TaskEngineError('TASK_PERMISSION_DENIED', '任务已暂停或归档，不能恢复运行。');
             }
-            this.repo.requireOwnedRun(source.runId, input.sessionId);
-            const sourceSteps = this.repo.listSteps(source.runId);
-            const failed = failedSteps(sourceSteps);
-            const risky = failed.filter((step) => (step.retryPolicy ?? DEFAULT_RETRY_POLICY) !== 'safe_retry');
-            const needsConfirmation = risky.length > 0 || source.needsUserConfirmation === true;
-            if (needsConfirmation && (input.confirmation === undefined || input.confirmation.trim() === '')) {
-                throw new TaskEngineError('TASK_PERMISSION_DENIED', `恢复运行 ${source.runId} 会重复执行可能已产生外部副作用的步骤（${risky.map((step) => step.stepId).join('、') || '见失败步骤'}），请先向用户确认，再用 confirmation 说明确认内容后重试。`);
-            }
             this.assertConcurrency(task.taskId, task.ownerSessionId);
+        }
+        catch (error) {
+            if (!(error instanceof TaskEngineError))
+                throw error;
+            problem = error;
+        }
+        return { carried, pending, risky, needsConfirmation, previewVersion, problem };
+    }
+    /** Keep the source intact and create a new execution from its snapshot. */
+    async resume(input) {
+        return this.ownerLock.runExclusive(input.sessionId, () => this.lock.runExclusive(`run:${input.runId}`, async () => {
+            const source = this.repo.requireOwnedRun(input.runId, input.sessionId);
+            if (input.board && input.board.taskId !== source.taskId) {
+                throw new TaskEngineError('TASK_RUN_NOT_FOUND', '运行不属于指定任务。');
+            }
+            const task = this.repo.requireOwnedTask(source.taskId, input.sessionId);
+            const idempotencyKey = input.board === undefined ? undefined : `${BOARD_RECOVERY_KEY}${source.runId}:${input.board.requestId}`;
+            const existing = await this.findIdempotentRun(task, idempotencyKey);
+            if (existing !== undefined) {
+                if (existing.boardRecoveryPreview !== input.board?.previewVersion || existing.resumesRunId !== source.runId) {
+                    throw new TaskEngineError('TASK_REVISION_CONFLICT', '此请求已用于另一份恢复计划，请重新预览。');
+                }
+                return { run: existing, steps: this.repo.listSteps(existing.runId), deduplicated: true };
+            }
+            const sourceSteps = this.repo.listSteps(source.runId);
+            const plan = this.planRecovery(task, source, sourceSteps);
+            if (input.board && input.board.previewVersion !== plan.previewVersion) {
+                throw new TaskEngineError('TASK_REVISION_CONFLICT', '恢复计划已有变化，请刷新后重新核对。');
+            }
+            if (plan.problem)
+                throw plan.problem;
+            if (plan.needsConfirmation && !input.confirmation?.trim()) {
+                throw new TaskEngineError('TASK_PERMISSION_DENIED', `恢复运行 ${source.runId} 可能重复执行已产生外部副作用的步骤（${plan.risky.map((step) => step.stepId).join('、') || '请核对运行原因'}），请先确认。`);
+            }
             const at = this.nowIso();
             const runId = newRunId();
             const generation = (source.executionGeneration ?? 1) + 1;
@@ -432,9 +443,9 @@ export class RunService {
                 taskRevision: source.taskRevision,
                 taskOwnerSessionId: task.ownerSessionId,
                 sessionId: input.sessionId,
-                // The agent that asked to resume runs it right away; queued would wait
-                // for a task_run_begin nobody is going to send.
-                status: 'running',
+                status: input.board === undefined ? 'running' : 'queued',
+                idempotencyKey,
+                boardRecoveryPreview: input.board?.previewVersion,
                 triggerType: source.triggerType,
                 scheduleId: source.scheduleId,
                 occurrenceKey: `${source.occurrenceKey ?? source.runId}:resume:${runId}`.slice(0, 256),
@@ -448,35 +459,26 @@ export class RunService {
                 resumesRunId: source.runId,
                 templateSnapshot: source.templateSnapshot,
                 schemaVersion: 2,
-                lastHeartbeatAt: at,
+                lastHeartbeatAt: input.board === undefined ? at : undefined,
                 leaseExpiresAt: this.leaseFrom(at),
-                executionToken: this.newExecutionToken(runId, generation),
+                executionToken: input.board === undefined ? this.newExecutionToken(runId, generation) : undefined,
                 executionGeneration: generation,
                 needsUserConfirmation: false,
                 recoveryConfirmation: {
                     sourceRunId: source.runId,
-                    failedStepIds: failed.map((step) => step.stepId),
+                    failedStepIds: failedSteps(sourceSteps).map((step) => step.stepId),
                     confirmedAt: at,
                     confirmationNote: truncateText(input.note ?? input.confirmation, 2000),
                 },
             };
-            try {
-                await this.repo.putSteps(steps);
-                await this.repo.insertRun(run);
-                await this.repo.addActiveRun(run);
-                await this.repo.putRunIndex(run);
-            }
-            catch (error) {
-                await this.rollbackCreation(run);
-                throw error;
-            }
+            await this.persistCreation(run, steps);
             this.audit.record({
                 name: 'task.run.resumed', taskId: run.taskId, runId: run.runId,
                 sessionId: input.sessionId, from: source.runId, to: run.status,
-                detail: needsConfirmation ? 'confirmed' : 'no-confirmation-needed',
+                detail: plan.needsConfirmation ? 'confirmed' : 'no-confirmation-needed',
             });
             return { run, steps: this.repo.listSteps(runId), deduplicated: false };
-        });
+        }));
     }
     /** Repair derived rows once storage is open and before callers can start runs. */
     async recoverCreations() {
@@ -532,7 +534,17 @@ export class RunService {
         if (run === undefined) {
             if (existing?.state === 'reserved' && existing.runId !== undefined) {
                 const steps = this.repo.listSteps(existing.runId);
-                if (steps.some((step) => step.taskId !== taskId || step.status !== 'pending' || step.attempt !== 0)) {
+                const sourceId = key.startsWith(BOARD_RECOVERY_KEY) ? key.slice(BOARD_RECOVERY_KEY.length, key.lastIndexOf(':')) : undefined;
+                const isCreationStep = (step) => {
+                    if (step.taskId !== taskId || step.runId !== existing.runId)
+                        return false;
+                    if (step.status === 'pending') {
+                        return sourceId === undefined ? step.attempt === 0 : step.startedAt === undefined && step.finishedAt === undefined;
+                    }
+                    return sourceId !== undefined && step.carryOverFromRunId === sourceId
+                        && (step.status === 'completed' || step.status === 'skipped');
+                };
+                if (steps.some((step) => !isCreationStep(step))) {
                     this.conflictedKeys.add(idempotencyKeyOf(taskId, key));
                     return undefined;
                 }
@@ -790,6 +802,55 @@ export class RunService {
             updatedAt: at,
         }));
     }
+    async findIdempotentRun(task, key) {
+        if (key === undefined)
+            return undefined;
+        const storageKey = idempotencyKeyOf(task.taskId, key);
+        const assertNoConflict = () => {
+            if (this.conflictedKeys.has(storageKey)) {
+                throw new TaskEngineError('TASK_STORAGE_ERROR', '此触发键关联的运行记录存在冲突，请检查引擎完整性诊断后再试。');
+            }
+        };
+        assertNoConflict();
+        const existing = this.repo.getIdempotency(task.taskId, key);
+        if (!existing)
+            return undefined;
+        const run = existing.runId === undefined ? undefined : this.repo.getRun(existing.runId);
+        if (existing.state === 'committed' && run?.idempotencyKey === key
+            && run.taskId === task.taskId && run.taskOwnerSessionId === task.ownerSessionId
+            && existing.ownerSessionId === task.ownerSessionId) {
+            return run;
+        }
+        const candidates = this.repo.listRunsByTask(task.taskId).filter((candidate) => candidate.idempotencyKey === key);
+        const recovered = await this.recoverIdempotency(task.taskId, key, candidates);
+        assertNoConflict();
+        return recovered;
+    }
+    async persistCreation(run, steps) {
+        // Reserve before writing steps so startup can repair or clear an interrupted write.
+        if (run.idempotencyKey !== undefined) {
+            const existing = await this.repo.reserveIdempotency({
+                taskId: run.taskId, key: run.idempotencyKey,
+                ownerSessionId: run.taskOwnerSessionId, at: run.startedAt, runId: run.runId,
+            });
+            if (existing !== undefined) {
+                throw new TaskEngineError('TASK_ALREADY_RUNNING', '同一触发键正在创建运行，请稍后重试。');
+            }
+        }
+        try {
+            await this.repo.putSteps(steps);
+            await this.repo.insertRun(run);
+            if (occupiesSlot(run.status))
+                await this.repo.addActiveRun(run);
+            await this.repo.putRunIndex(run);
+            if (run.idempotencyKey !== undefined)
+                await this.repo.commitIdempotency(run.taskId, run.idempotencyKey, run.runId);
+        }
+        catch (error) {
+            await this.rollbackCreation(run);
+            throw error;
+        }
+    }
     async rollbackCreation(run) {
         try {
             await this.repo.deleteRunIndex(run);
@@ -825,6 +886,17 @@ export class RunService {
         if (failed.length === 0)
             return false;
         return failed.some((step) => (step.retryPolicy ?? DEFAULT_RETRY_POLICY) !== 'safe_retry');
+    }
+    assertCanReport(run, token) {
+        if (run.boardRecoveryPreview !== undefined) {
+            if (run.status === 'queued') {
+                throw new TaskEngineError('TASK_STEP_ORDER_INVALID', '恢复运行正在等待 Agent 认领，请先调用 task_run_begin。');
+            }
+            if (!token || token !== run.executionToken) {
+                throw new TaskEngineError('TASK_PERMISSION_DENIED', '请携带认领该恢复运行时返回的 executionToken。');
+            }
+        }
+        this.assertToken(run, token);
     }
     /**
      * Credential policy, stated once:

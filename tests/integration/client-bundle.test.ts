@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 /**
  * Contract tests for the browser half.
@@ -36,6 +36,8 @@ interface TreeNode {
 function createReact() {
   const store = new Map<string, unknown[]>()
   const depStore = new Map<string, Array<unknown[] | undefined>>()
+  const cleanupStore = new Map<string, Map<number, () => void>>()
+  let mounted = new Set<string>()
   let effects: Array<() => void> = []
   let dirty = false
   let currentPath = ''
@@ -96,7 +98,17 @@ function createReact() {
       depsList[index] = deps
       // Dependency tracking matters: without it the draft-sync effect would
       // rewrite state on every pass and never settle.
-      if (changed) effects.push(effect as () => void)
+      if (changed) {
+        const path = currentPath
+        effects.push(() => {
+          const cleanups = cleanupStore.get(path) ?? new Map<number, () => void>()
+          cleanups.get(index)?.()
+          const cleanup = effect()
+          if (typeof cleanup === 'function') cleanups.set(index, cleanup as () => void)
+          else cleanups.delete(index)
+          cleanupStore.set(path, cleanups)
+        })
+      }
     },
   }
 
@@ -109,10 +121,11 @@ function createReact() {
     if (typeof tree.type === 'function') {
       const outerPath = currentPath
       const outerIndex = currentIndex
-      currentPath = path
+      currentPath = `${path}/${tree.type.name}/${String(tree.props.key ?? '')}`
+      mounted.add(currentPath)
       currentIndex = 0
       const output = (tree.type as Component)(tree.props)
-      const expanded = expand(output, path)
+      const expanded = expand(output, currentPath)
       currentPath = outerPath
       currentIndex = outerIndex
       return expanded
@@ -132,7 +145,15 @@ function createReact() {
     for (let guard = 0; guard < 50; guard += 1) {
       dirty = false
       effects = []
+      mounted = new Set()
       const tree = expand({ type: component, props }, 'root') as TreeNode | null
+      for (const path of store.keys()) {
+        if (mounted.has(path)) continue
+        cleanupStore.get(path)?.forEach((cleanup) => cleanup())
+        cleanupStore.delete(path)
+        depStore.delete(path)
+        store.delete(path)
+      }
       for (const effect of effects) effect()
       if (!dirty) return tree
     }
@@ -213,7 +234,7 @@ interface Harness {
 function mountClient(
   form: FakeForm,
   served: string[],
-  options: { fetchImpl?: (url: string, init?: unknown) => Promise<unknown>; session?: string } = {},
+  options: { fetchImpl?: (url: string, init?: unknown) => Promise<unknown>; session?: string; clipboard?: (text: string) => Promise<void> } = {},
 ): Harness {
   const source = readFileSync(CLIENT_ENTRY, 'utf8')
   const { React, render } = createReact()
@@ -228,6 +249,7 @@ function mountClient(
       },
     },
     location: { search: '', hash: '' },
+    navigator: { clipboard: options.clipboard ? { writeText: options.clipboard } : undefined },
     localStorage: {
       getItem: (key: string) => (storage.has(key) ? storage.get(key)! : null),
       setItem: (key: string, value: string) => storage.set(key, value),
@@ -770,4 +792,137 @@ describe('task board', () => {
     const body = findAll(opened, (node) => node.props.className === 'dbte-board-body')[0]!
     expect(descendantOf(footer[0]!, body)).toBe(false)
   })
+})
+
+describe('board onboarding and refresh', () => {
+  it.each([true, false])('offers the example in an empty session when clipboard success is %s', async (clipboardSucceeds) => {
+    const attempted: string[] = []
+    const requests: string[] = []
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: (url) => { requests.push(url); return Promise.resolve(jsonResponse({ items: [], nextCursor: null })) },
+      clipboard: async (value) => { attempted.push(value); if (!clipboardSucceeds) throw new Error('denied') },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    toggleBoard(await settle(harness, Component, {}), true)
+    const opened = await settle(harness, Component, {})
+    const button = findAll(opened, node => node.type === 'button' && textOf(node) === '复制示例指令')[0]!
+    ;(button.props.onClick as () => void)()
+    const result = await settle(harness, Component, {})
+    expect(attempted).toEqual([expect.stringContaining('整理示例待办')])
+    expect(requests).toEqual([expect.stringContaining('/tasks?')])
+    if (clipboardSucceeds) expect(textOf(result)).toContain('已复制')
+    else expect(findAll(result, node => node.type === 'textarea')[0]!.props).toMatchObject({
+      readOnly: true, value: attempted[0],
+    })
+  })
+
+  it('loads additional pages, removes duplicates and resets the cursor on filtering', async () => {
+    const requests: string[] = []
+    const row = BOARD_FIXTURE.items[0]!
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: async (url) => {
+        requests.push(url)
+        if (url.includes('status=paused')) return jsonResponse({ items: [], nextCursor: null })
+        if (url.includes('cursor=page2')) return jsonResponse({
+          items: [row, { ...row, taskId: 'tsk_beta', title: '第二页任务' }], nextCursor: null,
+        })
+        return jsonResponse({ items: [row], nextCursor: 'page2' })
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    toggleBoard(await settle(harness, Component, {}), true)
+    const buttonNamed = (tree: TreeNode | null, name: string) =>
+      findAll(tree, node => node.type === 'button' && textOf(node) === name)[0]!
+    ;(buttonNamed(await settle(harness, Component, {}), '加载更多').props.onClick as () => void)()
+    const loaded = await settle(harness, Component, {})
+    expect(findAll(loaded, node => node.props.className === 'dbte-task-row')).toHaveLength(2)
+    const select = findAll(loaded, node => node.type === 'select')[0]!
+    ;(select.props.onChange as (event: unknown) => void)({ target: { value: 'paused' } })
+    const filtered = await settle(harness, Component, {})
+    expect(textOf(filtered)).toContain('没有匹配的任务')
+    expect(requests.at(-1)).toContain('status=paused')
+    expect(requests.at(-1)).not.toContain('cursor=')
+    ;(buttonNamed(filtered, '清除筛选').props.onClick as () => void)()
+    await settle(harness, Component, {})
+    expect(requests.at(-1)).not.toContain('status=')
+  })
+
+  it('polls active runs with one request in flight and stops on completion or closure', async () => {
+    vi.useFakeTimers()
+    try {
+      let count = 0
+      let respond: ((value: unknown) => void) | undefined
+      const row = BOARD_FIXTURE.items[0]!
+      const running = { ...row, lastRun: { ...row.lastRun, status: 'running', health: 'normal', currentStepTitle: '核对资料' } }
+      const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+        session: 'sess_alpha_0001',
+        fetchImpl: async () => {
+          count++
+          if (count === 1 || count === 4) return jsonResponse({ items: [running] })
+          if (count === 2) throw new Error('暂时离线')
+          return new Promise(resolve => { respond = resolve })
+        },
+      })
+      const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+      const render = () => harness.render(Component, {})
+      toggleBoard(render(), true)
+      render()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(textOf(render())).toContain('核对资料')
+      await vi.advanceTimersByTimeAsync(10000)
+      const failed = render()
+      expect(textOf(failed)).toContain('更新失败')
+      expect(textOf(failed)).toContain('核对资料')
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(count).toBe(3)
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(count).toBe(3)
+      respond!(jsonResponse(BOARD_FIXTURE))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(textOf(render())).toContain('每周巡检：已完成')
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(count).toBe(3)
+      toggleBoard(render(), false)
+      render()
+      toggleBoard(render(), true)
+      render()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(count).toBe(4)
+      toggleBoard(render(), false)
+      render()
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(count).toBe(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+it('discards a late response from the previous conversation', async () => {
+  let respondOld: ((value: unknown) => void) | undefined
+  let oldSignal: AbortSignal | undefined
+  const newResult = { items: [{ ...BOARD_FIXTURE.items[0], title: '新会话任务' }] }
+  const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+    fetchImpl: async (url, init) => {
+      if (url.includes('session=sess_alpha_0001')) {
+        oldSignal = (init as { signal?: AbortSignal }).signal
+        return new Promise(resolve => { respondOld = resolve })
+      }
+      return jsonResponse(newResult)
+    },
+  })
+  const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+  const alpha = { sessionId: 'sess_alpha_0001' }
+  const beta = { sessionId: 'sess_beta_0002' }
+  toggleBoard(await settle(harness, Component, alpha), true)
+  await settle(harness, Component, alpha)
+  expect(respondOld).toBeTypeOf('function')
+  expect(textOf(await settle(harness, Component, beta))).toContain('新会话任务')
+  expect(oldSignal?.aborted).toBe(true)
+  respondOld!(jsonResponse(BOARD_FIXTURE))
+  const result = textOf(await settle(harness, Component, beta))
+  expect(result).toContain('新会话任务')
+  expect(result).not.toContain('每周巡检')
 })

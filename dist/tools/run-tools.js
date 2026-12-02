@@ -157,6 +157,10 @@ export function createRunTools(engine) {
             + '所有进度都由持久化记录计算（completed 必需步骤数 / 必需步骤总数），不依赖调用方自报。',
         parameters: {
             runId: { type: 'string', description: '运行 ID。' },
+            executionToken: {
+                type: 'string',
+                description: '认领运行时返回的执行凭证，看板恢复运行必须携带。',
+            },
             stepId: { type: 'string', description: '步骤 ID（来自 task_run_begin 返回的步骤列表）。' },
             action: {
                 type: 'string',
@@ -168,6 +172,7 @@ export function createRunTools(engine) {
         },
         args: z.object({
             runId: z.string().trim().min(4).max(64),
+            executionToken: z.string().trim().min(4).max(200).optional(),
             stepId: z.string().trim().min(4).max(64),
             action: z.enum(['started', 'completed', 'failed', 'skipped']),
             summary: z.string().trim().max(2000).optional(),
@@ -202,6 +207,7 @@ export function createRunTools(engine) {
             const result = await active.runService.reportStep({
                 sessionId: String(args.sessionId),
                 runId: String(args.runId),
+                executionToken: args.executionToken,
                 stepId: String(args.stepId),
                 action: args.action,
                 summary: args.summary,
@@ -224,6 +230,10 @@ export function createRunTools(engine) {
             + '阻断类状态（blocked）不是终态，可用 task_resume 创建新运行继续。',
         parameters: {
             runId: { type: 'string', description: '运行 ID。' },
+            executionToken: {
+                type: 'string',
+                description: '认领运行时返回的执行凭证，看板恢复运行必须携带。',
+            },
             status: {
                 type: 'string',
                 enum: ['succeeded', 'failed', 'blocked', 'interrupted', 'skipped'],
@@ -234,6 +244,7 @@ export function createRunTools(engine) {
         },
         args: z.object({
             runId: z.string().trim().min(4).max(64),
+            executionToken: z.string().trim().min(4).max(200).optional(),
             status: z.enum(['succeeded', 'failed', 'blocked', 'interrupted', 'skipped']),
             summary: z.string().trim().max(2000).optional(),
             error: errorInput.optional(),
@@ -268,6 +279,7 @@ export function createRunTools(engine) {
             const finished = await active.runService.finish({
                 sessionId: String(args.sessionId),
                 runId: String(args.runId),
+                executionToken: args.executionToken,
                 status: args.status,
                 summary: args.summary,
                 error: toStepError(args.error),

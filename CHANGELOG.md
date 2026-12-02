@@ -4,6 +4,17 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.9] - 2026-12-02
+
+### Added
+
+- 空看板提供可复制的两步任务示例，剪贴板不可用时可手动选中复制；筛选无结果时可一键清除筛选。
+- 恢复前可预览保留步骤、待执行步骤和风险步骤。确认后生成一条等待 Agent 认领的新运行，重复提交与并发认领受到保护。
+
+### Changed
+
+- 看板按运行状态分组，显示进度与当前步骤。活动运行会在看板可见时刷新，刷新失败保留已有内容，并保留滚动位置和键盘焦点。
+
 ## [1.2.8] - 2026-11-30
 
 ### Changed

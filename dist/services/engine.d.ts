@@ -256,6 +256,7 @@ export declare const domainSchemas: {
             message: string;
         }>>;
         resumesRunId: import("zod").ZodOptional<import("zod").ZodString>;
+        boardRecoveryPreview: import("zod").ZodOptional<import("zod").ZodString>;
         templateSnapshot: import("zod").ZodObject<{
             revision: import("zod").ZodNumber;
             title: import("zod").ZodString;
@@ -372,6 +373,7 @@ export declare const domainSchemas: {
             message: string;
         } | undefined;
         resumesRunId?: string | undefined;
+        boardRecoveryPreview?: string | undefined;
         lastHeartbeatAt?: string | undefined;
         leaseExpiresAt?: string | undefined;
         executionToken?: string | undefined;
@@ -424,6 +426,7 @@ export declare const domainSchemas: {
             message: string;
         } | undefined;
         resumesRunId?: string | undefined;
+        boardRecoveryPreview?: string | undefined;
         lastHeartbeatAt?: string | undefined;
         leaseExpiresAt?: string | undefined;
         executionToken?: string | undefined;
