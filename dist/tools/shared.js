@@ -149,7 +149,7 @@ export function taskView(task) {
     }
     return view;
 }
-export function runView(run, steps) {
+export function runView(run, steps, includeToken = false) {
     // The run's own snapshot is the only source of instructions for this
     // execution: later task edits must not change what the agent was asked to do.
     const definitions = new Map((run.templateSnapshot?.steps ?? []).map((step) => [step.stepId, step]));
@@ -157,10 +157,7 @@ export function runView(run, steps) {
         runId: run.runId,
         taskId: run.taskId,
         taskRevision: run.taskRevision,
-        // The token is the run's execution credential: the agent must pass it back
-        // on heartbeat / step report / finish so a resumed run cannot be driven by
-        // a stale caller. It is a handle, not a secret.
-        executionToken: run.executionToken,
+        ...(includeToken && run.executionToken ? { executionToken: run.executionToken } : {}),
         executionGeneration: run.executionGeneration,
         status: run.status,
         triggerType: run.triggerType,

@@ -28,7 +28,7 @@ export declare const ROUTE_PREFIX = "/dsh-background-task/api";
  *    browser and cannot be forged by the page that triggers the request.
  *  - a present `Origin` must be this listener's own authority. That is what stops
  *    a page on another site from POSTing to `/action` with the user's cookies.
- *  - `Host` must be a loopback literal (or the configured bind host), so a DNS
+ *  - `Host` must be a loopback address, so a DNS
  *    rebinding attack cannot make the board answer for an attacker-controlled name.
  *
  * A request without `Origin` (curl, a native client, a same-origin navigation) is
@@ -36,7 +36,8 @@ export declare const ROUTE_PREFIX = "/dsh-background-task/api";
  */
 export interface AdmissionInput {
     headers: Record<string, string | string[] | undefined>;
-    allowedHosts?: readonly string[];
+    bindHost?: string;
+    remoteAddress?: string;
 }
 export type AdmissionVerdict = {
     ok: true;

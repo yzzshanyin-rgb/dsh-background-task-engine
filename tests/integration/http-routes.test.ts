@@ -180,14 +180,17 @@ describe('board routes', () => {
     const { routes, engine, taskId } = await build()
     const paused = await call(routes, '/action', {
       method: 'POST',
-      body: { session: SESSION_A, taskId, action: 'pause' },
+      body: { session: SESSION_A, taskId, action: 'pause', expectedRevision: 1 },
     })
+    expect((await call(routes, '/action', {
+      method: 'POST', body: { session: SESSION_A, taskId, action: 'resume' },
+    })).status).toBe(400)
     expect(paused.status).toBe(200)
     expect(paused.body).toMatchObject({ taskId, status: 'paused', revision: 2 })
 
     const resumed = await call(routes, '/action', {
       method: 'POST',
-      body: { session: SESSION_A, taskId, action: 'resume' },
+      body: { session: SESSION_A, taskId, action: 'resume', expectedRevision: 2 },
     })
     expect(resumed.body).toMatchObject({ status: 'active', revision: 3 })
     await engine.dispose()
@@ -282,9 +285,12 @@ describe('admissionVerdict', () => {
       .toMatchObject({ ok: false, status: 403 })
     expect(admissionVerdict({ headers: { host: '127.0.0.1:1', 'sec-fetch-site': 'cross-site' } }))
       .toMatchObject({ ok: false, status: 403 })
-    // A configured non-loopback bind address is admitted by exact match.
-    expect(admissionVerdict({ headers: { host: '10.0.0.7:62070' }, allowedHosts: ['10.0.0.7:62070'] }))
-      .toEqual({ ok: true })
+    expect(admissionVerdict({ headers: { host: '127.0.0.1:62070' }, bindHost: '0.0.0.0' })).toMatchObject({ ok: false })
+    expect(admissionVerdict({ headers: { host: '127.0.0.1:62070' }, remoteAddress: '10.0.0.7' })).toMatchObject({ ok: false })
+    expect(admissionVerdict({ headers: { host: '127.0.0.1:62070' }, remoteAddress: '::ffff:127.0.0.1' })).toEqual({ ok: true })
+    // An unauthenticated board is disabled on a non-loopback listener.
+    expect(admissionVerdict({ headers: { host: '10.0.0.7:62070' }, bindHost: '10.0.0.7:62070' }))
+      .toMatchObject({ ok: false, status: 403 })
   })
 })
 
@@ -293,14 +299,14 @@ describe('board recovery and progress', () => {
     const { routes, engine, taskId, runId } = await build()
     const [first, second, third] = await engine.runService.stepsOf(runId)
     for (const step of [first!, second!, third!]) {
-      await engine.runService.reportStep({ sessionId: SESSION_A, runId, stepId: step.stepId, action: 'started' })
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, stepId: step.stepId, action: 'started' })
       const action = step === first ? 'completed' : step === second ? 'skipped' : 'failed'
       await engine.runService.reportStep({
-        sessionId: SESSION_A, runId, stepId: step.stepId, action,
+        sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, stepId: step.stepId, action,
         error: action === 'failed' ? { code: 'TEST', message: '需要人工核对' } : undefined,
       })
     }
-    await engine.runService.finish({ sessionId: SESSION_A, runId, status: 'failed' })
+    await engine.runService.finish({ sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, status: 'failed' })
     const sourceUrl = `/run?session=${SESSION_A}&runId=${runId}`
     const response = await call(routes, sourceUrl)
     const plan = response.body.resumePreview as { previewVersion: string }
@@ -371,7 +377,7 @@ describe('board recovery and progress', () => {
 
   it('rejects a plan made before a task was paused', async () => {
     const { routes, engine, taskId, runId } = await build()
-    await engine.runService.finish({ sessionId: SESSION_A, runId, status: 'blocked', summary: '等待确认' })
+    await engine.runService.finish({ sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, status: 'blocked', summary: '等待确认' })
     const url = `/run?session=${SESSION_A}&runId=${runId}`
     const plan = (await call(routes, url)).body.resumePreview as { previewVersion: string }
     await engine.taskService.update({ sessionId: SESSION_A, taskId, status: 'paused', expectedRevision: 1 })
@@ -393,7 +399,7 @@ describe('board schedule tests', () => {
   it('reserves once before delivery, preserves uncertainty, and never matches an unrelated run', async () => {
     const schedule = new FakeSchedule()
     const { engine, routes, taskId, runId } = await build(schedule)
-    await engine.runService.finish({ sessionId: SESSION_A, runId, status: 'failed', error: { code: 'TEST', message: 'first run' } })
+    await engine.runService.finish({ sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, status: 'failed', error: { code: 'TEST', message: 'first run' } })
     const attached = await engine.taskService.scheduleCreate({
       sessionId: SESSION_A, taskId, timing: { kind: 'every', everySeconds: 60 },
     })
@@ -419,13 +425,13 @@ describe('board schedule tests', () => {
     const unlinked = await call(routes, url)
     expect(unlinked.body.schedule).toMatchObject({ latestTest: { run: null, requestStatus: 'accepted', deliveredAt: occurrenceKey },
       latestScheduledRun: { runId: unrelated.run.runId } })
-    await engine.runService.finish({ sessionId: SESSION_A, runId: unrelated.run.runId, status: 'failed', error: { code: 'TEST', message: 'unrelated' } })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: unrelated.run.runId, executionToken: engine.repository.getRun(unrelated.run.runId)?.executionToken, status: 'failed', error: { code: 'TEST', message: 'unrelated' } })
     const matching = await engine.runService.start({ sessionId: SESSION_A, taskId, triggerType: 'schedule', scheduleId, occurrenceKey })
     const duplicate = await engine.runService.start({ sessionId: SESSION_A, taskId, triggerType: 'schedule', scheduleId, occurrenceKey })
     expect(duplicate).toMatchObject({ deduplicated: true, run: { runId: matching.run.runId } })
     expect((await call(routes, url)).body.schedule).toMatchObject({ latestTest: { run: { runId: matching.run.runId } } })
     expect(JSON.stringify((await call(routes, url)).body)).not.toContain('executionToken')
-    await engine.runService.finish({ sessionId: SESSION_A, runId: matching.run.runId, status: 'failed',
+    await engine.runService.finish({ sessionId: SESSION_A, runId: matching.run.runId, executionToken: engine.repository.getRun(matching.run.runId)?.executionToken, status: 'failed',
       error: { code: 'TEST', message: 'matched run finished' } })
     expect((await post({ requestId: 'different-entry-002' })).body).toMatchObject({ requestStatus: 'accepted' })
     expect(schedule.calls.filter(call => call.op === 'run')).toHaveLength(1)
@@ -450,10 +456,10 @@ describe('run artifacts', () => {
     const tool = createRunTools(() => engine).find(tool => tool.name === 'task_run_finish')!
     const agent = { agent: { session: { id: SESSION_A } }, id: SESSION_A }
     for (const step of await engine.runService.stepsOf(runId)) {
-      await engine.runService.reportStep({ sessionId: SESSION_A, runId, stepId: step.stepId, action: 'started' })
-      await engine.runService.reportStep({ sessionId: SESSION_A, runId, stepId: step.stepId, action: 'completed' })
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, stepId: step.stepId, action: 'started' })
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, stepId: step.stepId, action: 'completed' })
     }
-    const submit = (artifacts: unknown[]) => tool.execute({ runId, status: 'succeeded', summary: '完成', artifacts }, agent)
+    const submit = (artifacts: unknown[]) => tool.execute({ runId, executionToken: engine.repository.getRun(runId)?.executionToken, status: 'succeeded', summary: '完成', artifacts }, agent)
     for (const ref of ['file:///etc/passwd', 'https://user:password@example.com/a', 'https://example.com/?X-Amz-Signature=test']) {
       expect(await submit([{ kind: 'https_url', label: '无效', ref }]))
         .toMatchObject({ error: { code: 'TASK_INVALID_ARGUMENTS' } })
@@ -465,7 +471,7 @@ describe('run artifacts', () => {
     expect(await submit([artifact, artifact])).toMatchObject({ status: 'succeeded' })
     expect(await submit([])).toMatchObject({ error: { code: 'TASK_RUN_ALREADY_FINISHED' } })
     const later = await engine.runService.start({ taskId, sessionId: SESSION_A })
-    await engine.runService.finish({ sessionId: SESSION_A, runId: later.run.runId, status: 'failed',
+    await engine.runService.finish({ sessionId: SESSION_A, runId: later.run.runId, executionToken: engine.repository.getRun(later.run.runId)?.executionToken, status: 'failed',
       error: { code: 'TEST', message: 'later run failed' } })
     expect((await call(routes, `/task?session=${SESSION_A}&taskId=${taskId}`)).body.latestSuccessfulRun)
       .toMatchObject({ runId, summary: '完成', artifacts: [artifact] })
@@ -479,11 +485,11 @@ describe('run artifacts', () => {
 describe('session attention', () => {
   it('keeps older failures across later runs and pages, then acknowledges only the exact session run', async () => {
     const { engine, routes, taskId, runId } = await build()
-    const fail = (id: string) => engine.runService.finish({ sessionId: SESSION_A, runId: id, status: 'failed',
+    const fail = (id: string) => engine.runService.finish({ sessionId: SESSION_A, runId: id, executionToken: engine.repository.getRun(id)?.executionToken, status: 'failed',
       error: { code: 'TEST', message: 'failure' } })
     await fail(runId)
     const second = (await engine.runService.start({ sessionId: SESSION_A, taskId })).run
-    await engine.runService.finish({ sessionId: SESSION_A, runId: second.runId, status: 'blocked', summary: '请补输入' })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: second.runId, executionToken: engine.repository.getRun(second.runId)?.executionToken, status: 'blocked', summary: '请补输入' })
     const path = `/attention?session=${SESSION_A}&limit=1`
     const first = await call(routes, path)
     expect(first.body).toMatchObject({ total: 2, items: [{ runId: second.runId, reason: 'blocked', canAcknowledge: false }] })

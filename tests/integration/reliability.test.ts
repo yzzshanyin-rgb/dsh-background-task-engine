@@ -109,13 +109,13 @@ describe('concurrency caps (PRD §2.2)', () => {
 
     for (const step of run.steps) {
       await engine.runService.reportStep({
-        sessionId: SESSION_A, runId: run.run.runId, stepId: step.stepId, action: 'started',
+        sessionId: SESSION_A, runId: run.run.runId, executionToken: engine.repository.getRun(run.run.runId)?.executionToken, stepId: step.stepId, action: 'started',
       })
       await engine.runService.reportStep({
-        sessionId: SESSION_A, runId: run.run.runId, stepId: step.stepId, action: 'completed', summary: '完成',
+        sessionId: SESSION_A, runId: run.run.runId, executionToken: engine.repository.getRun(run.run.runId)?.executionToken, stepId: step.stepId, action: 'completed', summary: '完成',
       })
     }
-    await engine.runService.finish({ sessionId: SESSION_A, runId: run.run.runId, status: 'succeeded', summary: '完成' })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: run.run.runId, executionToken: engine.repository.getRun(run.run.runId)?.executionToken, status: 'succeeded', summary: '完成' })
 
     // The finished run released its slot.
     await expect(engine.runService.start({ sessionId: SESSION_A, taskId: second.taskId })).resolves.toBeTruthy()
@@ -166,10 +166,10 @@ describe('execution credentials (PRD §3.2)', () => {
     const oldToken = domain.table<Record<string, unknown>>(TABLES.runs).get(started.run.runId)!.executionToken as string
 
     await engine.runService.reportStep({
-      sessionId: SESSION_A, runId: started.run.runId, stepId: started.steps[0]!.stepId, action: 'failed',
+      sessionId: SESSION_A, runId: started.run.runId, executionToken: engine.repository.getRun(started.run.runId)?.executionToken, stepId: started.steps[0]!.stepId, action: 'failed',
       error: { code: 'BOOM', message: '工具失败' },
     })
-    await engine.runService.finish({ sessionId: SESSION_A, runId: started.run.runId, status: 'failed', summary: '失败' })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: started.run.runId, executionToken: engine.repository.getRun(started.run.runId)?.executionToken, status: 'failed', summary: '失败' })
 
     const resumed = await engine.runService.resume({
       sessionId: SESSION_A, runId: started.run.runId, confirmation: '已确认旧执行终止',
@@ -220,10 +220,10 @@ describe('run summary repair (PRD §2.3)', () => {
     const task = await engine.taskService.create({ sessionId: SESSION_A, title: '漂移', steps: threeSteps() })
     const started = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
     await engine.runService.reportStep({
-      sessionId: SESSION_A, runId: started.run.runId, stepId: started.steps[0]!.stepId, action: 'started',
+      sessionId: SESSION_A, runId: started.run.runId, executionToken: engine.repository.getRun(started.run.runId)?.executionToken, stepId: started.steps[0]!.stepId, action: 'started',
     })
     await engine.runService.reportStep({
-      sessionId: SESSION_A, runId: started.run.runId, stepId: started.steps[0]!.stepId, action: 'completed', summary: '完成',
+      sessionId: SESSION_A, runId: started.run.runId, executionToken: engine.repository.getRun(started.run.runId)?.executionToken, stepId: started.steps[0]!.stepId, action: 'completed', summary: '完成',
     })
 
     // Simulate the crash window: the step write landed, the run summary did not.
@@ -486,7 +486,7 @@ describe('run and task consistency', () => {
     const task = await engine.taskService.create({ sessionId: SESSION_A, title: '历史巡检', steps: threeSteps() })
     for (let index = 0; index < 6; index += 1) {
       const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })
-      await engine.runService.finish({ sessionId: SESSION_A, runId: run.runId, status: 'skipped' })
+      await engine.runService.cancelQueued(SESSION_A, run.taskId, run.runId)
     }
     const expected = engine.runService.history({ sessionId: SESSION_A, taskId: task.taskId, limit: 5 }).rows
     expect(engine.taskService.get(SESSION_A, task.taskId).recentRuns.map(({ runId }) => runId)).toEqual(expected.map(({ runId }) => runId))
@@ -538,7 +538,7 @@ describe('startup recovery of interrupted writes', () => {
     const task = await engine.taskService.create({ sessionId: SESSION_A, title: '重复修复', steps: threeSteps() })
     const input = { sessionId: SESSION_A, taskId: task.taskId, manualRunId: 'repair', defer: true }
     const { run } = await engine.runService.start(input)
-    await engine.runService.finish({ sessionId: SESSION_A, runId: run.runId, status: 'skipped' })
+    await engine.runService.cancelQueued(SESSION_A, run.taskId, run.runId)
     const idem = domain.table<IdempotencyRecord>(TABLES.idempotency)
     const key = idempotencyKeyOf(task.taskId, run.idempotencyKey!)
     const { runId: _runId, ...row } = idem.get(key)!
@@ -712,7 +712,7 @@ describe('board recovery receipts across restart', () => {
     await engine.ready
     const task = await engine.taskService.create({ sessionId: SESSION_A, title: '恢复记录', steps: threeSteps() })
     const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
-    await engine.runService.finish({ sessionId: SESSION_A, runId: run.runId, status: 'blocked', summary: '等待输入' })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: run.runId, executionToken: engine.repository.getRun(run.runId)?.executionToken, status: 'blocked', summary: '等待输入' })
     const preview = engine.runService.recoveryPreview(SESSION_A, run.runId)!
     const request = {
       sessionId: SESSION_A, runId: run.runId,
@@ -727,5 +727,80 @@ describe('board recovery receipts across restart', () => {
     })
     expect(reopened.repository.listRuns()).toHaveLength(2)
     await reopened.dispose()
+  })
+})
+
+
+describe('queued run lifecycle', () => {
+  it('allows normal work alongside a full queue and expires unclaimed runs during live use', async () => {
+    const { engine } = buildEngine({ maxActiveRunsPerOwner: 3, staleRunAfterMinutes: 1 })
+    await engine.ready
+    const create = (title: string) => engine.taskService.create({ sessionId: SESSION_A, title, steps: threeSteps() })
+    const queue = []
+    for (let i = 0; i < 3; i++) {
+      const task = await create('排队 ' + i)
+      queue.push((await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })).run)
+    }
+    const separate = await create('直接运行')
+    const running = await engine.runService.start({ sessionId: SESSION_A, taskId: separate.taskId })
+    expect(running.run.status).toBe('running')
+    for (const run of queue) {
+      await engine.repository.mutateRun(run.runId, current => ({ ...current, leaseExpiresAt: '2026-01-01T00:00:00.000Z' }))
+    }
+    expect(await engine.runService.expireQueuedRuns(SESSION_A)).toBe(3)
+    for (const run of queue) {
+      expect(engine.repository.getRun(run.runId)).toMatchObject({ status: 'interrupted', needsUserConfirmation: false })
+      await expect(engine.runService.begin({ sessionId: SESSION_A, runId: run.runId })).rejects
+        .toMatchObject({ code: 'TASK_RUN_ALREADY_FINISHED' })
+    }
+    expect(engine.repository.listActiveRunsByOwner(SESSION_A).map(row => row.runId)).toEqual([running.run.runId])
+    await engine.dispose()
+  })
+
+  it('serializes competing claims against the owner execution cap', async () => {
+    const { engine } = buildEngine({ maxActiveRunsPerOwner: 2 })
+    await engine.ready
+    const runs = []
+    for (let i = 0; i < 3; i++) {
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '占位 ' + i, steps: threeSteps() })
+      runs.push((await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: i !== 0 })).run)
+    }
+    const claims = await Promise.allSettled(runs.slice(1).map(run => engine.runService.begin({ sessionId: SESSION_A, runId: run.runId })))
+    expect(claims.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+    expect(claims.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'TASK_MAX_CONCURRENCY' } })
+    await engine.dispose()
+  })
+})
+
+describe('bounded schedule verification', () => {
+  it('settles a reformatted update and stops retrying a genuinely different rule', async () => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '核对规则', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId }
+    const { scheduleId } = await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 300 } })
+    vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+    const start = 'DTSTART;TZID=Asia/Shanghai:20261207T090000'
+    const rrule = start + '\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE'
+    await expect(engine.taskService.scheduleUpdate({ ...input, timing: { kind: 'rrule', rrule } })).rejects.toThrow('本地写入失败')
+    const live = await schedule.view({ id: scheduleId })
+    const view = vi.spyOn(schedule, 'view').mockResolvedValue({
+      ...live, id: scheduleId, title: '定时', prompt: '', status: 'active',
+      timing: { kind: 'rrule', rrule: start + '\r\nRRULE:BYDAY=WE,MO;INTERVAL=1;FREQ=WEEKLY' },
+    })
+    expect(await engine.taskService.reconcileSchedules()).toMatchObject({ settled: 1 })
+    expect(engine.repository.requireTask(task.taskId).scheduleRef?.timing).toMatchObject({ kind: 'rrule', rrule })
+    view.mockResolvedValue({ ...live, id: scheduleId, title: '定时', prompt: '', status: 'active',
+      timing: { kind: 'every', every_seconds: 180 } })
+    vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地再次写入失败'))
+    await expect(engine.taskService.scheduleUpdate({ ...input, timing: { kind: 'every', everySeconds: 600 } })).rejects.toThrow('本地再次写入失败')
+    for (let count = 0; count < 4; count++) expect(await engine.taskService.reconcileSchedules()).toMatchObject({ ambiguous: 1 })
+    expect(await engine.taskService.reconcileSchedules()).toMatchObject({ failed: 1 })
+    expect(engine.taskService.scheduleOperations(SESSION_A, task.taskId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'failed_needs_user', reconcileAttempts: 5 }),
+    ]))
+    expect(await engine.taskService.reconcileSchedules()).toMatchObject({ checked: 0 })
+    await engine.dispose()
   })
 })

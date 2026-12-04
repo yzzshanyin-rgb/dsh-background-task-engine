@@ -19,17 +19,7 @@ declare const stepInputSchema: z.ZodObject<{
     instruction: z.ZodString;
     completionCriteria: z.ZodOptional<z.ZodString>;
     required: z.ZodOptional<z.ZodBoolean>;
-}, "strip", z.ZodTypeAny, {
-    title: string;
-    instruction: string;
-    completionCriteria?: string | undefined;
-    required?: boolean | undefined;
-}, {
-    title: string;
-    instruction: string;
-    completionCriteria?: string | undefined;
-    required?: boolean | undefined;
-}>;
+}, z.core.$strip>;
 export type StepInput = z.infer<typeof stepInputSchema>;
 export interface CreateTaskInput {
     sessionId: string;
@@ -71,6 +61,12 @@ export interface TaskSummaryRow {
         status: string;
         startedAt: string;
     } | null;
+    board?: {
+        ref: ScheduleRef | undefined;
+        lastRun: RunRecord | null;
+        latestScheduled: RunRecord | null;
+        latestSuccess: RunRecord | null;
+    };
 }
 export declare class TaskService {
     private readonly repo;
@@ -84,7 +80,7 @@ export declare class TaskService {
     create(input: CreateTaskInput): Promise<TaskRecord>;
     private createTask;
     private normaliseSteps;
-    list(input: ListTasksInput): {
+    list(input: ListTasksInput, board?: boolean): {
         items: TaskSummaryRow[];
         nextCursor?: string;
     };
@@ -166,8 +162,9 @@ export declare class TaskService {
     latestBoardRuns(sessionId: string, tasks: readonly {
         taskId: string;
         scheduleId?: string;
-    }[]): Map<string, {
+    }[], includeResults?: boolean): Map<string, {
         scheduleId: string | undefined;
+        lastRun: RunRecord | null;
         latestScheduled: RunRecord | null;
         latestSuccess: RunRecord | null;
     }>;
@@ -185,26 +182,25 @@ export declare class TaskService {
         canTest: boolean;
         pastDue: boolean;
         latestScheduledRun: {
-            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-            updatedAt: string;
-            taskId: string;
-            schemaVersion: number;
             runId: string;
+            taskId: string;
             taskRevision: number;
             taskOwnerSessionId: string;
             sessionId: string;
+            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
             triggerType: "manual" | "schedule";
             progress: number;
             requiredTotal: number;
             requiredCompleted: number;
             totalSteps: number;
             startedAt: string;
+            updatedAt: string;
             templateSnapshot: {
-                title: string;
                 revision: number;
+                title: string;
                 steps: {
-                    title: string;
                     stepId: string;
+                    title: string;
                     instruction: string;
                     order: number;
                     required: boolean;
@@ -212,6 +208,7 @@ export declare class TaskService {
                     retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
                 }[];
             };
+            schemaVersion: number;
             scheduleId?: string | undefined;
             occurrenceKey?: string | undefined;
             idempotencyKey?: string | undefined;
@@ -236,6 +233,7 @@ export declare class TaskService {
             lastHeartbeatAt?: string | undefined;
             leaseExpiresAt?: string | undefined;
             executionToken?: string | undefined;
+            requiresExecutionToken?: boolean | undefined;
             executionGeneration?: number | undefined;
             staleDetectedAt?: string | undefined;
             failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
@@ -252,26 +250,25 @@ export declare class TaskService {
             requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
             requestedAt: string;
             run: {
-                status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-                updatedAt: string;
-                taskId: string;
-                schemaVersion: number;
                 runId: string;
+                taskId: string;
                 taskRevision: number;
                 taskOwnerSessionId: string;
                 sessionId: string;
+                status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
                 triggerType: "manual" | "schedule";
                 progress: number;
                 requiredTotal: number;
                 requiredCompleted: number;
                 totalSteps: number;
                 startedAt: string;
+                updatedAt: string;
                 templateSnapshot: {
-                    title: string;
                     revision: number;
+                    title: string;
                     steps: {
-                        title: string;
                         stepId: string;
+                        title: string;
                         instruction: string;
                         order: number;
                         required: boolean;
@@ -279,6 +276,7 @@ export declare class TaskService {
                         retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
                     }[];
                 };
+                schemaVersion: number;
                 scheduleId?: string | undefined;
                 occurrenceKey?: string | undefined;
                 idempotencyKey?: string | undefined;
@@ -303,6 +301,7 @@ export declare class TaskService {
                 lastHeartbeatAt?: string | undefined;
                 leaseExpiresAt?: string | undefined;
                 executionToken?: string | undefined;
+                requiresExecutionToken?: boolean | undefined;
                 executionGeneration?: number | undefined;
                 staleDetectedAt?: string | undefined;
                 failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
@@ -329,15 +328,15 @@ export declare class TaskService {
         previousTestId?: string;
         confirmed: boolean;
     }): Promise<{
-        scheduleId: string;
+        testId: string;
         taskId: string;
         ownerSessionId: string;
-        testId: string;
+        scheduleId: string;
         requestId: string;
         requestedAt: string;
         requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
-        occurrenceKey?: string | undefined;
         reusesTestId?: string | undefined;
+        occurrenceKey?: string | undefined;
         deliveredAt?: string | undefined;
         errorCode?: string | undefined;
     }>;

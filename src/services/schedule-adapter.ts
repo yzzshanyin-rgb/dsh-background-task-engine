@@ -13,6 +13,7 @@
  * (PRD FR-012).
  */
 
+import { CronExpressionParser } from 'cron-parser'
 import type { ScheduleRecordLike, ScheduleServiceLike } from '../host.js'
 import { TaskEngineError, sanitizeMessage } from '../errors.js'
 import { buildSchedulePrompt } from '../prompt/guidance.js'
@@ -81,7 +82,7 @@ function wallClockRuleOrThrow(
 }
 
 /** Next occurrence for display, or undefined when the rule cannot be parsed. */
-export function describeNextRun(timing: HostTiming, now: Date = new Date()): string | undefined {
+export function describeNextRun(timing: HostTiming, now = new Date(), anchor?: string): string | undefined {
   const value = timing as Record<string, unknown>
   if (value.kind === 'at') {
     const at = String(value.at ?? '')
@@ -93,10 +94,73 @@ export function describeNextRun(timing: HostTiming, now: Date = new Date()): str
     return describeNextOccurrence(zone, rule, now)
   }
   if (value.kind === 'cron') {
-    const cron = value.cron as Record<string, unknown> | undefined
-    return cron?.time_zone === undefined ? undefined : `时区 ${String(cron.time_zone)}`
+    const cron = value.cron as { expression?: string; time_zone?: string } | undefined
+    if (!cron?.expression) return undefined
+    try {
+      return CronExpressionParser.parse(cron.expression, { currentDate: now, tz: cron.time_zone ?? DEFAULT_TIME_ZONE })
+        .next().toDate().toISOString()
+    } catch {
+      return undefined
+    }
+  }
+  if (value.kind === 'every' && anchor) {
+    const interval = Number(value.every_seconds) * 1000
+    const first = Date.parse(anchor)
+    if (Number.isFinite(first) && Number.isSafeInteger(interval) && interval >= MIN_EVERY_SECONDS * 1000) {
+      const next = first + Math.max(0, Math.floor((now.getTime() - first) / interval) + 1) * interval
+      if (Number.isFinite(next) && Math.abs(next) <= 8.64e15) return new Date(next).toISOString()
+    }
   }
   return undefined
+}
+
+/** Compare supported schedule forms without treating formatting as a rule change. */
+export function sameScheduleTiming(left: unknown, right: unknown): boolean {
+  if (left === undefined || right === undefined) return false
+  const normalizeZone = (zone: string) => new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone
+  function key(timing: HostTiming): string | undefined {
+    switch (timing.kind) {
+      case 'at': {
+        const at = Date.parse(String(timing.at));
+        return Number.isFinite(at) ? 'at:' + at : undefined
+      }
+      case 'every': {
+        const seconds = Number(timing.every_seconds)
+        return Number.isInteger(seconds) ? 'every:' + seconds : undefined
+      }
+      case 'cron': {
+        const cron = timing.cron as { expression?: string; time_zone?: string } | undefined
+        if (!cron?.expression) return undefined
+        const fields = CronExpressionParser.parse(cron.expression).fields
+        const parts = cron.expression.trim().split(/\s+/)
+        return JSON.stringify(['cron', normalizeZone(cron.time_zone ?? DEFAULT_TIME_ZONE),
+          parts[2]?.startsWith('*'), parts[4]?.startsWith('*'), fields.stringify()])
+      }
+      case 'rrule': {
+        if (typeof timing.rrule !== 'string') return undefined
+        const lines = timing.rrule.replace(/\\n/g, '\n').trim().split(/\r?\n/)
+        const start = lines.find(line => /^DTSTART/i.test(line))
+        const rule = lines.find(line => /^RRULE:/i.test(line))
+        if (!start || !rule || lines.length !== 2) return undefined
+        const anchor = start.trim().replace(/TZID=([^:;]+)/i, (_, zone) => 'TZID=' + normalizeZone(zone))
+        const selectors = rule.trim().slice(6).toUpperCase().split(';')
+          .filter(value => value !== 'INTERVAL=1' && value !== 'WKST=MO')
+          .map(value => {
+            const [name, settings] = value.split('=', 2)
+            return name + '=' + settings?.split(',').sort().join(',')
+          }).sort()
+        return JSON.stringify(['rrule', anchor, selectors])
+      }
+      default:
+        return undefined
+    }
+  }
+  try {
+    const canonical = key(left as HostTiming)
+    return canonical !== undefined && canonical === key(right as HostTiming)
+  } catch {
+    return false
+  }
 }
 
 export function toHostTiming(input: TimingInput, now = new Date()): HostTiming {

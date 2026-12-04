@@ -46,20 +46,14 @@ export type ScheduleAction = (typeof SCHEDULE_ACTIONS)[number];
  * the next boot instead of silently half-applied. `reconciling` means the
  * startup pass could not settle it without guessing.
  */
-export declare const SCHEDULE_OP_STATUSES: readonly ["pending", "processing", "succeeded", "failed", "reconciling"];
+export declare const SCHEDULE_OP_STATUSES: readonly ["pending", "processing", "succeeded", "failed", "reconciling", "failed_needs_user"];
 export type ScheduleOpStatus = (typeof SCHEDULE_OP_STATUSES)[number];
 export declare const idSchema: z.ZodString;
 export declare const timestampSchema: z.ZodString;
 export declare const stepErrorSchema: z.ZodObject<{
     code: z.ZodString;
     message: z.ZodString;
-}, "strip", z.ZodTypeAny, {
-    code: string;
-    message: string;
-}, {
-    code: string;
-    message: string;
-}>;
+}, z.core.$strip>;
 export type StepError = z.infer<typeof stepErrorSchema>;
 export declare const stepDefinitionSchema: z.ZodObject<{
     stepId: z.ZodString;
@@ -68,69 +62,40 @@ export declare const stepDefinitionSchema: z.ZodObject<{
     completionCriteria: z.ZodOptional<z.ZodString>;
     order: z.ZodNumber;
     required: z.ZodBoolean;
-    /** Absent on rows written before 1.2.0 — read as {@link DEFAULT_RETRY_POLICY}. */
-    retryPolicy: z.ZodOptional<z.ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
-}, "strip", z.ZodTypeAny, {
-    title: string;
-    stepId: string;
-    instruction: string;
-    order: number;
-    required: boolean;
-    completionCriteria?: string | undefined;
-    retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-}, {
-    title: string;
-    stepId: string;
-    instruction: string;
-    order: number;
-    required: boolean;
-    completionCriteria?: string | undefined;
-    retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-}>;
+    retryPolicy: z.ZodOptional<z.ZodEnum<{
+        safe_retry: "safe_retry";
+        verify_before_retry: "verify_before_retry";
+        manual_only: "manual_only";
+    }>>;
+}, z.core.$strip>;
 export type StepDefinition = z.infer<typeof stepDefinitionSchema>;
 export declare const DEFAULT_RETRY_POLICY: RetryPolicy;
 export declare const scheduleRefSchema: z.ZodObject<{
     scheduleId: z.ZodString;
     timingKind: z.ZodString;
     timing: z.ZodRecord<z.ZodString, z.ZodUnknown>;
-    state: z.ZodEnum<["active", "paused", "unlinked"]>;
+    state: z.ZodEnum<{
+        active: "active";
+        paused: "paused";
+        unlinked: "unlinked";
+    }>;
     title: z.ZodString;
     createdAt: z.ZodString;
     updatedAt: z.ZodString;
     lastError: z.ZodOptional<z.ZodString>;
-    /** Wall clock the next occurrence is expected at, when the host reports one. */
     nextRunAt: z.ZodOptional<z.ZodString>;
-    /** IANA zone the timing was authored in; the host keeps it per timing kind. */
     timeZone: z.ZodOptional<z.ZodString>;
-}, "strip", z.ZodTypeAny, {
-    title: string;
-    createdAt: string;
-    updatedAt: string;
-    scheduleId: string;
-    timingKind: string;
-    timing: Record<string, unknown>;
-    state: "active" | "paused" | "unlinked";
-    nextRunAt?: string | undefined;
-    lastError?: string | undefined;
-    timeZone?: string | undefined;
-}, {
-    title: string;
-    createdAt: string;
-    updatedAt: string;
-    scheduleId: string;
-    timingKind: string;
-    timing: Record<string, unknown>;
-    state: "active" | "paused" | "unlinked";
-    nextRunAt?: string | undefined;
-    lastError?: string | undefined;
-    timeZone?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type ScheduleRef = z.infer<typeof scheduleRefSchema>;
 export declare const taskRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
     title: z.ZodString;
     description: z.ZodOptional<z.ZodString>;
-    status: z.ZodEnum<["active", "paused", "archived"]>;
+    status: z.ZodEnum<{
+        active: "active";
+        paused: "paused";
+        archived: "archived";
+    }>;
     revision: z.ZodNumber;
     ownerSessionId: z.ZodString;
     steps: z.ZodArray<z.ZodObject<{
@@ -140,127 +105,32 @@ export declare const taskRecordSchema: z.ZodObject<{
         completionCriteria: z.ZodOptional<z.ZodString>;
         order: z.ZodNumber;
         required: z.ZodBoolean;
-        /** Absent on rows written before 1.2.0 — read as {@link DEFAULT_RETRY_POLICY}. */
-        retryPolicy: z.ZodOptional<z.ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
-    }, "strip", z.ZodTypeAny, {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }, {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }>, "many">;
+        retryPolicy: z.ZodOptional<z.ZodEnum<{
+            safe_retry: "safe_retry";
+            verify_before_retry: "verify_before_retry";
+            manual_only: "manual_only";
+        }>>;
+    }, z.core.$strip>>;
     scheduleRef: z.ZodOptional<z.ZodObject<{
         scheduleId: z.ZodString;
         timingKind: z.ZodString;
         timing: z.ZodRecord<z.ZodString, z.ZodUnknown>;
-        state: z.ZodEnum<["active", "paused", "unlinked"]>;
+        state: z.ZodEnum<{
+            active: "active";
+            paused: "paused";
+            unlinked: "unlinked";
+        }>;
         title: z.ZodString;
         createdAt: z.ZodString;
         updatedAt: z.ZodString;
         lastError: z.ZodOptional<z.ZodString>;
-        /** Wall clock the next occurrence is expected at, when the host reports one. */
         nextRunAt: z.ZodOptional<z.ZodString>;
-        /** IANA zone the timing was authored in; the host keeps it per timing kind. */
         timeZone: z.ZodOptional<z.ZodString>;
-    }, "strip", z.ZodTypeAny, {
-        title: string;
-        createdAt: string;
-        updatedAt: string;
-        scheduleId: string;
-        timingKind: string;
-        timing: Record<string, unknown>;
-        state: "active" | "paused" | "unlinked";
-        nextRunAt?: string | undefined;
-        lastError?: string | undefined;
-        timeZone?: string | undefined;
-    }, {
-        title: string;
-        createdAt: string;
-        updatedAt: string;
-        scheduleId: string;
-        timingKind: string;
-        timing: Record<string, unknown>;
-        state: "active" | "paused" | "unlinked";
-        nextRunAt?: string | undefined;
-        lastError?: string | undefined;
-        timeZone?: string | undefined;
-    }>>;
+    }, z.core.$strip>>;
     createdAt: z.ZodString;
     updatedAt: z.ZodString;
     schemaVersion: z.ZodNumber;
-}, "strip", z.ZodTypeAny, {
-    title: string;
-    status: "active" | "paused" | "archived";
-    createdAt: string;
-    updatedAt: string;
-    taskId: string;
-    revision: number;
-    ownerSessionId: string;
-    steps: {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }[];
-    schemaVersion: number;
-    description?: string | undefined;
-    scheduleRef?: {
-        title: string;
-        createdAt: string;
-        updatedAt: string;
-        scheduleId: string;
-        timingKind: string;
-        timing: Record<string, unknown>;
-        state: "active" | "paused" | "unlinked";
-        nextRunAt?: string | undefined;
-        lastError?: string | undefined;
-        timeZone?: string | undefined;
-    } | undefined;
-}, {
-    title: string;
-    status: "active" | "paused" | "archived";
-    createdAt: string;
-    updatedAt: string;
-    taskId: string;
-    revision: number;
-    ownerSessionId: string;
-    steps: {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }[];
-    schemaVersion: number;
-    description?: string | undefined;
-    scheduleRef?: {
-        title: string;
-        createdAt: string;
-        updatedAt: string;
-        scheduleId: string;
-        timingKind: string;
-        timing: Record<string, unknown>;
-        state: "active" | "paused" | "unlinked";
-        nextRunAt?: string | undefined;
-        lastError?: string | undefined;
-        timeZone?: string | undefined;
-    } | undefined;
-}>;
+}, z.core.$strip>;
 export type TaskRecord = z.infer<typeof taskRecordSchema>;
 export declare const templateSnapshotSchema: z.ZodObject<{
     revision: z.ZodNumber;
@@ -272,111 +142,38 @@ export declare const templateSnapshotSchema: z.ZodObject<{
         completionCriteria: z.ZodOptional<z.ZodString>;
         order: z.ZodNumber;
         required: z.ZodBoolean;
-        /** Absent on rows written before 1.2.0 — read as {@link DEFAULT_RETRY_POLICY}. */
-        retryPolicy: z.ZodOptional<z.ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
-    }, "strip", z.ZodTypeAny, {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }, {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }>, "many">;
-}, "strip", z.ZodTypeAny, {
-    title: string;
-    revision: number;
-    steps: {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }[];
-}, {
-    title: string;
-    revision: number;
-    steps: {
-        title: string;
-        stepId: string;
-        instruction: string;
-        order: number;
-        required: boolean;
-        completionCriteria?: string | undefined;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    }[];
-}>;
+        retryPolicy: z.ZodOptional<z.ZodEnum<{
+            safe_retry: "safe_retry";
+            verify_before_retry: "verify_before_retry";
+            manual_only: "manual_only";
+        }>>;
+    }, z.core.$strip>>;
+}, z.core.$strip>;
 export type TemplateSnapshot = z.infer<typeof templateSnapshotSchema>;
 /** The user's confirmation that re-running a run may repeat external effects. */
 export declare const recoveryConfirmationSchema: z.ZodObject<{
     sourceRunId: z.ZodString;
-    failedStepIds: z.ZodArray<z.ZodString, "many">;
+    failedStepIds: z.ZodArray<z.ZodString>;
     confirmedAt: z.ZodString;
     confirmationNote: z.ZodOptional<z.ZodString>;
-}, "strip", z.ZodTypeAny, {
-    sourceRunId: string;
-    failedStepIds: string[];
-    confirmedAt: string;
-    confirmationNote?: string | undefined;
-}, {
-    sourceRunId: string;
-    failedStepIds: string[];
-    confirmedAt: string;
-    confirmationNote?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type RecoveryConfirmation = z.infer<typeof recoveryConfirmationSchema>;
-export declare const runArtifactSchema: z.ZodEffects<z.ZodObject<{
-    kind: z.ZodEnum<["https_url", "host_file"]>;
+export declare const runArtifactSchema: z.ZodObject<{
+    kind: z.ZodEnum<{
+        https_url: "https_url";
+        host_file: "host_file";
+    }>;
     label: z.ZodString;
     ref: z.ZodString;
-}, "strip", z.ZodTypeAny, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}>, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}>;
-export declare const runArtifactsSchema: z.ZodArray<z.ZodEffects<z.ZodObject<{
-    kind: z.ZodEnum<["https_url", "host_file"]>;
+}, z.core.$strip>;
+export declare const runArtifactsSchema: z.ZodArray<z.ZodObject<{
+    kind: z.ZodEnum<{
+        https_url: "https_url";
+        host_file: "host_file";
+    }>;
     label: z.ZodString;
     ref: z.ZodString;
-}, "strip", z.ZodTypeAny, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}>, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}, {
-    kind: "https_url" | "host_file";
-    label: string;
-    ref: string;
-}>, "many">;
+}, z.core.$strip>>;
 export type RunArtifact = z.infer<typeof runArtifactSchema>;
 export declare const runRecordSchema: z.ZodObject<{
     runId: z.ZodString;
@@ -384,8 +181,19 @@ export declare const runRecordSchema: z.ZodObject<{
     taskRevision: z.ZodNumber;
     taskOwnerSessionId: z.ZodString;
     sessionId: z.ZodString;
-    status: z.ZodEnum<["queued", "running", "blocked", "succeeded", "failed", "interrupted", "skipped"]>;
-    triggerType: z.ZodEnum<["manual", "schedule"]>;
+    status: z.ZodEnum<{
+        queued: "queued";
+        running: "running";
+        blocked: "blocked";
+        succeeded: "succeeded";
+        failed: "failed";
+        interrupted: "interrupted";
+        skipped: "skipped";
+    }>;
+    triggerType: z.ZodEnum<{
+        manual: "manual";
+        schedule: "schedule";
+    }>;
     scheduleId: z.ZodOptional<z.ZodString>;
     occurrenceKey: z.ZodOptional<z.ZodString>;
     idempotencyKey: z.ZodOptional<z.ZodString>;
@@ -401,46 +209,23 @@ export declare const runRecordSchema: z.ZodObject<{
     error: z.ZodOptional<z.ZodObject<{
         code: z.ZodString;
         message: z.ZodString;
-    }, "strip", z.ZodTypeAny, {
-        code: string;
-        message: string;
-    }, {
-        code: string;
-        message: string;
-    }>>;
-    artifacts: z.ZodOptional<z.ZodArray<z.ZodEffects<z.ZodObject<{
-        kind: z.ZodEnum<["https_url", "host_file"]>;
+    }, z.core.$strip>>;
+    artifacts: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        kind: z.ZodEnum<{
+            https_url: "https_url";
+            host_file: "host_file";
+        }>;
         label: z.ZodString;
         ref: z.ZodString;
-    }, "strip", z.ZodTypeAny, {
-        kind: "https_url" | "host_file";
-        label: string;
-        ref: string;
-    }, {
-        kind: "https_url" | "host_file";
-        label: string;
-        ref: string;
-    }>, {
-        kind: "https_url" | "host_file";
-        label: string;
-        ref: string;
-    }, {
-        kind: "https_url" | "host_file";
-        label: string;
-        ref: string;
-    }>, "many">>;
+    }, z.core.$strip>>>;
     attentionAcknowledged: z.ZodOptional<z.ZodObject<{
-        reason: z.ZodEnum<["failed", "interrupted"]>;
+        reason: z.ZodEnum<{
+            failed: "failed";
+            interrupted: "interrupted";
+        }>;
         acknowledgedAt: z.ZodString;
-    }, "strip", z.ZodTypeAny, {
-        reason: "failed" | "interrupted";
-        acknowledgedAt: string;
-    }, {
-        reason: "failed" | "interrupted";
-        acknowledgedAt: string;
-    }>>;
+    }, z.core.$strip>>;
     resumesRunId: z.ZodOptional<z.ZodString>;
-    /** Version of a recovery plan confirmed on the task board. */
     boardRecoveryPreview: z.ZodOptional<z.ZodString>;
     templateSnapshot: z.ZodObject<{
         revision: z.ZodNumber;
@@ -452,207 +237,37 @@ export declare const runRecordSchema: z.ZodObject<{
             completionCriteria: z.ZodOptional<z.ZodString>;
             order: z.ZodNumber;
             required: z.ZodBoolean;
-            /** Absent on rows written before 1.2.0 — read as {@link DEFAULT_RETRY_POLICY}. */
-            retryPolicy: z.ZodOptional<z.ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
-        }, "strip", z.ZodTypeAny, {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }, {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }>, "many">;
-    }, "strip", z.ZodTypeAny, {
-        title: string;
-        revision: number;
-        steps: {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }[];
-    }, {
-        title: string;
-        revision: number;
-        steps: {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }[];
-    }>;
+            retryPolicy: z.ZodOptional<z.ZodEnum<{
+                safe_retry: "safe_retry";
+                verify_before_retry: "verify_before_retry";
+                manual_only: "manual_only";
+            }>>;
+        }, z.core.$strip>>;
+    }, z.core.$strip>;
     schemaVersion: z.ZodNumber;
-    /** Last heartbeat or step report accepted for this run. */
     lastHeartbeatAt: z.ZodOptional<z.ZodString>;
-    /** Wall clock after which the run's execution credential is assumed dead. */
     leaseExpiresAt: z.ZodOptional<z.ZodString>;
-    /** Credential handed to the agent that owns this execution. */
     executionToken: z.ZodOptional<z.ZodString>;
-    /** Increments when the same logical work is re-adopted by a new execution. */
+    requiresExecutionToken: z.ZodOptional<z.ZodBoolean>;
     executionGeneration: z.ZodOptional<z.ZodNumber>;
-    /** First time the engine suspected the run had lost its executor. */
     staleDetectedAt: z.ZodOptional<z.ZodString>;
-    /** Coarse cause, populated on failure/interruption. */
-    failureCategory: z.ZodOptional<z.ZodEnum<["agent_error", "tool_error", "timeout", "permission", "missing_input", "external_side_effect", "unknown"]>>;
-    /** True when resuming would repeat work that may already have taken effect. */
+    failureCategory: z.ZodOptional<z.ZodEnum<{
+        agent_error: "agent_error";
+        tool_error: "tool_error";
+        timeout: "timeout";
+        permission: "permission";
+        missing_input: "missing_input";
+        external_side_effect: "external_side_effect";
+        unknown: "unknown";
+    }>>;
     needsUserConfirmation: z.ZodOptional<z.ZodBoolean>;
-    /** The confirmation this run was started with, if any. */
     recoveryConfirmation: z.ZodOptional<z.ZodObject<{
         sourceRunId: z.ZodString;
-        failedStepIds: z.ZodArray<z.ZodString, "many">;
+        failedStepIds: z.ZodArray<z.ZodString>;
         confirmedAt: z.ZodString;
         confirmationNote: z.ZodOptional<z.ZodString>;
-    }, "strip", z.ZodTypeAny, {
-        sourceRunId: string;
-        failedStepIds: string[];
-        confirmedAt: string;
-        confirmationNote?: string | undefined;
-    }, {
-        sourceRunId: string;
-        failedStepIds: string[];
-        confirmedAt: string;
-        confirmationNote?: string | undefined;
-    }>>;
-}, "strip", z.ZodTypeAny, {
-    status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-    updatedAt: string;
-    taskId: string;
-    schemaVersion: number;
-    runId: string;
-    taskRevision: number;
-    taskOwnerSessionId: string;
-    sessionId: string;
-    triggerType: "manual" | "schedule";
-    progress: number;
-    requiredTotal: number;
-    requiredCompleted: number;
-    totalSteps: number;
-    startedAt: string;
-    templateSnapshot: {
-        title: string;
-        revision: number;
-        steps: {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }[];
-    };
-    scheduleId?: string | undefined;
-    occurrenceKey?: string | undefined;
-    idempotencyKey?: string | undefined;
-    currentStepId?: string | undefined;
-    finishedAt?: string | undefined;
-    summary?: string | undefined;
-    error?: {
-        code: string;
-        message: string;
-    } | undefined;
-    artifacts?: {
-        kind: "https_url" | "host_file";
-        label: string;
-        ref: string;
-    }[] | undefined;
-    attentionAcknowledged?: {
-        reason: "failed" | "interrupted";
-        acknowledgedAt: string;
-    } | undefined;
-    resumesRunId?: string | undefined;
-    boardRecoveryPreview?: string | undefined;
-    lastHeartbeatAt?: string | undefined;
-    leaseExpiresAt?: string | undefined;
-    executionToken?: string | undefined;
-    executionGeneration?: number | undefined;
-    staleDetectedAt?: string | undefined;
-    failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-    needsUserConfirmation?: boolean | undefined;
-    recoveryConfirmation?: {
-        sourceRunId: string;
-        failedStepIds: string[];
-        confirmedAt: string;
-        confirmationNote?: string | undefined;
-    } | undefined;
-}, {
-    status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-    updatedAt: string;
-    taskId: string;
-    schemaVersion: number;
-    runId: string;
-    taskRevision: number;
-    taskOwnerSessionId: string;
-    sessionId: string;
-    triggerType: "manual" | "schedule";
-    progress: number;
-    requiredTotal: number;
-    requiredCompleted: number;
-    totalSteps: number;
-    startedAt: string;
-    templateSnapshot: {
-        title: string;
-        revision: number;
-        steps: {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }[];
-    };
-    scheduleId?: string | undefined;
-    occurrenceKey?: string | undefined;
-    idempotencyKey?: string | undefined;
-    currentStepId?: string | undefined;
-    finishedAt?: string | undefined;
-    summary?: string | undefined;
-    error?: {
-        code: string;
-        message: string;
-    } | undefined;
-    artifacts?: {
-        kind: "https_url" | "host_file";
-        label: string;
-        ref: string;
-    }[] | undefined;
-    attentionAcknowledged?: {
-        reason: "failed" | "interrupted";
-        acknowledgedAt: string;
-    } | undefined;
-    resumesRunId?: string | undefined;
-    boardRecoveryPreview?: string | undefined;
-    lastHeartbeatAt?: string | undefined;
-    leaseExpiresAt?: string | undefined;
-    executionToken?: string | undefined;
-    executionGeneration?: number | undefined;
-    staleDetectedAt?: string | undefined;
-    failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-    needsUserConfirmation?: boolean | undefined;
-    recoveryConfirmation?: {
-        sourceRunId: string;
-        failedStepIds: string[];
-        confirmedAt: string;
-        confirmationNote?: string | undefined;
-    } | undefined;
-}>;
+    }, z.core.$strip>>;
+}, z.core.$strip>;
 export type RunRecord = z.infer<typeof runRecordSchema>;
 export declare const runStepRecordSchema: z.ZodObject<{
     runId: z.ZodString;
@@ -661,7 +276,13 @@ export declare const runStepRecordSchema: z.ZodObject<{
     order: z.ZodNumber;
     title: z.ZodString;
     required: z.ZodBoolean;
-    status: z.ZodEnum<["pending", "running", "completed", "failed", "skipped"]>;
+    status: z.ZodEnum<{
+        running: "running";
+        failed: "failed";
+        skipped: "skipped";
+        pending: "pending";
+        completed: "completed";
+    }>;
     attempt: z.ZodNumber;
     startedAt: z.ZodOptional<z.ZodString>;
     finishedAt: z.ZodOptional<z.ZodString>;
@@ -669,62 +290,25 @@ export declare const runStepRecordSchema: z.ZodObject<{
     error: z.ZodOptional<z.ZodObject<{
         code: z.ZodString;
         message: z.ZodString;
-    }, "strip", z.ZodTypeAny, {
-        code: string;
-        message: string;
-    }, {
-        code: string;
-        message: string;
-    }>>;
+    }, z.core.$strip>>;
     carryOverFromRunId: z.ZodOptional<z.ZodString>;
     updatedAt: z.ZodString;
-    /** 1.2.0: why this step failed, and how it may be retried. */
-    failureCategory: z.ZodOptional<z.ZodEnum<["agent_error", "tool_error", "timeout", "permission", "missing_input", "external_side_effect", "unknown"]>>;
-    retryPolicy: z.ZodOptional<z.ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
+    failureCategory: z.ZodOptional<z.ZodEnum<{
+        agent_error: "agent_error";
+        tool_error: "tool_error";
+        timeout: "timeout";
+        permission: "permission";
+        missing_input: "missing_input";
+        external_side_effect: "external_side_effect";
+        unknown: "unknown";
+    }>>;
+    retryPolicy: z.ZodOptional<z.ZodEnum<{
+        safe_retry: "safe_retry";
+        verify_before_retry: "verify_before_retry";
+        manual_only: "manual_only";
+    }>>;
     lastHeartbeatAt: z.ZodOptional<z.ZodString>;
-}, "strip", z.ZodTypeAny, {
-    title: string;
-    status: "running" | "failed" | "skipped" | "pending" | "completed";
-    updatedAt: string;
-    stepId: string;
-    order: number;
-    required: boolean;
-    taskId: string;
-    runId: string;
-    attempt: number;
-    retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    startedAt?: string | undefined;
-    finishedAt?: string | undefined;
-    summary?: string | undefined;
-    error?: {
-        code: string;
-        message: string;
-    } | undefined;
-    lastHeartbeatAt?: string | undefined;
-    failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-    carryOverFromRunId?: string | undefined;
-}, {
-    title: string;
-    status: "running" | "failed" | "skipped" | "pending" | "completed";
-    updatedAt: string;
-    stepId: string;
-    order: number;
-    required: boolean;
-    taskId: string;
-    runId: string;
-    attempt: number;
-    retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-    startedAt?: string | undefined;
-    finishedAt?: string | undefined;
-    summary?: string | undefined;
-    error?: {
-        code: string;
-        message: string;
-    } | undefined;
-    lastHeartbeatAt?: string | undefined;
-    failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-    carryOverFromRunId?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type RunStepRecord = z.infer<typeof runStepRecordSchema>;
 /**
  * Idempotency reservation.
@@ -737,27 +321,14 @@ export declare const idempotencyRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
     idempotencyKey: z.ZodString;
     ownerSessionId: z.ZodString;
-    state: z.ZodEnum<["reserved", "committed"]>;
+    state: z.ZodEnum<{
+        reserved: "reserved";
+        committed: "committed";
+    }>;
     runId: z.ZodOptional<z.ZodString>;
     createdAt: z.ZodString;
     updatedAt: z.ZodString;
-}, "strip", z.ZodTypeAny, {
-    createdAt: string;
-    updatedAt: string;
-    state: "reserved" | "committed";
-    taskId: string;
-    ownerSessionId: string;
-    idempotencyKey: string;
-    runId?: string | undefined;
-}, {
-    createdAt: string;
-    updatedAt: string;
-    state: "reserved" | "committed";
-    taskId: string;
-    ownerSessionId: string;
-    idempotencyKey: string;
-    runId?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type IdempotencyRecord = z.infer<typeof idempotencyRecordSchema>;
 /**
  * Concurrency accounting: one row per non-terminal run.
@@ -773,48 +344,29 @@ export declare const activeRunRecordSchema: z.ZodObject<{
     sessionId: z.ZodString;
     startedAt: z.ZodString;
     leaseExpiresAt: z.ZodOptional<z.ZodString>;
-}, "strip", z.ZodTypeAny, {
-    taskId: string;
-    ownerSessionId: string;
-    runId: string;
-    sessionId: string;
-    startedAt: string;
-    leaseExpiresAt?: string | undefined;
-}, {
-    taskId: string;
-    ownerSessionId: string;
-    runId: string;
-    sessionId: string;
-    startedAt: string;
-    leaseExpiresAt?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type ActiveRunRecord = z.infer<typeof activeRunRecordSchema>;
 /**
- * Per-task run index, ordered by creation time then run id.
+ * Per-task index used for in-memory keyset pagination.
  *
- * This is what makes history pagination a range read instead of a scan of every
- * run in the domain, and what keeps the cursor stable when two runs share a
- * millisecond.
+ * The host KV exposes iteration. The task prefix filters unrelated runs,
+ * and the run ID breaks ties when runs share a millisecond.
  */
 export declare const runIndexRecordSchema: z.ZodObject<{
     runId: z.ZodString;
     taskId: z.ZodString;
     ownerSessionId: z.ZodString;
-    status: z.ZodEnum<["queued", "running", "blocked", "succeeded", "failed", "interrupted", "skipped"]>;
+    status: z.ZodEnum<{
+        queued: "queued";
+        running: "running";
+        blocked: "blocked";
+        succeeded: "succeeded";
+        failed: "failed";
+        interrupted: "interrupted";
+        skipped: "skipped";
+    }>;
     startedAt: z.ZodString;
-}, "strip", z.ZodTypeAny, {
-    status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-    taskId: string;
-    ownerSessionId: string;
-    runId: string;
-    startedAt: string;
-}, {
-    status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-    taskId: string;
-    ownerSessionId: string;
-    runId: string;
-    startedAt: string;
-}>;
+}, z.core.$strip>;
 export type RunIndexRecord = z.infer<typeof runIndexRecordSchema>;
 /** One journal row per schedule mutation, so a half-applied change is visible. */
 export declare const scheduleOpRecordSchema: z.ZodObject<{
@@ -822,69 +374,42 @@ export declare const scheduleOpRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
     ownerSessionId: z.ZodString;
     scheduleId: z.ZodOptional<z.ZodString>;
-    action: z.ZodEnum<["create", "update", "pause", "resume", "delete"]>;
-    status: z.ZodEnum<["pending", "processing", "succeeded", "failed", "reconciling"]>;
-    /** Local revision when the request was issued. Older rows have no revision proof. */
+    action: z.ZodEnum<{
+        create: "create";
+        update: "update";
+        pause: "pause";
+        resume: "resume";
+        delete: "delete";
+    }>;
+    status: z.ZodEnum<{
+        succeeded: "succeeded";
+        failed: "failed";
+        pending: "pending";
+        processing: "processing";
+        reconciling: "reconciling";
+        failed_needs_user: "failed_needs_user";
+    }>;
     taskRevision: z.ZodOptional<z.ZodNumber>;
-    /** A coupled task update or archive must be retried by its original caller. */
-    taskStatus: z.ZodOptional<z.ZodEnum<["active", "paused", "archived"]>>;
-    /** Timing the operation was asked to install. */
+    taskStatus: z.ZodOptional<z.ZodEnum<{
+        active: "active";
+        paused: "paused";
+        archived: "archived";
+    }>>;
     timing: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
     createdAt: z.ZodString;
     updatedAt: z.ZodString;
     lastError: z.ZodOptional<z.ZodString>;
-    /** Set when reconciliation settled the row, for the audit trail. */
+    reconcileAttempts: z.ZodOptional<z.ZodNumber>;
     reconciledAt: z.ZodOptional<z.ZodString>;
-}, "strip", z.ZodTypeAny, {
-    status: "succeeded" | "failed" | "pending" | "processing" | "reconciling";
-    createdAt: string;
-    updatedAt: string;
-    taskId: string;
-    ownerSessionId: string;
-    operationId: string;
-    action: "create" | "update" | "pause" | "resume" | "delete";
-    scheduleId?: string | undefined;
-    timing?: Record<string, unknown> | undefined;
-    lastError?: string | undefined;
-    taskRevision?: number | undefined;
-    taskStatus?: "active" | "paused" | "archived" | undefined;
-    reconciledAt?: string | undefined;
-}, {
-    status: "succeeded" | "failed" | "pending" | "processing" | "reconciling";
-    createdAt: string;
-    updatedAt: string;
-    taskId: string;
-    ownerSessionId: string;
-    operationId: string;
-    action: "create" | "update" | "pause" | "resume" | "delete";
-    scheduleId?: string | undefined;
-    timing?: Record<string, unknown> | undefined;
-    lastError?: string | undefined;
-    taskRevision?: number | undefined;
-    taskStatus?: "active" | "paused" | "archived" | undefined;
-    reconciledAt?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type ScheduleOpRecord = z.infer<typeof scheduleOpRecordSchema>;
 export declare const globalStateSchema: z.ZodObject<{
     schemaVersion: z.ZodNumber;
     appliedMigrations: z.ZodRecord<z.ZodString, z.ZodString>;
     lastRecoveryScanAt: z.ZodOptional<z.ZodString>;
     lastPruneAt: z.ZodOptional<z.ZodString>;
-    /** Last time the schedule journal was reconciled. */
     lastScheduleReconcileAt: z.ZodOptional<z.ZodString>;
-}, "strip", z.ZodTypeAny, {
-    schemaVersion: number;
-    appliedMigrations: Record<string, string>;
-    lastRecoveryScanAt?: string | undefined;
-    lastPruneAt?: string | undefined;
-    lastScheduleReconcileAt?: string | undefined;
-}, {
-    schemaVersion: number;
-    appliedMigrations: Record<string, string>;
-    lastRecoveryScanAt?: string | undefined;
-    lastPruneAt?: string | undefined;
-    lastScheduleReconcileAt?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type GlobalState = z.infer<typeof globalStateSchema>;
 export declare const scheduleTestSchema: z.ZodObject<{
     testId: z.ZodString;
@@ -893,36 +418,18 @@ export declare const scheduleTestSchema: z.ZodObject<{
     scheduleId: z.ZodString;
     requestId: z.ZodString;
     requestedAt: z.ZodString;
-    requestStatus: z.ZodEnum<["requesting", "accepted", "pending", "rejected", "uncertain"]>;
+    requestStatus: z.ZodEnum<{
+        pending: "pending";
+        requesting: "requesting";
+        accepted: "accepted";
+        rejected: "rejected";
+        uncertain: "uncertain";
+    }>;
     reusesTestId: z.ZodOptional<z.ZodString>;
     occurrenceKey: z.ZodOptional<z.ZodString>;
     deliveredAt: z.ZodOptional<z.ZodString>;
     errorCode: z.ZodOptional<z.ZodString>;
-}, "strip", z.ZodTypeAny, {
-    scheduleId: string;
-    taskId: string;
-    ownerSessionId: string;
-    testId: string;
-    requestId: string;
-    requestedAt: string;
-    requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
-    occurrenceKey?: string | undefined;
-    reusesTestId?: string | undefined;
-    deliveredAt?: string | undefined;
-    errorCode?: string | undefined;
-}, {
-    scheduleId: string;
-    taskId: string;
-    ownerSessionId: string;
-    testId: string;
-    requestId: string;
-    requestedAt: string;
-    requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
-    occurrenceKey?: string | undefined;
-    reusesTestId?: string | undefined;
-    deliveredAt?: string | undefined;
-    errorCode?: string | undefined;
-}>;
+}, z.core.$strip>;
 export type ScheduleTest = z.infer<typeof scheduleTestSchema>;
 export declare const TABLES: {
     readonly tasks: "tasks";

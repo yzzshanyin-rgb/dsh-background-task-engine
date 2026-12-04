@@ -4,6 +4,21 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.10] - 2026-12-04
+
+### Added
+
+- 看板支持定时试触发验收、最近成功产出和会话级待处理运行。
+- 推送和 Pull Request 自动执行类型检查、测试、构建和构建产物一致性检查。
+
+### Fixed
+
+- 新建运行必须凭执行凭证上报。重复启动响应不返回执行凭证。升级前已开始的运行沿用旧兼容规则。
+- 排队与执行分别限流。等待认领的运行可从看板放弃，过期时释放占位。
+- 定时对账可识别规范化后的等价规则，连续五次无法确认时提示人工核对。Cron 与带时间锚点的间隔规则可展示预计执行时间。
+- 看板限制为本机直接访问，状态更新和归档校验任务版本。刷新失败会退避，历史总数独立于分页。
+- 减少看板重复扫描与步骤全表读取，扩展错误内容脱敏，升级运行时和测试依赖。
+
 ## [1.2.9] - 2026-12-02
 
 ### Added

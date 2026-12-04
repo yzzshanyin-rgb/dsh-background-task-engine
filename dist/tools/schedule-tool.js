@@ -225,12 +225,3 @@ function scheduleRuleOf(timing, scheduleRule) {
 async function taskOf(active, sessionId, taskId) {
     return active.taskService.get(sessionId, taskId, { includeRuns: false }).task;
 }
-async function safeTask(active, sessionId, taskId) {
-    try {
-        const task = await taskOf(active, sessionId, taskId);
-        return { taskId: task.taskId, title: task.title, status: task.status };
-    }
-    catch {
-        return {};
-    }
-}

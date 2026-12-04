@@ -73,6 +73,7 @@ export interface TaskSummaryRow {
   updatedAt: string
   schedule: { scheduleId: string; state: ScheduleRef['state']; timing: string } | null
   lastRun: { runId: string; status: string; startedAt: string } | null
+  board?: { ref: ScheduleRef | undefined; lastRun: RunRecord | null; latestScheduled: RunRecord | null; latestSuccess: RunRecord | null }
 }
 
 export class TaskService {
@@ -190,18 +191,9 @@ export class TaskService {
 
   // ------------------------------------------------------------------ list
 
-  list(input: ListTasksInput): { items: TaskSummaryRow[]; nextCursor?: string } {
+  list(input: ListTasksInput, board = false): { items: TaskSummaryRow[]; nextCursor?: string } {
     const owner = input.sessionId
     const query = input.query?.trim().toLowerCase()
-    const runs = this.repo.listRuns()
-    const lastRunByTask = new Map<string, RunRecord>()
-    for (const run of runs) {
-      if (run.taskOwnerSessionId !== owner) continue
-      const current = lastRunByTask.get(run.taskId)
-      if (!current || compareDesc(run.startedAt, run.runId, current.startedAt, current.runId) < 0) {
-        lastRunByTask.set(run.taskId, run)
-      }
-    }
 
     const filtered = this.repo
       .listTasksByOwner(owner)
@@ -223,7 +215,15 @@ export class TaskService {
       idOf: (task) => task.taskId,
     })
 
-    const items = page.items.map((task) => this.toSummaryRow(task, lastRunByTask.get(task.taskId)))
+    const results = this.latestBoardRuns(owner, page.items.map(task => ({ taskId: task.taskId,
+      scheduleId: board ? task.scheduleRef?.scheduleId : undefined })), board)
+    const items = page.items.map(task => {
+      const result = results.get(task.taskId)
+      const summary = this.toSummaryRow(task, result?.lastRun ?? undefined)
+      if (board && result) summary.board = { ref: task.scheduleRef, lastRun: result.lastRun,
+        latestScheduled: result.latestScheduled, latestSuccess: result.latestSuccess }
+      return summary
+    })
     return page.nextCursor ? { items, nextCursor: page.nextCursor } : { items }
   }
 
@@ -423,7 +423,7 @@ export class TaskService {
       )
     }
     const hasUnsettledCreate = this.repo.listScheduleOps(task.taskId)
-      .some((op) => op.action === 'create' && op.status !== 'succeeded' && op.reconciledAt === undefined)
+      .some((op) => op.action === 'create' && op.status !== 'succeeded' && (op.reconciledAt === undefined || op.status === 'failed_needs_user'))
     if (hasUnsettledCreate && (await this.schedules.findByTaskId(task.taskId, task.ownerSessionId)).length > 0) {
       throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主已有此任务的规则，请先对账以确认关联。')
     }
@@ -443,6 +443,7 @@ export class TaskService {
           scheduleId: created.scheduleId,
           timingKind: input.timing.kind,
           timing: toHostTiming(input.timing, now),
+          nextRunAt: created.entry.scheduledAt,
           state: 'active',
           title: `后台任务 · ${task.title}`.slice(0, 120),
           createdAt: stamp,
@@ -490,8 +491,9 @@ export class TaskService {
       { action: 'update', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, timing: input.timing },
       async (op) => {
         const now = new Date(op.createdAt)
+        let live
         try {
-          await this.schedules.update({ scheduleId: ref.scheduleId, patch: { timing: input.timing }, sessionId: input.sessionId, now })
+          live = await this.schedules.update({ scheduleId: ref.scheduleId, patch: { timing: input.timing }, sessionId: input.sessionId, now })
         } catch (error) {
           await this.patchScheduleRef(task.taskId, (current) => ({
             ...current,
@@ -504,6 +506,7 @@ export class TaskService {
             ...ref,
             timingKind: input.timing.kind,
             timing: toHostTiming(input.timing, now),
+            nextRunAt: live.scheduledAt,
             updatedAt: this.now(),
           }
           delete nextRef.lastError
@@ -641,13 +644,17 @@ export class TaskService {
     }
   }
 
-  latestBoardRuns(sessionId: string, tasks: readonly { taskId: string; scheduleId?: string }[]) {
+  latestBoardRuns(sessionId: string, tasks: readonly { taskId: string; scheduleId?: string }[], includeResults = true) {
     const results = new Map(tasks.map(task => [task.taskId, {
-      scheduleId: task.scheduleId, latestScheduled: null as RunRecord | null, latestSuccess: null as RunRecord | null,
+      scheduleId: task.scheduleId, lastRun: null as RunRecord | null, latestScheduled: null as RunRecord | null, latestSuccess: null as RunRecord | null,
     }]))
     for (const run of this.repo.listRunsByOwner(sessionId)) {
       const result = results.get(run.taskId)
       if (!result) continue
+      if (!result.lastRun || compareDesc(run.startedAt, run.runId, result.lastRun.startedAt, result.lastRun.runId) < 0) {
+        result.lastRun = run
+      }
+      if (!includeResults) continue
       if (run.status === 'succeeded' && (!result.latestSuccess
         || compareDesc(run.finishedAt ?? run.startedAt, run.runId,
           result.latestSuccess.finishedAt ?? result.latestSuccess.startedAt, result.latestSuccess.runId) < 0)) {
@@ -676,7 +683,7 @@ export class TaskService {
     const live = this.schedules.available ? await this.schedules.view(ref.scheduleId).catch(() => undefined) : undefined
     const now = new Date(this.now())
     const hostNext = live?.status === 'active' ? live.nextRunAt ?? live.scheduledAt : undefined
-    const predicted = describeNextRun(ref.timing as never, now)
+    const predicted = describeNextRun(ref.timing as never, now, ref.nextRunAt)
     const future = (time: string | undefined) => time !== undefined && Date.parse(time) > now.getTime()
     const next = ref.state === 'active' && live?.status !== 'paused' && live?.status !== 'ended'
       ? future(hostNext) ? hostNext : future(predicted) ? predicted : undefined

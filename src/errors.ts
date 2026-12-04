@@ -92,13 +92,15 @@ export function sanitizeMessage(input: string, maxLength = 800): string {
     .split('\n')
     .filter((line) => !/^\s+at\s/.test(line))
     .join(' ')
+  // Strip authorization schemes together with their credentials.
+  text = text.replace(/\b(authorization)(\s*[:=]\s*)(?:Bearer|Basic)\s+\S+/gi, '$1$2[redacted]')
   // Redact credential-looking assignments.
   text = text.replace(
-    /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization|bearer)\b(\s*[:=]\s*|\s+)(\S+)/gi,
+    /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|execution[_-]?token|token|secret|password|authorization|bearer)\b(\s*[:=]\s*|\s+)("[^"\n]*"|'[^'\n]*'|\S+)/gi,
     (_m, key: string) => `${key}: [redacted]`,
   )
   // Redact absolute POSIX paths (home dirs, app bundles, node_modules).
-  text = text.replace(/\/(?:Users|home|Applications|private|var|opt|usr|tmp)\/[^\s"'`)]*/g, '<path>')
+  text = text.replace(/\/(?:Users|home|Applications|private|var|opt|usr|tmp|srv|root|System|nix|mnt|etc|run|Volumes)\/[^\s"'`)]*/g, '<path>')
   text = text.replace(/\b[A-Za-z]:\\[^\s"'`)]*/g, '<path>')
   text = text.replace(/\s+/g, ' ').trim()
   if (text.length > maxLength) text = `${text.slice(0, maxLength)}…`

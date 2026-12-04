@@ -12,7 +12,7 @@
  */
 
 import { beforeEach, describe, expect, it } from 'vitest'
-import { SESSION_A, SESSION_B, THREE_STEPS, createHarness, errorCode, expectOk, type Harness } from '../helpers/harness.js'
+import { SESSION_A, SESSION_B, THREE_STEPS, createHarness, errorCode, expectOk, type Harness, executionTokenFor } from '../helpers/harness.js'
 
 async function createTask(harness: Harness, session = SESSION_A, overrides: Record<string, unknown> = {}) {
   const result = await harness.call('task_create', session, {
@@ -44,7 +44,11 @@ describe('execution credentials', () => {
   it('accepts the token on heartbeat and rejects a forged one', async () => {
     const harness = createHarness()
     const { runId } = await runStarted(harness)
-    const ok = expectOk(await harness.call('task_run_heartbeat', SESSION_A, { runId }))
+    const missing = await harness.call('task_run_heartbeat', SESSION_A, { runId })
+    expect(errorCode(missing)).toBe('TASK_PERMISSION_DENIED')
+    const missingFinish = await harness.call('task_run_finish', SESSION_A, { runId, status: 'blocked', summary: '等待输入' })
+    expect(errorCode(missingFinish)).toBe('TASK_PERMISSION_DENIED')
+    const ok = expectOk(await harness.call('task_run_heartbeat', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId) }))
     expect(ok.accepted).toBe(true)
     const forged = await harness.call('task_run_heartbeat', SESSION_A, {
       runId,
@@ -52,6 +56,19 @@ describe('execution credentials', () => {
     })
     expect(errorCode(forged)).toBe('TASK_RUN_INTERRUPTED')
   })
+
+  it('keeps an in-progress legacy run writable after upgrading', async () => {
+    const harness = createHarness()
+    const { runId } = await runStarted(harness)
+    const table = harness.facility!.domain!.table<Record<string, unknown>>('task_runs')
+    const legacy = { ...table.get(runId)! }
+    delete legacy.requiresExecutionToken
+    table.seed(runId, legacy)
+    const beat = expectOk(await harness.call('task_run_heartbeat', SESSION_A, { runId }))
+    expect(beat.warning).toContain('旧版')
+    expect(beat).not.toHaveProperty('executionToken')
+  })
+
 })
 
 describe('tool registration and startup', () => {
@@ -190,7 +207,7 @@ describe('task templates (PRD 14.1)', () => {
 
   it('keeps run history after archiving and blocks further edits', async () => {
     const { task, runId } = await runStarted(harness)
-    expectOk(await harness.call('task_run_finish', SESSION_A, { runId, status: 'interrupted', summary: '测试结束' }))
+    expectOk(await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'interrupted', summary: '测试结束' }))
     const archived = expectOk(
       await harness.call('task_archive', SESSION_A, { taskId: task.taskId, expectedRevision: task.revision }),
     )
@@ -282,23 +299,23 @@ describe('manual execution (PRD 14.2)', () => {
     const [first, second] = steps
 
     expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: first!.stepId, action: 'started',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: first!.stepId, action: 'started',
     }))
     const afterFirst = expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: first!.stepId, action: 'completed', summary: '工作区有 2 个修改文件',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: first!.stepId, action: 'completed', summary: '工作区有 2 个修改文件',
     }))
     expect(afterFirst.progress).toBe(33)
     expect(afterFirst.nextStepId).toBe(second!.stepId)
 
     // Jumping ahead is rejected.
     const outOfOrder = await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: steps[2]!.stepId, action: 'started',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: steps[2]!.stepId, action: 'started',
     })
     expect(errorCode(outOfOrder)).toBe('TASK_STEP_ORDER_INVALID')
 
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: second!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: second!.stepId, action: 'started' }))
     const afterSecond = expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: second!.stepId, action: 'completed', summary: '发现 1 个问题',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: second!.stepId, action: 'completed', summary: '发现 1 个问题',
     }))
     expect(afterSecond.progress).toBe(66)
   })
@@ -306,37 +323,37 @@ describe('manual execution (PRD 14.2)', () => {
   it('rejects unknown step ids and duplicate reports', async () => {
     const { runId, steps } = await runStarted(harness)
     expect(
-      errorCode(await harness.call('task_step_report', SESSION_A, { runId, stepId: 'stp_notexist0000', action: 'started' })),
+      errorCode(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: 'stp_notexist0000', action: 'started' })),
     ).toBe('TASK_STEP_ORDER_INVALID')
 
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[0]!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started' }))
     expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: steps[0]!.stepId, action: 'completed',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'completed',
     }))
     expect(
       errorCode(await harness.call('task_step_report', SESSION_A, {
-        runId, stepId: steps[0]!.stepId, action: 'completed',
+        runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'completed',
       })),
     ).toBe('TASK_STEP_ORDER_INVALID')
   })
 
   it('refuses succeeded until every required step is completed', async () => {
     const { runId, steps } = await runStarted(harness)
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[0]!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started' }))
     expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: steps[0]!.stepId, action: 'completed',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'completed',
     }))
-    const early = await harness.call('task_run_finish', SESSION_A, { runId, status: 'succeeded' })
+    const early = await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'succeeded' })
     expect(errorCode(early)).toBe('TASK_STEP_ORDER_INVALID')
 
     for (const step of steps.slice(1)) {
-      expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: step.stepId, action: 'started' }))
+      expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: step.stepId, action: 'started' }))
       expectOk(await harness.call('task_step_report', SESSION_A, {
-        runId, stepId: step.stepId, action: 'completed', summary: `${String(step.title)} 完成`,
+        runId, executionToken: executionTokenFor(harness, runId), stepId: step.stepId, action: 'completed', summary: `${String(step.title)} 完成`,
       }))
     }
     const finished = expectOk(
-      await harness.call('task_run_finish', SESSION_A, { runId, status: 'succeeded', summary: '全部巡检步骤已完成' }),
+      await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'succeeded', summary: '全部巡检步骤已完成' }),
     )
     expect(finished.status).toBe('succeeded')
     expect(finished.progress).toBe(100)
@@ -344,31 +361,31 @@ describe('manual execution (PRD 14.2)', () => {
     expect(finished.finishedAt).toBeTruthy()
 
     // Finished runs cannot be finished again or receive step reports.
-    expect(errorCode(await harness.call('task_run_finish', SESSION_A, { runId, status: 'failed' }))).toBe(
+    expect(errorCode(await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'failed' }))).toBe(
       'TASK_RUN_ALREADY_FINISHED',
     )
     expect(
       errorCode(await harness.call('task_step_report', SESSION_A, {
-        runId, stepId: steps[0]!.stepId, action: 'started',
+        runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started',
       })),
     ).toBe('TASK_RUN_ALREADY_FINISHED')
   })
 
   it('records the failed step id, error summary and timestamp', async () => {
     const { runId, steps } = await runStarted(harness)
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[0]!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started' }))
     expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: steps[0]!.stepId, action: 'completed', summary: 'ok',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'completed', summary: 'ok',
     }))
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[1]!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[1]!.stepId, action: 'started' }))
     const failed = expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId,
+      runId, executionToken: executionTokenFor(harness, runId),
       stepId: steps[1]!.stepId,
       action: 'failed',
       error: { code: 'GIT_UNREACHABLE', message: 'Git 仓库不可访问' },
     }))
     const finished = expectOk(
-      await harness.call('task_run_finish', SESSION_A, { runId, status: 'failed', summary: '第二步失败' }),
+      await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'failed', summary: '第二步失败' }),
     )
     expect(finished.status).toBe('failed')
     const rendered = (finished.steps as Array<Record<string, unknown>>).find((step) => step.stepId === steps[1]!.stepId)!
@@ -403,7 +420,7 @@ describe('manual execution (PRD 14.2)', () => {
     expect(begun.status).toBe('running')
     expect(begun.runId).toBe(queued.runId)
     // Starting again is a no-op that returns the same run.
-    const again = expectOk(await harness.call('task_run_begin', SESSION_A, { runId: queued.runId }))
+    const again = expectOk(await harness.call('task_run_begin', SESSION_A, { runId: queued.runId, executionToken: begun.executionToken }))
     expect(again.runId).toBe(queued.runId)
   })
 })
@@ -524,6 +541,7 @@ describe('schedule linkage (PRD 14.3)', () => {
     )
     expect(duplicate.runId).toBe(first.runId)
     expect(duplicate.deduplicated).toBe(true)
+    expect(duplicate).not.toHaveProperty('executionToken')
 
     // Delivery alone never advances the run to a terminal state.
     const current = expectOk(await harness.call('task_run_history', SESSION_A, { taskId: task.taskId }))
@@ -552,7 +570,7 @@ describe('recovery semantics (PRD 14.4)', () => {
   it('marks a stale running run as interrupted on the next startup', async () => {
     const harness = createHarness()
     const { task, runId, steps } = await runStarted(harness)
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[0]!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started' }))
 
     // Simulate the host being down longer than staleRunAfterMinutes: the run row
     // keeps its running status but its heartbeat is old.
@@ -599,15 +617,15 @@ describe('recovery semantics (PRD 14.4)', () => {
   it('resumes from the first unfinished step without replaying completed ones', async () => {
     const harness = createHarness()
     const { task, runId, steps } = await runStarted(harness)
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[0]!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started' }))
     expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: steps[0]!.stepId, action: 'completed', summary: '第一步完成',
+      runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'completed', summary: '第一步完成',
     }))
-    expectOk(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[1]!.stepId, action: 'started' }))
+    expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[1]!.stepId, action: 'started' }))
     expectOk(await harness.call('task_step_report', SESSION_A, {
-      runId, stepId: steps[1]!.stepId, action: 'failed', error: { code: 'BOOM', message: '第二步失败' },
+      runId, executionToken: executionTokenFor(harness, runId), stepId: steps[1]!.stepId, action: 'failed', error: { code: 'BOOM', message: '第二步失败' },
     }))
-    expectOk(await harness.call('task_run_finish', SESSION_A, { runId, status: 'failed', summary: '失败' }))
+    expectOk(await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'failed', summary: '失败' }))
 
     // Without confirmation a run with a failed step must not be resumed.
     const blocked = await harness.call('task_resume', SESSION_A, { runId })
@@ -637,7 +655,7 @@ describe('recovery semantics (PRD 14.4)', () => {
     const harness = createHarness()
     const { runId } = await runStarted(harness)
     const blocked = expectOk(
-      await harness.call('task_run_finish', SESSION_A, { runId, status: 'blocked', summary: '等待用户提供仓库访问权限' }),
+      await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'blocked', summary: '等待用户提供仓库访问权限' }),
     )
     expect(blocked.status).toBe('blocked')
     expect(blocked.finishedAt).toBeUndefined()
@@ -668,7 +686,7 @@ describe('isolation, concurrency and safety (PRD 14.5)', () => {
 
     const { runId } = await runStarted(harness, SESSION_A)
     expect(
-      errorCode(await harness.call('task_step_report', SESSION_B, { runId, stepId: 'stp_whatever0000', action: 'started' })),
+      errorCode(await harness.call('task_step_report', SESSION_B, { runId, executionToken: executionTokenFor(harness, runId), stepId: 'stp_whatever0000', action: 'started' })),
     ).toBe('TASK_RUN_NOT_FOUND')
     expect(errorCode(await harness.call('task_run_history', SESSION_B, { taskId: task.taskId }))).toBe('TASK_NOT_FOUND')
   })
@@ -685,9 +703,9 @@ describe('isolation, concurrency and safety (PRD 14.5)', () => {
 
   it('rejects illegal transitions such as reporting on a paused task or finishing twice', async () => {
     const { task, runId, steps } = await runStarted(harness)
-    expectOk(await harness.call('task_run_finish', SESSION_A, { runId, status: 'interrupted', summary: '手工中断' }))
+    expectOk(await harness.call('task_run_finish', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), status: 'interrupted', summary: '手工中断' }))
     expect(
-      errorCode(await harness.call('task_step_report', SESSION_A, { runId, stepId: steps[0]!.stepId, action: 'started' })),
+      errorCode(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started' })),
     ).toBe('TASK_RUN_ALREADY_FINISHED')
 
     expectOk(await harness.call('task_update', SESSION_A, { taskId: task.taskId, expectedRevision: 1, status: 'paused' }))

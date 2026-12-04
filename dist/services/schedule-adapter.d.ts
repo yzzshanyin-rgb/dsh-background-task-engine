@@ -45,7 +45,9 @@ export interface HostTiming {
     [key: string]: unknown;
 }
 /** Next occurrence for display, or undefined when the rule cannot be parsed. */
-export declare function describeNextRun(timing: HostTiming, now?: Date): string | undefined;
+export declare function describeNextRun(timing: HostTiming, now?: Date, anchor?: string): string | undefined;
+/** Compare supported schedule forms without treating formatting as a rule change. */
+export declare function sameScheduleTiming(left: unknown, right: unknown): boolean;
 export declare function toHostTiming(input: TimingInput, now?: Date): HostTiming;
 export declare function describeTiming(timing: TimingInput | HostTiming): string;
 export interface CreateScheduleResult {

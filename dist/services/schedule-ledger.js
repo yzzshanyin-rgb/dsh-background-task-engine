@@ -8,11 +8,10 @@
  * could not decide — it never assumes the call did not happen, and it never
  * blindly creates or deletes a second time.
  */
-import { isDeepStrictEqual } from 'node:util';
 import { TaskEngineError, sanitizeMessage } from '../errors.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import { newRunId } from '../utils/id.js';
-import { describeTiming, toHostTiming } from './schedule-adapter.js';
+import { describeTiming, sameScheduleTiming, toHostTiming } from './schedule-adapter.js';
 /** Raised only when the evidence proves the host never applied the operation. */
 class NotAppliedError extends Error {
 }
@@ -127,10 +126,15 @@ export class ScheduleLedger {
                     status = error instanceof NotAppliedError ? 'failed' : 'reconciling';
                     reason = sanitizeMessage(error instanceof Error ? error.message : String(error), 400);
                 }
-                await this.mark({ ...op, scheduleId }, status, reason, at);
+                const reconcileAttempts = (op.reconcileAttempts ?? 0) + 1;
+                if (status === 'reconciling' && reconcileAttempts >= 5) {
+                    status = 'failed_needs_user';
+                    reason = '已停止自动对账，请在宿主核对后重试原操作。' + (reason ?? '');
+                }
+                await this.mark({ ...op, scheduleId, reconcileAttempts }, status, reason, at);
                 if (status === 'succeeded')
                     report.settled += 1;
-                else if (status === 'failed')
+                else if (status === 'failed' || status === 'failed_needs_user')
                     report.failed += 1;
                 else
                     report.ambiguous += 1;
@@ -178,12 +182,12 @@ export class ScheduleLedger {
                 }
                 throw new NotAppliedError('创建未在宿主生效：没有找到该任务的任何定时规则。');
             }
-            if (!live)
+            if (!live || matches.length !== 1)
                 throw new Error(`找到 ${matches.length} 条候选规则，请在宿主核对创建结果。`);
             if (ref?.scheduleId === live.id)
                 return live.id;
             if (!canRepair || ref || task.status === 'archived' || !timing || !hostTiming
-                || !isDeepStrictEqual(live.timing, hostTiming) || (live.status !== 'active' && live.status !== 'paused')) {
+                || !sameScheduleTiming(live.timing, hostTiming) || (live.status !== 'active' && live.status !== 'paused')) {
                 throw new Error('无法确认候选规则可安全关联，请在宿主核对规则及任务版本。');
             }
             const state = live.status;
@@ -191,7 +195,7 @@ export class ScheduleLedger {
                 ...current,
                 revision: current.revision + 1,
                 scheduleRef: {
-                    scheduleId: live.id, timingKind: timing.kind, timing: hostTiming, state,
+                    scheduleId: live.id, timingKind: timing.kind, timing: hostTiming, state, nextRunAt: live.scheduledAt,
                     title: live.title.slice(0, 120), createdAt: at, updatedAt: at,
                 },
             }));
@@ -217,11 +221,14 @@ export class ScheduleLedger {
         }
         const expectedState = op.action === 'pause' ? 'paused' : 'active';
         const applied = live !== undefined && (op.action === 'update'
-            ? hostTiming !== undefined && isDeepStrictEqual(live.timing, hostTiming)
+            ? hostTiming !== undefined && sameScheduleTiming(live.timing, hostTiming)
             : live.status === expectedState);
-        if (!applied || ref?.scheduleId !== id)
-            throw new Error('宿主状态与预期不一致，请核验规则并重试原操作。');
-        const localApplied = op.action === 'update' ? isDeepStrictEqual(ref.timing, hostTiming) : ref.state === expectedState;
+        if (!applied || ref?.scheduleId !== id) {
+            const detail = op.action === 'update' && hostTiming
+                ? ` 预期 ${describeTiming(hostTiming)}，宿主 ${live?.timing ? describeTiming(live.timing) : '无可核对时间'}。` : '';
+            throw new Error('宿主状态与预期不一致，请核验规则并重试原操作。' + detail);
+        }
+        const localApplied = op.action === 'update' ? sameScheduleTiming(ref.timing, hostTiming) : ref.state === expectedState;
         if (localApplied && taskStatusApplied)
             return id;
         if (!canRepair)
@@ -231,6 +238,7 @@ export class ScheduleLedger {
             delete scheduleRef.lastError;
             if (op.action === 'update' && timing && hostTiming) {
                 scheduleRef.timing = hostTiming;
+                scheduleRef.nextRunAt = live?.scheduledAt;
                 scheduleRef.timingKind = timing.kind;
             }
             else {

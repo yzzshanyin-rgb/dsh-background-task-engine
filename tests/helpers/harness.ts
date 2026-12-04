@@ -142,3 +142,7 @@ export const THREE_STEPS = [
   { title: '检查代码问题', instruction: '分析近期变更和明显异常', completionCriteria: '生成问题列表' },
   { title: '生成巡检报告', instruction: '汇总检查结果', completionCriteria: '报告包含结果与建议' },
 ]
+
+export function executionTokenFor(harness: Harness, runId: unknown): string | undefined {
+  return engineOf(harness.ctx)?.repository.getRun(String(runId))?.executionToken
+}

@@ -82,7 +82,7 @@ export interface RunLike {
     executionGeneration?: number;
 }
 export declare function taskView(task: TaskLike): Record<string, unknown>;
-export declare function runView(run: RunLike, steps: RunStepRecord[]): Record<string, unknown>;
+export declare function runView(run: RunLike, steps: RunStepRecord[], includeToken?: boolean): Record<string, unknown>;
 /** Compact progress block used by list/get/history renderers. */
 export declare function progressLine(run: RunLike): string;
 /**

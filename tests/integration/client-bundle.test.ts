@@ -876,6 +876,8 @@ describe('board onboarding and refresh', () => {
       expect(textOf(failed)).toContain('更新失败')
       expect(textOf(failed)).toContain('核对资料')
       await vi.advanceTimersByTimeAsync(10000)
+      expect(count).toBe(2)
+      await vi.advanceTimersByTimeAsync(10000)
       expect(count).toBe(3)
       await vi.advanceTimersByTimeAsync(30000)
       expect(count).toBe(3)

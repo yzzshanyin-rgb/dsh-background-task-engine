@@ -106,9 +106,8 @@ export declare class Repository {
     /**
      * History page, newest first, from the per-task index.
      *
-     * Keys are ``${taskId}/${startedAt}/${runId}`` so a page is a range over a
-     * sorted table: no full scan, and runs sharing a millisecond still order
-     * deterministically by runId.
+     * The host exposes iteration only. Filter by task prefix and select the
+     * requested window in memory. The persisted run is the status authority.
      */
     listRunIndexByTask(taskId: string, options: {
         status?: string;
@@ -120,6 +119,7 @@ export declare class Repository {
     }): {
         rows: RunIndexRecord[];
         hasMore: boolean;
+        total: number;
     };
     getScheduleOp(operationId: string): ScheduleOpRecord | undefined;
     putScheduleOp(op: ScheduleOpRecord): Promise<void>;

@@ -190,6 +190,8 @@ export class TaskEngine {
         const integrity = this.scopeIntegrity(this.diagnostics.integrity, sessionId);
         return {
             ...this.diagnostics,
+            staleRunsInterrupted: runs.filter(run => run.status === 'interrupted' && run.staleDetectedAt !== undefined).length,
+            staleRunsSuspected: runs.filter(run => run.status === 'running' && run.staleDetectedAt !== undefined).length,
             integrity,
             scheduleAvailable: this.scheduleAdapter.available,
             integrityStatus: integrity === null ? 'unknown' : integrity.ok ? 'ok' : 'issues',

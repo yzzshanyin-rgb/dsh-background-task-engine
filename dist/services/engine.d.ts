@@ -97,7 +97,11 @@ export declare const domainSchemas: {
         taskId: import("zod").ZodString;
         title: import("zod").ZodString;
         description: import("zod").ZodOptional<import("zod").ZodString>;
-        status: import("zod").ZodEnum<["active", "paused", "archived"]>;
+        status: import("zod").ZodEnum<{
+            active: "active";
+            paused: "paused";
+            archived: "archived";
+        }>;
         revision: import("zod").ZodNumber;
         ownerSessionId: import("zod").ZodString;
         steps: import("zod").ZodArray<import("zod").ZodObject<{
@@ -107,132 +111,51 @@ export declare const domainSchemas: {
             completionCriteria: import("zod").ZodOptional<import("zod").ZodString>;
             order: import("zod").ZodNumber;
             required: import("zod").ZodBoolean;
-            retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
-        }, "strip", import("zod").ZodTypeAny, {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }, {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }>, "many">;
+            retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<{
+                safe_retry: "safe_retry";
+                verify_before_retry: "verify_before_retry";
+                manual_only: "manual_only";
+            }>>;
+        }, import("zod/v4/core").$strip>>;
         scheduleRef: import("zod").ZodOptional<import("zod").ZodObject<{
             scheduleId: import("zod").ZodString;
             timingKind: import("zod").ZodString;
             timing: import("zod").ZodRecord<import("zod").ZodString, import("zod").ZodUnknown>;
-            state: import("zod").ZodEnum<["active", "paused", "unlinked"]>;
+            state: import("zod").ZodEnum<{
+                active: "active";
+                paused: "paused";
+                unlinked: "unlinked";
+            }>;
             title: import("zod").ZodString;
             createdAt: import("zod").ZodString;
             updatedAt: import("zod").ZodString;
             lastError: import("zod").ZodOptional<import("zod").ZodString>;
             nextRunAt: import("zod").ZodOptional<import("zod").ZodString>;
             timeZone: import("zod").ZodOptional<import("zod").ZodString>;
-        }, "strip", import("zod").ZodTypeAny, {
-            title: string;
-            createdAt: string;
-            updatedAt: string;
-            scheduleId: string;
-            timingKind: string;
-            timing: Record<string, unknown>;
-            state: "active" | "paused" | "unlinked";
-            nextRunAt?: string | undefined;
-            lastError?: string | undefined;
-            timeZone?: string | undefined;
-        }, {
-            title: string;
-            createdAt: string;
-            updatedAt: string;
-            scheduleId: string;
-            timingKind: string;
-            timing: Record<string, unknown>;
-            state: "active" | "paused" | "unlinked";
-            nextRunAt?: string | undefined;
-            lastError?: string | undefined;
-            timeZone?: string | undefined;
-        }>>;
+        }, import("zod/v4/core").$strip>>;
         createdAt: import("zod").ZodString;
         updatedAt: import("zod").ZodString;
         schemaVersion: import("zod").ZodNumber;
-    }, "strip", import("zod").ZodTypeAny, {
-        title: string;
-        status: "active" | "paused" | "archived";
-        createdAt: string;
-        updatedAt: string;
-        taskId: string;
-        revision: number;
-        ownerSessionId: string;
-        steps: {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }[];
-        schemaVersion: number;
-        description?: string | undefined;
-        scheduleRef?: {
-            title: string;
-            createdAt: string;
-            updatedAt: string;
-            scheduleId: string;
-            timingKind: string;
-            timing: Record<string, unknown>;
-            state: "active" | "paused" | "unlinked";
-            nextRunAt?: string | undefined;
-            lastError?: string | undefined;
-            timeZone?: string | undefined;
-        } | undefined;
-    }, {
-        title: string;
-        status: "active" | "paused" | "archived";
-        createdAt: string;
-        updatedAt: string;
-        taskId: string;
-        revision: number;
-        ownerSessionId: string;
-        steps: {
-            title: string;
-            stepId: string;
-            instruction: string;
-            order: number;
-            required: boolean;
-            completionCriteria?: string | undefined;
-            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        }[];
-        schemaVersion: number;
-        description?: string | undefined;
-        scheduleRef?: {
-            title: string;
-            createdAt: string;
-            updatedAt: string;
-            scheduleId: string;
-            timingKind: string;
-            timing: Record<string, unknown>;
-            state: "active" | "paused" | "unlinked";
-            nextRunAt?: string | undefined;
-            lastError?: string | undefined;
-            timeZone?: string | undefined;
-        } | undefined;
-    }>;
+    }, import("zod/v4/core").$strip>;
     runs: import("zod").ZodObject<{
         runId: import("zod").ZodString;
         taskId: import("zod").ZodString;
         taskRevision: import("zod").ZodNumber;
         taskOwnerSessionId: import("zod").ZodString;
         sessionId: import("zod").ZodString;
-        status: import("zod").ZodEnum<["queued", "running", "blocked", "succeeded", "failed", "interrupted", "skipped"]>;
-        triggerType: import("zod").ZodEnum<["manual", "schedule"]>;
+        status: import("zod").ZodEnum<{
+            queued: "queued";
+            running: "running";
+            blocked: "blocked";
+            succeeded: "succeeded";
+            failed: "failed";
+            interrupted: "interrupted";
+            skipped: "skipped";
+        }>;
+        triggerType: import("zod").ZodEnum<{
+            manual: "manual";
+            schedule: "schedule";
+        }>;
         scheduleId: import("zod").ZodOptional<import("zod").ZodString>;
         occurrenceKey: import("zod").ZodOptional<import("zod").ZodString>;
         idempotencyKey: import("zod").ZodOptional<import("zod").ZodString>;
@@ -248,44 +171,22 @@ export declare const domainSchemas: {
         error: import("zod").ZodOptional<import("zod").ZodObject<{
             code: import("zod").ZodString;
             message: import("zod").ZodString;
-        }, "strip", import("zod").ZodTypeAny, {
-            code: string;
-            message: string;
-        }, {
-            code: string;
-            message: string;
-        }>>;
-        artifacts: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodEffects<import("zod").ZodObject<{
-            kind: import("zod").ZodEnum<["https_url", "host_file"]>;
+        }, import("zod/v4/core").$strip>>;
+        artifacts: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodObject<{
+            kind: import("zod").ZodEnum<{
+                https_url: "https_url";
+                host_file: "host_file";
+            }>;
             label: import("zod").ZodString;
             ref: import("zod").ZodString;
-        }, "strip", import("zod").ZodTypeAny, {
-            kind: "https_url" | "host_file";
-            label: string;
-            ref: string;
-        }, {
-            kind: "https_url" | "host_file";
-            label: string;
-            ref: string;
-        }>, {
-            kind: "https_url" | "host_file";
-            label: string;
-            ref: string;
-        }, {
-            kind: "https_url" | "host_file";
-            label: string;
-            ref: string;
-        }>, "many">>;
+        }, import("zod/v4/core").$strip>>>;
         attentionAcknowledged: import("zod").ZodOptional<import("zod").ZodObject<{
-            reason: import("zod").ZodEnum<["failed", "interrupted"]>;
+            reason: import("zod").ZodEnum<{
+                failed: "failed";
+                interrupted: "interrupted";
+            }>;
             acknowledgedAt: import("zod").ZodString;
-        }, "strip", import("zod").ZodTypeAny, {
-            reason: "failed" | "interrupted";
-            acknowledgedAt: string;
-        }, {
-            reason: "failed" | "interrupted";
-            acknowledgedAt: string;
-        }>>;
+        }, import("zod/v4/core").$strip>>;
         resumesRunId: import("zod").ZodOptional<import("zod").ZodString>;
         boardRecoveryPreview: import("zod").ZodOptional<import("zod").ZodString>;
         templateSnapshot: import("zod").ZodObject<{
@@ -298,198 +199,37 @@ export declare const domainSchemas: {
                 completionCriteria: import("zod").ZodOptional<import("zod").ZodString>;
                 order: import("zod").ZodNumber;
                 required: import("zod").ZodBoolean;
-                retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
-            }, "strip", import("zod").ZodTypeAny, {
-                title: string;
-                stepId: string;
-                instruction: string;
-                order: number;
-                required: boolean;
-                completionCriteria?: string | undefined;
-                retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-            }, {
-                title: string;
-                stepId: string;
-                instruction: string;
-                order: number;
-                required: boolean;
-                completionCriteria?: string | undefined;
-                retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-            }>, "many">;
-        }, "strip", import("zod").ZodTypeAny, {
-            title: string;
-            revision: number;
-            steps: {
-                title: string;
-                stepId: string;
-                instruction: string;
-                order: number;
-                required: boolean;
-                completionCriteria?: string | undefined;
-                retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-            }[];
-        }, {
-            title: string;
-            revision: number;
-            steps: {
-                title: string;
-                stepId: string;
-                instruction: string;
-                order: number;
-                required: boolean;
-                completionCriteria?: string | undefined;
-                retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-            }[];
-        }>;
+                retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<{
+                    safe_retry: "safe_retry";
+                    verify_before_retry: "verify_before_retry";
+                    manual_only: "manual_only";
+                }>>;
+            }, import("zod/v4/core").$strip>>;
+        }, import("zod/v4/core").$strip>;
         schemaVersion: import("zod").ZodNumber;
         lastHeartbeatAt: import("zod").ZodOptional<import("zod").ZodString>;
         leaseExpiresAt: import("zod").ZodOptional<import("zod").ZodString>;
         executionToken: import("zod").ZodOptional<import("zod").ZodString>;
+        requiresExecutionToken: import("zod").ZodOptional<import("zod").ZodBoolean>;
         executionGeneration: import("zod").ZodOptional<import("zod").ZodNumber>;
         staleDetectedAt: import("zod").ZodOptional<import("zod").ZodString>;
-        failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<["agent_error", "tool_error", "timeout", "permission", "missing_input", "external_side_effect", "unknown"]>>;
+        failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<{
+            agent_error: "agent_error";
+            tool_error: "tool_error";
+            timeout: "timeout";
+            permission: "permission";
+            missing_input: "missing_input";
+            external_side_effect: "external_side_effect";
+            unknown: "unknown";
+        }>>;
         needsUserConfirmation: import("zod").ZodOptional<import("zod").ZodBoolean>;
         recoveryConfirmation: import("zod").ZodOptional<import("zod").ZodObject<{
             sourceRunId: import("zod").ZodString;
-            failedStepIds: import("zod").ZodArray<import("zod").ZodString, "many">;
+            failedStepIds: import("zod").ZodArray<import("zod").ZodString>;
             confirmedAt: import("zod").ZodString;
             confirmationNote: import("zod").ZodOptional<import("zod").ZodString>;
-        }, "strip", import("zod").ZodTypeAny, {
-            sourceRunId: string;
-            failedStepIds: string[];
-            confirmedAt: string;
-            confirmationNote?: string | undefined;
-        }, {
-            sourceRunId: string;
-            failedStepIds: string[];
-            confirmedAt: string;
-            confirmationNote?: string | undefined;
-        }>>;
-    }, "strip", import("zod").ZodTypeAny, {
-        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-        updatedAt: string;
-        taskId: string;
-        schemaVersion: number;
-        runId: string;
-        taskRevision: number;
-        taskOwnerSessionId: string;
-        sessionId: string;
-        triggerType: "manual" | "schedule";
-        progress: number;
-        requiredTotal: number;
-        requiredCompleted: number;
-        totalSteps: number;
-        startedAt: string;
-        templateSnapshot: {
-            title: string;
-            revision: number;
-            steps: {
-                title: string;
-                stepId: string;
-                instruction: string;
-                order: number;
-                required: boolean;
-                completionCriteria?: string | undefined;
-                retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-            }[];
-        };
-        scheduleId?: string | undefined;
-        occurrenceKey?: string | undefined;
-        idempotencyKey?: string | undefined;
-        currentStepId?: string | undefined;
-        finishedAt?: string | undefined;
-        summary?: string | undefined;
-        error?: {
-            code: string;
-            message: string;
-        } | undefined;
-        artifacts?: {
-            kind: "https_url" | "host_file";
-            label: string;
-            ref: string;
-        }[] | undefined;
-        attentionAcknowledged?: {
-            reason: "failed" | "interrupted";
-            acknowledgedAt: string;
-        } | undefined;
-        resumesRunId?: string | undefined;
-        boardRecoveryPreview?: string | undefined;
-        lastHeartbeatAt?: string | undefined;
-        leaseExpiresAt?: string | undefined;
-        executionToken?: string | undefined;
-        executionGeneration?: number | undefined;
-        staleDetectedAt?: string | undefined;
-        failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-        needsUserConfirmation?: boolean | undefined;
-        recoveryConfirmation?: {
-            sourceRunId: string;
-            failedStepIds: string[];
-            confirmedAt: string;
-            confirmationNote?: string | undefined;
-        } | undefined;
-    }, {
-        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
-        updatedAt: string;
-        taskId: string;
-        schemaVersion: number;
-        runId: string;
-        taskRevision: number;
-        taskOwnerSessionId: string;
-        sessionId: string;
-        triggerType: "manual" | "schedule";
-        progress: number;
-        requiredTotal: number;
-        requiredCompleted: number;
-        totalSteps: number;
-        startedAt: string;
-        templateSnapshot: {
-            title: string;
-            revision: number;
-            steps: {
-                title: string;
-                stepId: string;
-                instruction: string;
-                order: number;
-                required: boolean;
-                completionCriteria?: string | undefined;
-                retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-            }[];
-        };
-        scheduleId?: string | undefined;
-        occurrenceKey?: string | undefined;
-        idempotencyKey?: string | undefined;
-        currentStepId?: string | undefined;
-        finishedAt?: string | undefined;
-        summary?: string | undefined;
-        error?: {
-            code: string;
-            message: string;
-        } | undefined;
-        artifacts?: {
-            kind: "https_url" | "host_file";
-            label: string;
-            ref: string;
-        }[] | undefined;
-        attentionAcknowledged?: {
-            reason: "failed" | "interrupted";
-            acknowledgedAt: string;
-        } | undefined;
-        resumesRunId?: string | undefined;
-        boardRecoveryPreview?: string | undefined;
-        lastHeartbeatAt?: string | undefined;
-        leaseExpiresAt?: string | undefined;
-        executionToken?: string | undefined;
-        executionGeneration?: number | undefined;
-        staleDetectedAt?: string | undefined;
-        failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-        needsUserConfirmation?: boolean | undefined;
-        recoveryConfirmation?: {
-            sourceRunId: string;
-            failedStepIds: string[];
-            confirmedAt: string;
-            confirmationNote?: string | undefined;
-        } | undefined;
-    }>;
+        }, import("zod/v4/core").$strip>>;
+    }, import("zod/v4/core").$strip>;
     steps: import("zod").ZodObject<{
         runId: import("zod").ZodString;
         stepId: import("zod").ZodString;
@@ -497,7 +237,13 @@ export declare const domainSchemas: {
         order: import("zod").ZodNumber;
         title: import("zod").ZodString;
         required: import("zod").ZodBoolean;
-        status: import("zod").ZodEnum<["pending", "running", "completed", "failed", "skipped"]>;
+        status: import("zod").ZodEnum<{
+            running: "running";
+            failed: "failed";
+            skipped: "skipped";
+            pending: "pending";
+            completed: "completed";
+        }>;
         attempt: import("zod").ZodNumber;
         startedAt: import("zod").ZodOptional<import("zod").ZodString>;
         finishedAt: import("zod").ZodOptional<import("zod").ZodString>;
@@ -505,78 +251,30 @@ export declare const domainSchemas: {
         error: import("zod").ZodOptional<import("zod").ZodObject<{
             code: import("zod").ZodString;
             message: import("zod").ZodString;
-        }, "strip", import("zod").ZodTypeAny, {
-            code: string;
-            message: string;
-        }, {
-            code: string;
-            message: string;
-        }>>;
+        }, import("zod/v4/core").$strip>>;
         carryOverFromRunId: import("zod").ZodOptional<import("zod").ZodString>;
         updatedAt: import("zod").ZodString;
-        failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<["agent_error", "tool_error", "timeout", "permission", "missing_input", "external_side_effect", "unknown"]>>;
-        retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<["safe_retry", "verify_before_retry", "manual_only"]>>;
+        failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<{
+            agent_error: "agent_error";
+            tool_error: "tool_error";
+            timeout: "timeout";
+            permission: "permission";
+            missing_input: "missing_input";
+            external_side_effect: "external_side_effect";
+            unknown: "unknown";
+        }>>;
+        retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<{
+            safe_retry: "safe_retry";
+            verify_before_retry: "verify_before_retry";
+            manual_only: "manual_only";
+        }>>;
         lastHeartbeatAt: import("zod").ZodOptional<import("zod").ZodString>;
-    }, "strip", import("zod").ZodTypeAny, {
-        title: string;
-        status: "running" | "failed" | "skipped" | "pending" | "completed";
-        updatedAt: string;
-        stepId: string;
-        order: number;
-        required: boolean;
-        taskId: string;
-        runId: string;
-        attempt: number;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        startedAt?: string | undefined;
-        finishedAt?: string | undefined;
-        summary?: string | undefined;
-        error?: {
-            code: string;
-            message: string;
-        } | undefined;
-        lastHeartbeatAt?: string | undefined;
-        failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-        carryOverFromRunId?: string | undefined;
-    }, {
-        title: string;
-        status: "running" | "failed" | "skipped" | "pending" | "completed";
-        updatedAt: string;
-        stepId: string;
-        order: number;
-        required: boolean;
-        taskId: string;
-        runId: string;
-        attempt: number;
-        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
-        startedAt?: string | undefined;
-        finishedAt?: string | undefined;
-        summary?: string | undefined;
-        error?: {
-            code: string;
-            message: string;
-        } | undefined;
-        lastHeartbeatAt?: string | undefined;
-        failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
-        carryOverFromRunId?: string | undefined;
-    }>;
+    }, import("zod/v4/core").$strip>;
     meta: import("zod").ZodObject<{
         schemaVersion: import("zod").ZodNumber;
         appliedMigrations: import("zod").ZodRecord<import("zod").ZodString, import("zod").ZodString>;
         lastRecoveryScanAt: import("zod").ZodOptional<import("zod").ZodString>;
         lastPruneAt: import("zod").ZodOptional<import("zod").ZodString>;
         lastScheduleReconcileAt: import("zod").ZodOptional<import("zod").ZodString>;
-    }, "strip", import("zod").ZodTypeAny, {
-        schemaVersion: number;
-        appliedMigrations: Record<string, string>;
-        lastRecoveryScanAt?: string | undefined;
-        lastPruneAt?: string | undefined;
-        lastScheduleReconcileAt?: string | undefined;
-    }, {
-        schemaVersion: number;
-        appliedMigrations: Record<string, string>;
-        lastRecoveryScanAt?: string | undefined;
-        lastPruneAt?: string | undefined;
-        lastScheduleReconcileAt?: string | undefined;
-    }>;
+    }, import("zod/v4/core").$strip>;
 };

@@ -1,6 +1,6 @@
 {
   "name": "dsh-background-task-engine",
-  "version": "1.2.9",
+  "version": "1.2.10",
   "description": "DeepSeek Harness 后台任务引擎：任务模板、线性步骤执行、持久化运行记录、心跳与恢复、定时关联与任务看板。",
   "keywords": [
     "deepseek-harness",
@@ -62,13 +62,15 @@
     }
   },
   "dependencies": {
-    "zod": "^3.25.76"
+    "cron-parser": "5.4.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.5",
     "@types/node": "^22.10.2",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8",
-    "@deepseek-ai/schemastery": "^3.18.5"
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=22",

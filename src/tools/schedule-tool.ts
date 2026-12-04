@@ -245,12 +245,3 @@ function scheduleRuleOf(timing: Record<string, unknown> | undefined, scheduleRul
 async function taskOf(active: TaskEngine, sessionId: string, taskId: string) {
   return active.taskService.get(sessionId, taskId, { includeRuns: false }).task
 }
-
-async function safeTask(active: TaskEngine, sessionId: string, taskId: string): Promise<Record<string, unknown>> {
-  try {
-    const task = await taskOf(active, sessionId, taskId)
-    return { taskId: task.taskId, title: task.title, status: task.status }
-  } catch {
-    return {}
-  }
-}

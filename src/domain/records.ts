@@ -73,7 +73,7 @@ export type ScheduleAction = (typeof SCHEDULE_ACTIONS)[number];
  * the next boot instead of silently half-applied. `reconciling` means the
  * startup pass could not settle it without guessing.
  */
-export const SCHEDULE_OP_STATUSES = ['pending', 'processing', 'succeeded', 'failed', 'reconciling'] as const;
+export const SCHEDULE_OP_STATUSES = ['pending', 'processing', 'succeeded', 'failed', 'reconciling', 'failed_needs_user'] as const;
 export type ScheduleOpStatus = (typeof SCHEDULE_OP_STATUSES)[number];
 
 export const idSchema = z.string().min(4).max(64);
@@ -102,7 +102,7 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = 'verify_before_retry';
 export const scheduleRefSchema = z.object({
   scheduleId: z.string().min(1).max(128),
   timingKind: z.string().min(1).max(32),
-  timing: z.record(z.unknown()),
+  timing: z.record(z.string(), z.unknown()),
   state: z.enum(['active', 'paused', 'unlinked']),
   title: z.string().max(120),
   createdAt: timestampSchema,
@@ -211,6 +211,7 @@ export const runRecordSchema = z.object({
   leaseExpiresAt: timestampSchema.optional(),
   /** Credential handed to the agent that owns this execution. */
   executionToken: z.string().max(128).optional(),
+  requiresExecutionToken: z.boolean().optional(),
   /** Increments when the same logical work is re-adopted by a new execution. */
   executionGeneration: z.number().int().min(1).optional(),
   /** First time the engine suspected the run had lost its executor. */
@@ -282,11 +283,10 @@ export const activeRunRecordSchema = z.object({
 export type ActiveRunRecord = z.infer<typeof activeRunRecordSchema>;
 
 /**
- * Per-task run index, ordered by creation time then run id.
+ * Per-task index used for in-memory keyset pagination.
  *
- * This is what makes history pagination a range read instead of a scan of every
- * run in the domain, and what keeps the cursor stable when two runs share a
- * millisecond.
+ * The host KV exposes iteration. The task prefix filters unrelated runs,
+ * and the run ID breaks ties when runs share a millisecond.
  */
 export const runIndexRecordSchema = z.object({
   runId: idSchema,
@@ -310,10 +310,11 @@ export const scheduleOpRecordSchema = z.object({
   /** A coupled task update or archive must be retried by its original caller. */
   taskStatus: z.enum(TASK_STATUSES).optional(),
   /** Timing the operation was asked to install. */
-  timing: z.record(z.unknown()).optional(),
+  timing: z.record(z.string(), z.unknown()).optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   lastError: z.string().max(2000).optional(),
+  reconcileAttempts: z.number().int().min(0).optional(),
   /** Set when reconciliation settled the row, for the audit trail. */
   reconciledAt: timestampSchema.optional(),
 });
@@ -321,7 +322,7 @@ export type ScheduleOpRecord = z.infer<typeof scheduleOpRecordSchema>;
 
 export const globalStateSchema = z.object({
   schemaVersion: z.number().int().min(0),
-  appliedMigrations: z.record(z.string()),
+  appliedMigrations: z.record(z.string(), z.string()),
   lastRecoveryScanAt: timestampSchema.optional(),
   lastPruneAt: timestampSchema.optional(),
   /** Last time the schedule journal was reconciled. */

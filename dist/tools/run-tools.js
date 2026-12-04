@@ -84,7 +84,7 @@ export function createRunTools(engine) {
                 triggerType: args.triggerType ?? 'manual',
                 source: 'task_run',
             });
-            return { ...runView(result.run, result.steps), deduplicated: result.deduplicated };
+            return { ...runView(result.run, result.steps, !result.deduplicated), deduplicated: result.deduplicated };
         },
     }, engine);
     const begin = buildTool({
@@ -95,6 +95,7 @@ export function createRunTools(engine) {
         parameters: {
             taskId: { type: 'string', description: '任务 ID；省略时必须能从 triggerPayload 识别。' },
             runId: { type: 'string', description: '已有 queued 运行的 ID；提供时只做 queued → running。' },
+            executionToken: { type: 'string', description: '已有执行的凭证，首次认领排队运行时可省略。' },
             triggerPayload: {
                 type: 'string',
                 description: '触发消息原文（含 task_id_json / schedule_id_json / occurrence_at），用于定时触发识别。',
@@ -107,6 +108,7 @@ export function createRunTools(engine) {
         args: z.object({
             taskId: z.string().trim().min(4).max(64).optional(),
             runId: z.string().trim().min(4).max(64).optional(),
+            executionToken: z.string().trim().min(4).max(200).optional(),
             triggerPayload: z.string().max(20000).optional(),
             triggerType: z.enum(['manual', 'schedule']).optional(),
             scheduleId: z.string().trim().max(128).optional(),
@@ -134,9 +136,10 @@ export function createRunTools(engine) {
                 const result = await active.runService.begin({
                     sessionId,
                     runId: String(args.runId),
+                    executionToken: args.executionToken,
                     source: 'task_run_begin',
                 });
-                return { ...runView(result.run, result.steps), deduplicated: result.deduplicated };
+                return { ...runView(result.run, result.steps, !result.deduplicated), deduplicated: result.deduplicated };
             }
             const result = await active.runService.start({
                 sessionId,
@@ -148,7 +151,7 @@ export function createRunTools(engine) {
                 idempotencyKey: args.idempotencyKey,
                 source: 'task_run_begin',
             });
-            return { ...runView(result.run, result.steps), deduplicated: result.deduplicated };
+            return { ...runView(result.run, result.steps, !result.deduplicated), deduplicated: result.deduplicated };
         },
     }, engine);
     const stepReport = buildTool({
@@ -159,7 +162,7 @@ export function createRunTools(engine) {
             runId: { type: 'string', description: '运行 ID。' },
             executionToken: {
                 type: 'string',
-                description: '认领运行时返回的执行凭证，看板恢复运行必须携带。',
+                description: '启动或认领运行时返回的执行凭证，新建运行必须携带。',
             },
             stepId: { type: 'string', description: '步骤 ID（来自 task_run_begin 返回的步骤列表）。' },
             action: {
@@ -232,7 +235,7 @@ export function createRunTools(engine) {
             runId: { type: 'string', description: '运行 ID。' },
             executionToken: {
                 type: 'string',
-                description: '认领运行时返回的执行凭证，看板恢复运行必须携带。',
+                description: '启动或认领运行时返回的执行凭证，新建运行必须携带。',
             },
             status: {
                 type: 'string',
@@ -333,6 +336,7 @@ export function createRunTools(engine) {
                     },
                 },
             },
+            total: { type: 'integer', description: '当前状态条件下匹配的全部运行数量。' },
             nextCursor: { type: 'string' },
         }, ['items']),
         render: (args, value) => {
@@ -358,6 +362,7 @@ export function createRunTools(engine) {
                 cursor: args.cursor,
             });
             return {
+                total: page.total,
                 items: page.rows.map((item) => ({
                     runId: item.runId,
                     status: item.status,
@@ -417,7 +422,7 @@ export function createRunTools(engine) {
                 runId: String(args.runId),
                 confirmation: args.confirmation,
             });
-            return { ...runView(result.run, result.steps), deduplicated: result.deduplicated };
+            return { ...runView(result.run, result.steps, !result.deduplicated), deduplicated: result.deduplicated };
         },
     }, engine);
     return [run, begin, stepReport, finish, history, resume];

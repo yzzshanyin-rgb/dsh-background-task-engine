@@ -519,9 +519,10 @@ window.__ModuleLoader__.load({
         return response.text().then(function (text) {
           var payload
           try {
-            payload = text === '' ? {} : JSON.parse(text)
+            payload = JSON.parse(text)
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid response')
           } catch (error) {
-            payload = {}
+            throw new Error('宿主返回了无法读取的响应（' + response.status + '）')
           }
           if (!response.ok || (payload && payload.error)) {
             var message = payload && payload.error && payload.error.message ? payload.error.message : '请求失败（' + response.status + '）'
@@ -667,11 +668,12 @@ window.__ModuleLoader__.load({
         var cancelled = false
         var inFlight = null
         var timer
+        var failures = 0
         var data = last.current?.scope === scope ? last.current.data : undefined
         function schedule() {
           clearTimeout(timer)
           if (!cancelled && pageVisible() && data && hasActiveRun && hasActiveRun(data)) {
-            timer = setTimeout(update, 10000)
+            timer = setTimeout(update, Math.min(60000, 10000 * Math.pow(2, failures)))
           }
         }
         function update() {
@@ -684,11 +686,13 @@ window.__ModuleLoader__.load({
           load(inFlight.signal).then(function (result) {
             if (cancelled) return
             if (beforeUpdate && data) beforeUpdate()
+            failures = 0
             data = result
             last.current = { scope: scope, data: result }
             setSnapshot({ scope: scope, phase: 'ready', data: result })
           }).catch(function (error) {
             if (cancelled) return
+            failures += 1
             setSnapshot({ scope: scope, phase: 'error', data: data, error: error })
           }).finally(function () {
             inFlight = null
@@ -901,9 +905,11 @@ window.__ModuleLoader__.load({
         run.healthReasons && run.healthReasons[0] ? h('div', { className: 'dbte-note' }, run.healthReasons[0]) : null,
         run.awaitingAgent ? h(CopyPrompt, {
           label: '复制继续执行指令',
-          text: '请在当前会话用 task_run_begin 认领恢复运行 ' + run.runId +
+          text: '请在当前会话用 task_run_begin 认领运行 ' + run.runId +
             '。认领成功后携带本次返回的 executionToken 执行待处理步骤并上报结果，已保留的步骤无需重跑。若已被认领或认领失败，请停止执行并报告原因。',
         }) : null,
+        run.awaitingAgent ? h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy,
+          onClick: function () { props.onCancelQueued(run) } }, '放弃待认领运行') : null,
         run.needsUserConfirmation
           ? h(
               'div',
@@ -1526,6 +1532,19 @@ window.__ModuleLoader__.load({
         })
       }
 
+      function cancelQueued(run) {
+        if (busy[0]) return
+        setBusy(true)
+        setNotice(undefined)
+        requestJson('/action', undefined, {
+          action: 'cancel-queued-run', session: props.session, taskId: run.taskId, runId: run.runId,
+        }).then(function () {
+          setNotice({ kind: 'ok', text: '已放弃待认领运行。' })
+        }).catch(function (error) {
+          setNotice({ kind: 'error', text: error.message })
+        }).finally(function () { setBusy(false); refresh() })
+      }
+
       function acknowledge(item) {
         if (busy[0]) return
         setBusy(true)
@@ -1614,6 +1633,7 @@ window.__ModuleLoader__.load({
           reloadToken: reloadToken,
           attention: route.attention,
           onAcknowledge: acknowledge,
+          onCancelQueued: cancelQueued,
           onBack: function () {
             setRoute(route.attention ? { view: 'attention' } : { view: 'detail', taskId: route.taskId, runId: undefined })
           },

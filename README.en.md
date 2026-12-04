@@ -209,6 +209,8 @@ unexpected failure is never reported as a misleading PRD code.
 
 ## Security
 
+The task board accepts direct loopback connections only. A non-loopback DSH Web bind disables board access. New runs require the credential returned at start or claim for step reports, heartbeats, and completion. An idempotent retry omits the credential, and existing in-flight runs retain their legacy policy.
+
 - **Session isolation.** Every tool entry point resolves the caller Session from
   `exec.agent.session.id` and compares it with the record owner. A record owned by
   another Session is reported as `TASK_NOT_FOUND`, so the error cannot be used to
@@ -237,8 +239,7 @@ plugin adds its own same-origin fence in front of every handler:
 
 - `Sec-Fetch-Site: cross-site` is refused outright. The browser sets that header and a page cannot
   forge it, which is what stops "you have some site open, it POSTs to the local plugin" CSRF.
-- A present `Origin` must match this listener's `Host`, and `Host` must be a loopback address (or
-  the host's configured bind address), so DNS rebinding cannot reach it either.
+- A present `Origin` must match this listener's `Host`, and `Host` must be a loopback address. The host listener and direct peer use loopback access.
 - Past the fence there is still no identity: **the Session id is a data selector, not a verified
   identity**. The board passes the Session of the page it runs in and the server filters by it;
   any local process (curl, a script) can build the same request.

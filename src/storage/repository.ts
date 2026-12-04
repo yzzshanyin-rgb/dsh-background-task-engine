@@ -205,7 +205,9 @@ export class Repository {
   }
 
   listRunsByTask(taskId: string): RunRecord[] {
-    return this.listRuns().filter((run) => run.taskId === taskId);
+    const runs: RunRecord[] = [];
+    for (const [, run] of this.runs.entries()) if (run.taskId === taskId) runs.push(run);
+    return runs;
   }
 
   /**
@@ -215,7 +217,9 @@ export class Repository {
    * stays correct even if a task row is archived or removed later.
    */
   listRunsByOwner(ownerSessionId: string): RunRecord[] {
-    return this.listRuns().filter((run) => run.taskOwnerSessionId === ownerSessionId);
+    const runs: RunRecord[] = [];
+    for (const [, run] of this.runs.entries()) if (run.taskOwnerSessionId === ownerSessionId) runs.push(run);
+    return runs;
   }
 
   listActiveRuns(): ActiveRunRecord[] {
@@ -284,6 +288,14 @@ export class Repository {
   }
 
   listSteps(runId: string): RunStepRecord[] {
+    const run = this.getRun(runId);
+    if (run?.templateSnapshot?.steps) {
+      return run.templateSnapshot.steps.flatMap(definition => {
+        const step = this.getStep(runId, definition.stepId);
+        return step ? [step] : [];
+      }).sort((a, b) => a.order - b.order);
+    }
+    // Orphaned creation records have no snapshot yet and are checked by prefix.
     const prefix = `${runId}/`;
     const rows: RunStepRecord[] = [];
     for (const [key, step] of this.steps.entries()) {
@@ -453,22 +465,22 @@ export class Repository {
   /**
    * History page, newest first, from the per-task index.
    *
-   * Keys are ``${taskId}/${startedAt}/${runId}`` so a page is a range over a
-   * sorted table: no full scan, and runs sharing a millisecond still order
-   * deterministically by runId.
+   * The host exposes iteration only. Filter by task prefix and select the
+   * requested window in memory. The persisted run is the status authority.
    */
   listRunIndexByTask(
     taskId: string,
     options: { status?: string; before?: { startedAt: string; runId: string }; limit: number },
-  ): { rows: RunIndexRecord[]; hasMore: boolean } {
+  ): { rows: RunIndexRecord[]; hasMore: boolean; total: number } {
     const prefix = `${taskId}/`;
     const before = options.before;
-    // One pass: keep only this task's keys that sort after the cursor. Collecting
-    // straight into the candidate list avoids materializing every index entry
-    // and sorting rows the page will never show.
     const candidates: RunIndexRecord[] = [];
+    let total = 0;
     for (const [key, row] of this.runIndex.entries()) {
       if (!key.startsWith(prefix)) continue;
+      const run = this.runs.get(row.runId);
+      if (!run || (options.status !== undefined && run.status !== options.status)) continue;
+      total += 1;
       if (before !== undefined && !(row.startedAt < before.startedAt
         || (row.startedAt === before.startedAt && row.runId < before.runId))) continue;
       candidates.push(row);
@@ -476,20 +488,7 @@ export class Repository {
     candidates.sort((a, b) => (a.startedAt === b.startedAt
       ? (a.runId < b.runId ? 1 : -1)
       : (a.startedAt < b.startedAt ? 1 : -1)));
-
-    // A status write can reach the run before its index row, so the run stays the
-    // authority. A status filter needs every candidate resolved; an unfiltered
-    // page only needs the window it returns, which keeps the common case cheap.
-    const rows: RunIndexRecord[] = [];
-    let hasMore = false;
-    for (const row of candidates) {
-      if (rows.length === options.limit) { hasMore = true; break; }
-      const run = this.runs.get(row.runId);
-      if (run === undefined) continue;
-      if (options.status !== undefined && run.status !== options.status) continue;
-      rows.push(row);
-    }
-    return { rows, hasMore };
+    return { rows: candidates.slice(0, options.limit), hasMore: candidates.length > options.limit, total };
   }
 
   // -------------------------------------------------------------------------
@@ -512,7 +511,7 @@ export class Repository {
   }
 
   listUnsettledScheduleOps(): ScheduleOpRecord[] {
-    return this.listScheduleOps().filter((row) => row.status !== 'succeeded' && !(row.status === 'failed' && row.reconciledAt !== undefined));
+    return this.listScheduleOps().filter(row => row.status !== 'succeeded' && row.reconciledAt === undefined);
   }
 
   // -------------------------------------------------------------------------

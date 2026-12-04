@@ -16,6 +16,7 @@
  *     produced by the services; the client only formats them.
  */
 
+import { isIP } from 'node:net'
 import type { HostContextLike } from '../host.js'
 import { TaskEngineError, toErrorPayload } from '../errors.js'
 import { HEALTH_LABELS, runHealth, type RunHealth, type RunHealthResult } from '../domain/state.js'
@@ -39,7 +40,7 @@ interface WebServerLike {
  *    browser and cannot be forged by the page that triggers the request.
  *  - a present `Origin` must be this listener's own authority. That is what stops
  *    a page on another site from POSTing to `/action` with the user's cookies.
- *  - `Host` must be a loopback literal (or the configured bind host), so a DNS
+ *  - `Host` must be a loopback address, so a DNS
  *    rebinding attack cannot make the board answer for an attacker-controlled name.
  *
  * A request without `Origin` (curl, a native client, a same-origin navigation) is
@@ -47,7 +48,8 @@ interface WebServerLike {
  */
 export interface AdmissionInput {
   headers: Record<string, string | string[] | undefined>
-  allowedHosts?: readonly string[]
+  bindHost?: string
+  remoteAddress?: string
 }
 
 export type AdmissionVerdict = { ok: true } | { ok: false; status: number; reason: string }
@@ -64,6 +66,7 @@ function headerValue(value: string | string[] | undefined): string | undefined {
 function hostnameOf(authority: string): string | undefined {
   const trimmed = authority.trim()
   if (trimmed === '') return undefined
+  if (trimmed === '::1') return trimmed
   if (trimmed.startsWith('[')) {
     const close = trimmed.indexOf(']')
     if (close === -1) return undefined
@@ -76,16 +79,23 @@ function hostnameOf(authority: string): string | undefined {
 function isLoopbackName(name: string | undefined): boolean {
   if (name === undefined) return false
   if (LOOPBACK_HOSTNAMES.has(name)) return true
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name)
+  return isIP(name) === 4 && name.startsWith('127.')
 }
 
 export function admissionVerdict(request: AdmissionInput): AdmissionVerdict {
   const host = headerValue(request.headers.host)
   if (host === undefined || host.trim() === '') return { ok: false, status: 400, reason: '缺少 Host 头' }
   const hostName = hostnameOf(host)
-  const allowed = request.allowedHosts ?? []
   const hostAllowed = isLoopbackName(hostName)
-    || allowed.some((entry) => entry.trim().toLowerCase() === host.trim().toLowerCase())
+  if (request.bindHost !== undefined && !isLoopbackName(hostnameOf(request.bindHost))) {
+    return { ok: false, status: 403, reason: '看板仅在宿主绑定回环地址时启用' }
+  }
+  if (request.remoteAddress !== undefined && !isLoopbackName(request.remoteAddress.replace(/^::ffff:/i, ''))) {
+    return { ok: false, status: 403, reason: '拒绝非本机连接' }
+  }
+  if (request.headers.forwarded || request.headers['x-forwarded-for'] || request.headers['x-forwarded-host']) {
+    return { ok: false, status: 403, reason: '看板不接受转发连接' }
+  }
 
   if (headerValue(request.headers['sec-fetch-site']) === 'cross-site') {
     return { ok: false, status: 403, reason: '拒绝跨站请求' }
@@ -119,13 +129,10 @@ export function registerUiRoutes(
     const server = scoped.webServer
     if (!server || typeof server.register !== 'function') return
     const disposers: Array<() => void> = []
-    const allowedHosts = (() => {
-      const configured = (scoped as unknown as { webServer?: { host?: string } }).webServer?.host
-      return typeof configured === 'string' && configured !== '' ? [configured] : []
-    })()
+    const bindHost = (server as WebServerLike & { host?: string }).host
     /** Every handler reaches the engine only through here. */
     const guard = (handler: (req: any, res: any) => Promise<void>) => async (req: any, res: any): Promise<void> => {
-      const verdict = admissionVerdict({ headers: req?.headers ?? {}, allowedHosts })
+      const verdict = admissionVerdict({ headers: req?.headers ?? {}, bindHost, remoteAddress: req?.socket?.remoteAddress })
       if (!verdict.ok) {
         writeJson(res, verdict.status, {
           success: false,
@@ -189,6 +196,7 @@ function statusRoute(engine: () => TaskEngine) {
         // own origin, which stops other web pages, but they still carry no DSH
         // peer authentication of their own.
         boardFence: 'same-origin',
+        boardNetworkAccess: 'loopback-only',
         boardAuthenticated: false,
       }
     })
@@ -201,6 +209,7 @@ function tasksRoute(engine: () => TaskEngine) {
       const q = query(req)
       const session = requireSession(q.get('session'))
       const active = engine()
+      await active.runService.expireQueuedRuns(session)
       const status = q.get('status') as TaskStatus | null
       const page = active.taskService.list({
         sessionId: session,
@@ -208,18 +217,15 @@ function tasksRoute(engine: () => TaskEngine) {
         ...(q.get('query') === null ? {} : { query: String(q.get('query')) }),
         limit: clampLimit(q.get('limit'), 20, 50),
         ...(q.get('cursor') === null ? {} : { cursor: String(q.get('cursor')) }),
-      })
+      }, true)
       const now = new Date()
-      const results = active.taskService.latestBoardRuns(session, page.items.map(row => ({
-        taskId: row.taskId, scheduleId: row.schedule?.scheduleId,
-      })))
       const items = page.items.map((row) => {
-        const run = row.lastRun === null ? undefined : active.repository.getRun(row.lastRun.runId)
-        const result = results.get(row.taskId)
+        const run = row.board?.lastRun ?? undefined
+        const result = row.board
         const success = result?.latestSuccess
         const health = run === undefined ? null : healthOf(active, run, now).health
-        const ref = row.schedule ? active.repository.getTask(row.taskId)?.scheduleRef : undefined
-        const predicted = ref ? describeNextRun(ref.timing as never, now) : undefined
+        const ref = row.board?.ref
+        const predicted = ref ? describeNextRun(ref.timing as never, now, ref.nextRunAt) : undefined
         const currentStep = run?.templateSnapshot.steps.find((step) => step.stepId === run.currentStepId)
         return {
           taskId: row.taskId,
@@ -243,7 +249,7 @@ function tasksRoute(engine: () => TaskEngine) {
             progress: run?.progress,
             requiredCompleted: run?.requiredCompleted,
             requiredTotal: run?.requiredTotal,
-            awaitingAgent: run?.boardRecoveryPreview !== undefined && run.status === 'queued',
+            awaitingAgent: run?.status === 'queued',
             currentStepId: run?.currentStepId,
             currentStepTitle: currentStep?.title,
             updatedAt: run?.updatedAt,
@@ -319,6 +325,8 @@ function runRoute(engine: () => TaskEngine) {
       const session = requireSession(q.get('session'))
       const runId = requireParam(q.get('runId'), 'runId')
       const active = engine()
+      active.repository.requireOwnedRun(runId, session)
+      await active.runService.expireQueuedRuns(session)
       const run = active.repository.requireOwnedRun(runId, session)
       const steps = await active.runService.stepsOf(runId)
       return {
@@ -339,9 +347,10 @@ function attentionRoute(engine: () => TaskEngine) {
   return async (req: any, res: any): Promise<void> => {
     await handle(res, async () => {
       const q = query(req)
-      return engine().runService.attentionPage(
-        requireSession(q.get('session')), clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined,
-      )
+      const session = requireSession(q.get('session'))
+      const service = engine().runService
+      await service.expireQueuedRuns(session)
+      return service.attentionPage(session, clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined)
     })
   }
 }
@@ -357,11 +366,14 @@ function actionRoute(engine: () => TaskEngine) {
       const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
       const active = engine()
 
+      if (['pause', 'resume', 'archive'].includes(action) && (!Number.isSafeInteger(expectedRevision) || expectedRevision! < 1)) {
+        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少有效任务版本，请刷新后重试。')
+      }
       if (action === 'pause' || action === 'resume') {
         const result = await active.taskService.update({
           sessionId: session,
           taskId,
-          expectedRevision: expectedRevision ?? active.taskService.get(session, taskId).task.revision,
+          expectedRevision: expectedRevision!,
           status: action === 'pause' ? 'paused' : 'active',
         })
         return { taskId: result.taskId, status: result.status, revision: result.revision }
@@ -370,9 +382,14 @@ function actionRoute(engine: () => TaskEngine) {
         const result = await active.taskService.archive({
           sessionId: session,
           taskId,
-          expectedRevision: expectedRevision ?? active.taskService.get(session, taskId).task.revision,
+          expectedRevision: expectedRevision!,
         })
         return { taskId: result.taskId, status: result.status, revision: result.revision }
+      }
+      if (action === 'cancel-queued-run') {
+        const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId')
+        const run = await active.runService.cancelQueued(session, taskId, runId)
+        return { runId: run.runId, status: run.status }
       }
       if (action === 'acknowledge-run-attention') {
         const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId')
@@ -425,7 +442,7 @@ function summarizeRun(engine: TaskEngine, run: RunRecord, now: Date) {
     triggerType: run.triggerType,
     progress: run.progress,
     currentStepId: run.currentStepId ?? null,
-    awaitingAgent: run.boardRecoveryPreview !== undefined && run.status === 'queued',
+    awaitingAgent: run.status === 'queued',
     requiredCompleted: run.requiredCompleted,
     requiredTotal: run.requiredTotal,
     startedAt: run.startedAt,
@@ -523,11 +540,14 @@ function clampLimit(raw: string | null, fallback: number, max: number): number {
 
 async function readBody(req: any): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
+  let length = 0
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    if (chunks.reduce((total, buffer) => total + buffer.length, 0) > 64 * 1024) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    length += buffer.length
+    if (length > 64 * 1024) {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请求体过大')
     }
+    chunks.push(buffer)
   }
   const text = Buffer.concat(chunks).toString('utf8')
   if (text.trim() === '') return {}

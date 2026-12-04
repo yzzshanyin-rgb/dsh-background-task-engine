@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { SESSION_A, THREE_STEPS, createHarness, expectOk } from '../helpers/harness.js'
+import { SESSION_A, THREE_STEPS, createHarness, expectOk, executionTokenFor } from '../helpers/harness.js'
 import { renderGeneric, out, TASK_FIELDS } from '../../src/tools/shared.js'
 import { describeTiming, toHostTiming, ScheduleAdapter } from '../../src/services/schedule-adapter.js'
 import { buildSchedulePrompt } from '../../src/prompt/guidance.js'
@@ -99,12 +99,12 @@ describe('tool rendering (what the model sees)', () => {
     const steps = run.steps as Array<Record<string, unknown>>
     const report = harness.tools.get('task_step_report')!
     await report.execute(
-      { runId: run.runId, stepId: steps[0]!.stepId, action: 'started' },
+      { runId: run.runId, executionToken: executionTokenFor(harness, run.runId), stepId: steps[0]!.stepId, action: 'started' },
       { agent: { session: { id: SESSION_A } } },
     )
     const value = expectOk(
       await report.execute(
-        { runId: run.runId, stepId: steps[0]!.stepId, action: 'completed', summary: '已检查 2 个文件' },
+        { runId: run.runId, executionToken: executionTokenFor(harness, run.runId), stepId: steps[0]!.stepId, action: 'completed', summary: '已检查 2 个文件' },
         { agent: { session: { id: SESSION_A } } },
       ),
     )
@@ -124,12 +124,12 @@ describe('tool rendering (what the model sees)', () => {
     const steps = run.steps as Array<Record<string, unknown>>
     const report = harness.tools.get('task_step_report')!
     await report.execute(
-      { runId: run.runId, stepId: steps[0]!.stepId, action: 'started' },
+      { runId: run.runId, executionToken: executionTokenFor(harness, run.runId), stepId: steps[0]!.stepId, action: 'started' },
       { agent: { session: { id: SESSION_A } } },
     )
     await report.execute(
       {
-        runId: run.runId,
+        runId: run.runId, executionToken: executionTokenFor(harness, run.runId),
         stepId: steps[0]!.stepId,
         action: 'failed',
         error: { code: 'GIT_UNREACHABLE', message: 'Git 仓库不可访问' },
@@ -139,7 +139,7 @@ describe('tool rendering (what the model sees)', () => {
     const finish = harness.tools.get('task_run_finish')!
     const value = expectOk(
       await finish.execute(
-        { runId: run.runId, status: 'failed', summary: '第一步失败' },
+        { runId: run.runId, executionToken: executionTokenFor(harness, run.runId), status: 'failed', summary: '第一步失败' },
         { agent: { session: { id: SESSION_A } } },
       ),
     )

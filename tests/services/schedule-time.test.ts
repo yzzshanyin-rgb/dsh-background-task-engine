@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { describeNextRun, sameScheduleTiming } from '../../src/services/schedule-adapter.js'
 
 import {
   DEFAULT_TIME_ZONE,
@@ -108,5 +109,25 @@ describe('host-compatible timing bounds', () => {
       expect(() => toHostTiming({ kind: 'every', everySeconds })).toThrow(/整数/)
     }
     expect(toHostTiming({ kind: 'every', everySeconds: 60 })).toEqual({ kind: 'every', every_seconds: 60 })
+  })
+})
+
+
+describe('next occurrence and rule comparison', () => {
+  it('projects a weekday cron in its own time zone and advances an anchored interval', () => {
+    const friday = new Date('2026-12-04T02:00:00.000Z')
+    expect(describeNextRun({ kind: 'cron', cron: { expression: '0 9 * * 1-5', time_zone: 'Asia/Shanghai' } }, friday))
+      .toBe('2026-12-07T01:00:00.000Z')
+    expect(describeNextRun({ kind: 'every', every_seconds: 60 }, friday, '2026-12-04T01:58:15.000Z'))
+      .toBe('2026-12-04T02:00:15.000Z')
+    expect(describeNextRun({ kind: 'every', every_seconds: 60 }, friday)).toBeUndefined()
+  })
+
+  it('compares normalized schedules while preserving different weekdays and anchors', () => {
+    const start = 'DTSTART;TZID=Asia/Shanghai:20261207T090000'
+    const spec = { kind: 'rrule', rrule: start + '\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE' }
+    expect(sameScheduleTiming(spec, { kind: 'rrule', rrule: start + '\r\nRRULE:INTERVAL=1;BYDAY=WE,MO;FREQ=WEEKLY' })).toBe(true)
+    expect(sameScheduleTiming(spec, { ...spec, rrule: spec.rrule.replace('MO,WE', 'TU,WE') })).toBe(false)
+    expect(sameScheduleTiming(spec, { ...spec, rrule: spec.rrule.replace('20261207', '20261208') })).toBe(false)
   })
 })

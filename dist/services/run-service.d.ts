@@ -210,6 +210,8 @@ export declare class RunService {
     recoverCreations(): Promise<void>;
     private repairRunIndexes;
     private recoverIdempotency;
+    cancelQueued(sessionId: string, taskId: string, runId: string): Promise<RunRecord>;
+    expireQueuedRuns(sessionId?: string): Promise<number>;
     /**
      * Find runs whose executor is gone.
      *
@@ -232,7 +234,7 @@ export declare class RunService {
      *
      * Keyset pagination on (startedAt, runId): a cursor names the last row shown,
      * so a page never repeats or skips rows that share a timestamp, and the
-     * index makes the read a range instead of a scan of every run.
+     * index is filtered by task before selecting the requested window.
      */
     history(input: HistoryInput): HistoryResult;
     /** Repair a run whose cached summary drifted from its steps. */
@@ -270,14 +272,6 @@ export declare class RunService {
     private syncRunSummary;
     private requiresConfirmation;
     private assertCanReport;
-    /**
-     * Credential policy, stated once:
-     * - a run written before 1.2.0 has no token, so any caller may report on it;
-     * - a caller that presents no token on a token-bearing run is accepted for
-     *   compatibility and gets a warning, because 1.1.x agents never sent one;
-     * - a caller that presents the wrong token is rejected: it is a live agent
-     *   from a generation that no longer owns this run.
-     */
     private assertToken;
     private tokenWarning;
     private newExecutionToken;

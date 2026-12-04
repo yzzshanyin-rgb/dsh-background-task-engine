@@ -169,7 +169,7 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 
 ### 心跳、租约与失联
 
-每次运行拿到一个 `executionToken` 与 `executionGeneration`。`task_run_heartbeat`、
+新建运行启动或认领时返回 `executionToken` 与 `executionGeneration`，上报步骤、心跳和最终状态时必须携带本次凭证。重复启动响应不返回凭证。升级前已经开始的运行沿用兼容规则。`task_run_heartbeat`、
 `task_run_begin` 与 `task_step_report` 都会刷新 `lastHeartbeatAt` 并顺延 `leaseExpiresAt`：
 
 - 超过 `defaultTimeoutMinutes` 只标记 **超时**，不等于失败；
@@ -242,6 +242,8 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 
 ## 安全
 
+任务看板仅在 DSH Web 绑定回环地址时提供读写服务。局域网绑定和转发连接会被拒绝。看板适用于本机单用户，Session ID 用于选择数据。
+
 - **会话隔离。** 每个工具入口都从 `exec.agent.session.id` 解析调用方会话并与记录归属比对。
   属于其他会话的记录一律报 `TASK_NOT_FOUND`，因此该错误无法被用来探测他人的数据。
 - **不提升权限。** 引擎不新增 Shell、文件、浏览器或网络能力；所有动作都走 Agent 已授权的
@@ -261,7 +263,7 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 
 - `Sec-Fetch-Site: cross-site` 一律拒绝 —— 这个头由浏览器写入，页面无法伪造，挡的是
   「你打开着某个网页，它偷偷 POST 到本机插件」这类 CSRF。
-- 带 `Origin` 时必须与本监听的 `Host` 一致；`Host` 必须是回环地址（或宿主配置的绑定地址），
+- 带 `Origin` 时必须与本监听的 `Host` 一致；`Host` 必须是回环地址，
   这样 DNS rebinding 也进不来。
 - 放行后仍然没有身份概念：**会话标识是数据选择器，不是已验证的身份**。看板把当前页面所属
   会话传给服务端，服务端据此过滤；任何本机进程（curl、脚本）都能构造同样的请求。
@@ -273,7 +275,7 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 | 浏览器里别的网站尝试调用看板路由 | 拒绝（同源拦截 + 跨站头） |
 | 本机 curl / 本地脚本构造请求 | **放行**（无身份校验） |
 | 另一个会话的 taskId | 404 `TASK_NOT_FOUND`，与不存在同形 |
-| 公网 / 多人共享部署 | **不支持**，不要这样部署 |
+| 局域网绑定、转发连接及公网访问 | 拒绝看板请求 |
 
 `/status` 会返回 `boardFence: 'same-origin'`、`boardAuthenticated: false`、
 `deploymentModel: 'local-single-user'`，把这三件事写明，而不是留给人猜。看板面板底部也有同样提示。
@@ -289,6 +291,8 @@ V1.2.3 的清理是**插件启动时执行的分批清理**（每批 200 条，�
 定时原语，插件不自行造一个常驻 Worker。因此长时间不重启的进程里，过期记录会保留到下次启动。
 
 ## 升级
+
+排队运行按会话单独限流，每个任务仍保留自身的并发约束。Agent 认领前可在看板放弃，超过认领期限后由插件回收。
 
 1. 升级 bundle；插件行会保留其配置。
 2. 下次启动时，引擎打开 domain、比对已存 `meta.schemaVersion`，并逐条执行尚未应用的迁移，

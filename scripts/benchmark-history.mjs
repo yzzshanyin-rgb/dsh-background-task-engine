@@ -13,6 +13,7 @@ const samples = 100
 const warmups = 15
 const pageSize = 20
 const now = new Date('2026-11-30T00:00:00.000Z')
+const stepDefinitions = Array.from({ length: stepsPerRun }, (_, index) => ({ stepId: 'stp_' + (index + 1) }))
 
 function measure(query) {
   for (let index = 0; index < warmups; index += 1) query()
@@ -32,7 +33,7 @@ function benchmark(runCount) {
   const config = configRefs()
   // These read paths do not use the audit, Schedule or journal services.
   const tasks = new TaskService(repo, config)
-  const runs = new RunService(repo, config)
+  const runs = new RunService(repo, config, undefined, () => now)
   for (let index = 0; index < taskCount; index += 1) {
     const taskId = `tsk_${index}`
     tables.get(TABLES.tasks).set(taskId, {
@@ -47,7 +48,8 @@ function benchmark(runCount) {
     const startedAt = new Date(now.getTime() - index * 60_000).toISOString()
     const status = index % 3 === 0 ? 'failed' : 'succeeded'
     tables.get(TABLES.runs).set(runId, {
-      runId, taskId, taskOwnerSessionId: sessionId, status, startedAt,
+      runId, taskId, taskOwnerSessionId: sessionId, status, startedAt, updatedAt: startedAt,
+      templateSnapshot: { title: taskId, steps: stepDefinitions },
       taskRevision: 1, triggerType: 'manual', progress: 100,
       requiredCompleted: 3, requiredTotal: 3,
     })
@@ -67,7 +69,8 @@ function benchmark(runCount) {
   const cursor = runs.history(history).nextCursor
   return {
     tasks: taskCount, runs: runCount, steps: runCount * stepsPerRun, datasetHeapMiB,
-    taskList: measure(() => tasks.list({ sessionId })),
+    taskList: measure(() => tasks.list({ sessionId }, true)),
+    attentionPage: measure(() => runs.attentionPage(sessionId, pageSize)),
     filteredHistoryFirstPage: measure(() => runs.history(history)),
     filteredHistorySecondPage: cursor ? measure(() => runs.history({ ...history, cursor })) : null,
     runSteps: measure(() => repo.listSteps('run_0')),
@@ -76,5 +79,5 @@ function benchmark(runCount) {
 
 console.log(JSON.stringify({
   runtime: process.version, platform: process.platform, arch: process.arch, samples, warmups, pageSize,
-  datasets: [200, 2_000, 10_000].map(benchmark),
+  datasets: [200, 2_000, 10_000, 50_000].map(benchmark),
 }, null, 2))
