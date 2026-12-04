@@ -99,6 +99,7 @@ export class TaskEngine {
             this.runs = new RunService(this.repo, this.config, this.audit, () => new Date(this.now()), ownerLock);
             this.diagnostics.migrations = await runMigrations(domain, MIGRATIONS, () => new Date(this.now()), (message) => this.ctx.logger?.info?.(message));
             await this.runs.recoverCreations();
+            await this.repo.recoverScheduleTests(this.config.historyRetentionDays.get());
             this.diagnostics.storageAvailable = true;
             this.diagnostics.taskCount = this.repo.listTasks().length;
             this.diagnostics.runCount = this.repo.listRuns().length;

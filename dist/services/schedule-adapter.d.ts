@@ -102,9 +102,11 @@ export declare class ScheduleAdapter {
     hasTaskHint(taskId: string, _sessionId: string): Promise<boolean>;
     /** Page through every host rule; an unreadable page is an error, not an empty answer. */
     private scanRules;
-    runNow(scheduleId: string): Promise<{
+    runNow(scheduleId: string, sessionId?: string): Promise<{
         pending: boolean;
-        entry?: ScheduleRecordLike;
+        rejected?: boolean;
+        occurrenceKey?: string;
+        deliveredAt?: string;
     }>;
     private withTiming;
     private wrap;

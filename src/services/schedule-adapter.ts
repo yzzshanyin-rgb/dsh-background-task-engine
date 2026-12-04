@@ -345,14 +345,24 @@ export class ScheduleAdapter {
     }
   }
 
-  async runNow(scheduleId: string): Promise<{ pending: boolean; entry?: ScheduleRecordLike }> {
+  async runNow(scheduleId: string, sessionId?: string): Promise<{ pending: boolean; rejected?: boolean; occurrenceKey?: string; deliveredAt?: string }> {
     const schedule = this.require()
     try {
       const result = await schedule.run({ id: scheduleId })
       if ((result as { code?: string }).code === 'schedule_execution_pending') {
         return { pending: true }
       }
-      return { pending: false, entry: result as ScheduleRecordLike }
+      if (result.code === 'schedule_not_found' && sessionId) return { pending: false, rejected: true }
+      if (result.code !== undefined || result.id !== scheduleId) {
+        throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主未返回可核验的试触发结果')
+      }
+      const receipt = result.lastDelivery
+      return {
+        pending: false,
+        ...(receipt && receipt.targetSessionId === sessionId && Number.isFinite(Date.parse(receipt.scheduledAt))
+          && Number.isFinite(Date.parse(receipt.deliveredAt))
+          ? { occurrenceKey: receipt.scheduledAt, deliveredAt: receipt.deliveredAt } : {}),
+      }
     } catch (error) {
       throw this.wrap('立即运行定时规则', error)
     }

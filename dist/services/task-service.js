@@ -13,7 +13,7 @@ import { nowIso } from '../utils/time.js';
 import { truncateText } from '../utils/text.js';
 import { compareDesc, decodeCursor, paginate } from '../utils/page.js';
 import { KeyedMutex } from '../utils/mutex.js';
-import { describeTiming, toHostTiming } from './schedule-adapter.js';
+import { describeNextRun, describeTiming, toHostTiming } from './schedule-adapter.js';
 const stepInputSchema = z.object({
     title: z.string().trim().min(1, '步骤标题不能为空').max(120),
     instruction: z.string().trim().min(1, '步骤 instruction 不能为空').max(8000),
@@ -486,12 +486,131 @@ export class TaskService {
             available: true,
         };
     }
+    latestBoardRuns(sessionId, tasks) {
+        const results = new Map(tasks.map(task => [task.taskId, {
+                scheduleId: task.scheduleId, latestScheduled: null, latestSuccess: null,
+            }]));
+        for (const run of this.repo.listRunsByOwner(sessionId)) {
+            const result = results.get(run.taskId);
+            if (!result)
+                continue;
+            if (run.status === 'succeeded' && (!result.latestSuccess
+                || compareDesc(run.finishedAt ?? run.startedAt, run.runId, result.latestSuccess.finishedAt ?? result.latestSuccess.startedAt, result.latestSuccess.runId) < 0)) {
+                result.latestSuccess = run;
+            }
+            if (result.scheduleId && run.scheduleId === result.scheduleId && run.triggerType === 'schedule' && !run.resumesRunId
+                && (!result.latestScheduled || compareDesc(run.startedAt, run.runId, result.latestScheduled.startedAt, result.latestScheduled.runId) < 0)) {
+                result.latestScheduled = run;
+            }
+        }
+        return results;
+    }
+    latestScheduledRun(sessionId, taskId, scheduleId, occurrenceKey) {
+        if (occurrenceKey === '')
+            return null;
+        return this.repo.listRunIndexByTask(taskId, { limit: Infinity }).rows
+            .map(row => this.repo.getRun(row.runId))
+            .find(run => run?.taskOwnerSessionId === sessionId && run.triggerType === 'schedule'
+            && run.scheduleId === scheduleId && !run.resumesRunId
+            && (occurrenceKey === undefined || run.occurrenceKey === occurrenceKey)) ?? null;
+    }
+    async boardSchedule(sessionId, task) {
+        const ref = task.scheduleRef;
+        if (!ref)
+            return null;
+        const live = this.schedules.available ? await this.schedules.view(ref.scheduleId).catch(() => undefined) : undefined;
+        const now = new Date(this.now());
+        const hostNext = live?.status === 'active' ? live.nextRunAt ?? live.scheduledAt : undefined;
+        const predicted = describeNextRun(ref.timing, now);
+        const future = (time) => time !== undefined && Date.parse(time) > now.getTime();
+        const next = ref.state === 'active' && live?.status !== 'paused' && live?.status !== 'ended'
+            ? future(hostNext) ? hostNext : future(predicted) ? predicted : undefined
+            : undefined;
+        const test = this.repo.scheduleTestRows(task.taskId, ref.scheduleId).find(item => !item.reusesTestId);
+        const matched = test?.occurrenceKey
+            ? this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId, test.occurrenceKey) : null;
+        const canTest = task.status === 'active' && ref.state === 'active' && live?.status === 'active'
+            && live.target?.kind === 'session' && live.target.sessionId === sessionId;
+        return {
+            scheduleId: ref.scheduleId, state: ref.state, timingKind: ref.timingKind, timing: ref.timing,
+            nextRunAt: next ?? null, nextRunSource: next === undefined ? null : next === hostNext ? 'host' : 'estimated',
+            hostStatus: live?.status ?? (this.schedules.available ? 'unverified' : 'unavailable'),
+            hostScheduledAt: live?.scheduledAt ?? null, lastError: ref.lastError ?? null, canTest,
+            pastDue: ref.timingKind === 'at' && predicted !== undefined && Date.parse(predicted) <= now.getTime(),
+            latestScheduledRun: this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId),
+            latestTest: test ? {
+                testId: test.testId, requestStatus: test.requestStatus, requestedAt: test.requestedAt,
+                run: matched, deliveredAt: test.deliveredAt ?? null,
+                trackUntil: new Date(Date.parse(test.requestedAt) + 120_000).toISOString(),
+                canCorrelate: test.occurrenceKey !== undefined, errorCode: test.errorCode ?? null,
+            } : null,
+        };
+    }
+    async testSchedule(input) {
+        // Reserve under the same lock as rule changes. Release before invoking the
+        // host, which can deliver into a tool that needs the same owner lock.
+        const reservation = await this.ownerLock.runExclusive(input.sessionId, async () => {
+            const task = this.repo.requireOwnedTask(input.taskId, input.sessionId);
+            const tests = this.repo.scheduleTestRows(task.taskId, input.scheduleId);
+            const existing = tests.find(test => test.requestId === input.requestId);
+            if (existing)
+                return {
+                    test: tests.find(test => test.testId === existing.reusesTestId) ?? existing, created: false,
+                };
+            if (task.revision !== input.expectedRevision || task.scheduleRef?.scheduleId !== input.scheduleId) {
+                throw new TaskEngineError('TASK_REVISION_CONFLICT', '定时规则已变化，请刷新后重新确认。');
+            }
+            const board = await this.boardSchedule(input.sessionId, task);
+            if (!input.confirmed || !board?.canTest) {
+                throw new TaskEngineError('TASK_PERMISSION_DENIED', '请确认试触发，并核对宿主规则、状态和目标会话。');
+            }
+            const testId = task.taskId + '/' + input.scheduleId + '/' + input.requestId;
+            const previous = board.latestTest;
+            if (previous) {
+                const elapsed = Date.parse(this.now()) >= Date.parse(previous.trackUntil);
+                const finished = previous.run !== null && !['queued', 'running'].includes(previous.run.status);
+                const reconciled = elapsed && input.previousTestId === previous.testId
+                    && previous.run === null && ['uncertain', 'accepted', 'pending'].includes(previous.requestStatus);
+                if (!finished && !reconciled && previous.requestStatus !== 'rejected') {
+                    const test = tests.find(item => item.testId === previous.testId);
+                    await this.repo.saveScheduleTest({ ...test, testId, requestId: input.requestId, reusesTestId: test.testId });
+                    return { test, created: false };
+                }
+            }
+            const test = {
+                testId,
+                taskId: task.taskId, ownerSessionId: input.sessionId, scheduleId: input.scheduleId,
+                requestId: input.requestId, requestedAt: this.now(), requestStatus: 'requesting',
+            };
+            await this.repo.saveScheduleTest(test);
+            return { test, created: true };
+        });
+        const { test } = reservation;
+        if (!reservation.created)
+            return test;
+        let updated;
+        try {
+            const result = await this.scheduleRunNow(input);
+            const receipt = result.deliveredAt !== undefined && Date.parse(result.deliveredAt) >= Date.parse(test.requestedAt)
+                ? { occurrenceKey: result.occurrenceKey, deliveredAt: result.deliveredAt } : {};
+            updated = { ...test, ...receipt, requestStatus: result.rejected ? 'rejected' : result.pending ? 'pending' : 'accepted' };
+        }
+        catch (error) {
+            updated = { ...test, requestStatus: 'uncertain',
+                errorCode: error instanceof TaskEngineError ? error.code : 'TASK_SCHEDULE_FAILED' };
+        }
+        await this.repo.saveScheduleTest(updated);
+        return updated;
+    }
     async scheduleRunNow(input) {
         const task = this.repo.requireOwnedTask(input.taskId, input.sessionId);
         const ref = task.scheduleRef;
         if (!ref)
             throw new TaskEngineError('TASK_SCHEDULE_FAILED', '任务没有关联的定时规则；可直接使用 task_run 手动执行');
-        const result = await this.schedules.runNow(ref.scheduleId);
+        if (input.scheduleId !== undefined && (ref.scheduleId !== input.scheduleId || ref.state !== 'active' || task.status !== 'active')) {
+            throw new TaskEngineError('TASK_REVISION_CONFLICT', '定时规则已变化。');
+        }
+        const result = await this.schedules.runNow(ref.scheduleId, input.scheduleId === undefined ? undefined : input.sessionId);
         this.audit.record({
             name: 'task.schedule.changed',
             taskId: task.taskId,
@@ -500,6 +619,6 @@ export class TaskService {
             source: 'task_schedule:run_now',
             detail: `scheduleId=${ref.scheduleId}`,
         });
-        return { pending: result.pending };
+        return result;
     }
 }

@@ -108,6 +108,7 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
             { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
             { path: `${ROUTE_PREFIX}/run`, handler: runRoute(engine) },
             { path: `${ROUTE_PREFIX}/action`, handler: actionRoute(engine) },
+            { path: `${ROUTE_PREFIX}/attention`, handler: attentionRoute(engine) },
         ];
         for (const route of routes) {
             try {
@@ -175,9 +176,16 @@ function tasksRoute(engine) {
                 ...(q.get('cursor') === null ? {} : { cursor: String(q.get('cursor')) }),
             });
             const now = new Date();
+            const results = active.taskService.latestBoardRuns(session, page.items.map(row => ({
+                taskId: row.taskId, scheduleId: row.schedule?.scheduleId,
+            })));
             const items = page.items.map((row) => {
                 const run = row.lastRun === null ? undefined : active.repository.getRun(row.lastRun.runId);
+                const result = results.get(row.taskId);
+                const success = result?.latestSuccess;
                 const health = run === undefined ? null : healthOf(active, run, now).health;
+                const ref = row.schedule ? active.repository.getTask(row.taskId)?.scheduleRef : undefined;
+                const predicted = ref ? describeNextRun(ref.timing, now) : undefined;
                 const currentStep = run?.templateSnapshot.steps.find((step) => step.stepId === run.currentStepId);
                 return {
                     taskId: row.taskId,
@@ -187,7 +195,14 @@ function tasksRoute(engine) {
                     stepCount: row.stepCount,
                     updatedAt: row.updatedAt,
                     trigger: row.schedule === null ? 'manual' : 'schedule',
-                    schedule: row.schedule,
+                    schedule: row.schedule && {
+                        ...row.schedule,
+                        nextRunAt: row.schedule.state === 'active' && ref && Date.parse(predicted ?? '') > now.getTime() ? predicted : null,
+                        latestScheduledRun: scheduledRun(result?.latestScheduled ?? null),
+                    },
+                    latestSuccessfulRun: success ? {
+                        runId: success.runId, finishedAt: success.finishedAt ?? null, artifactCount: success.artifacts?.length ?? 0,
+                    } : null,
                     lastRun: row.lastRun === null ? null : {
                         ...row.lastRun,
                         health,
@@ -216,7 +231,14 @@ function taskRoute(engine) {
             const task = detail.task;
             const runs = detail.recentRuns;
             const now = new Date();
-            const schedule = task.scheduleRef === undefined ? null : await scheduleInfo(active, task.scheduleRef, session);
+            const scheduleData = await active.taskService.boardSchedule(session, task);
+            const success = active.taskService.latestBoardRuns(session, [{ taskId }]).get(taskId)?.latestSuccess;
+            const test = scheduleData?.latestTest;
+            const schedule = scheduleData === null ? null : {
+                ...scheduleData,
+                latestScheduledRun: scheduledRun(scheduleData.latestScheduledRun),
+                latestTest: test && { ...test, run: scheduledRun(test.run) },
+            };
             return {
                 task: {
                     taskId: task.taskId,
@@ -235,6 +257,10 @@ function taskRoute(engine) {
                     })),
                 },
                 schedule,
+                latestSuccessfulRun: success ? {
+                    runId: success.runId, finishedAt: success.finishedAt ?? null, summary: success.summary ?? null,
+                    artifacts: success.artifacts ?? [],
+                } : null,
                 operations: active.taskService.scheduleOperations(session, taskId).map((op) => ({
                     operationId: op.operationId,
                     taskId: op.taskId,
@@ -265,9 +291,18 @@ function runRoute(engine) {
                     .slice()
                     .sort((a, b) => a.order - b.order)
                     .map((step) => stepView(step)),
+                artifacts: run.artifacts ?? [],
                 recovery: run.recoveryConfirmation ?? null,
                 resumePreview: active.runService.recoveryPreview(session, runId),
             };
+        });
+    };
+}
+function attentionRoute(engine) {
+    return async (req, res) => {
+        await handle(res, async () => {
+            const q = query(req);
+            return engine().runService.attentionPage(requireSession(q.get('session')), clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined);
         });
     };
 }
@@ -298,6 +333,24 @@ function actionRoute(engine) {
                     expectedRevision: expectedRevision ?? active.taskService.get(session, taskId).task.revision,
                 });
                 return { taskId: result.taskId, status: result.status, revision: result.revision };
+            }
+            if (action === 'acknowledge-run-attention') {
+                const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId');
+                const reason = requireParam(typeof body.reason === 'string' ? body.reason : undefined, 'reason');
+                return active.runService.acknowledgeAttention(session, taskId, runId, reason);
+            }
+            if (action === 'schedule-test') {
+                const scheduleId = typeof body.scheduleId === 'string' ? body.scheduleId : '';
+                const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+                if (!scheduleId || scheduleId.length > 128 || !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)
+                    || expectedRevision === undefined || !Number.isInteger(expectedRevision) || body.confirmed !== true) {
+                    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先核对并确认试触发。');
+                }
+                const test = await active.taskService.testSchedule({
+                    sessionId: session, taskId, scheduleId, expectedRevision, requestId, confirmed: true,
+                    previousTestId: typeof body.previousTestId === 'string' ? body.previousTestId : undefined,
+                });
+                return { testId: test.testId, requestStatus: test.requestStatus };
             }
             if (action === 'resume-run') {
                 const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId');
@@ -375,22 +428,12 @@ function healthOf(engine, run, now) {
     });
     return { ...health, label: HEALTH_LABELS[health.health] };
 }
-async function scheduleInfo(engine, ref, session) {
-    const adapter = engine.scheduleAdapter;
-    const live = adapter.available ? await adapter.view(ref.scheduleId).catch(() => undefined) : undefined;
-    return {
-        scheduleId: ref.scheduleId,
-        state: ref.state,
-        timingKind: ref.timingKind,
-        timing: ref.timing,
-        nextRunAt: describeNextRun(ref.timing) ?? null,
-        hostStatus: live === undefined ? (adapter.available ? 'missing' : 'unavailable') : String(live.status ?? ''),
-        hostScheduledAt: live?.scheduledAt ?? null,
-        lastError: ref.lastError ?? null,
-        session,
-    };
+function scheduledRun(run) {
+    if (!run)
+        return null;
+    const { runId, status, startedAt, finishedAt, occurrenceKey } = run;
+    return { runId, status, startedAt, finishedAt: finishedAt ?? null, occurrenceVerified: Boolean(occurrenceKey) };
 }
-// --------------------------------------------------------------- plumbing
 function query(req) {
     const url = new URL(String(req.url ?? '/'), 'http://127.0.0.1');
     return url.searchParams;

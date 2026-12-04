@@ -14,14 +14,14 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { TaskEngineError } from '../errors.js';
-import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey } from '../domain/records.js';
+import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema } from '../domain/records.js';
 import { ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, failedSteps, firstPendingStep, isTerminalRun, occupiesSlot, orderedSteps, requiredProgress, runHealth, runTransitionProblem, startBlockers, stepTransitionProblem, unsettledRequiredSteps, } from '../domain/state.js';
 import { parseTriggerMessage } from '../prompt/guidance.js';
 import { newRunId } from '../utils/id.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import { daysAgoIso, isOlderThanMinutes, toMillis } from '../utils/time.js';
 import { truncateText } from '../utils/text.js';
-import { clampLimit, decodeCursor, encodeCursor } from '../utils/page.js';
+import { clampLimit, compareDesc, decodeCursor, encodeCursor, paginate } from '../utils/page.js';
 export const HISTORY_DEFAULT_LIMIT = 20;
 export const HISTORY_MAX_LIMIT = 50;
 const BOARD_RECOVERY_KEY = 'board-resume:';
@@ -52,7 +52,7 @@ export class RunService {
      * existing run as `deduplicated` instead of starting a second execution.
      */
     async start(input) {
-        const trigger = parseTriggerMessage(input.triggerPayload);
+        const trigger = parseTriggerMessage(input.triggerPayload, input.taskId, input.scheduleId);
         const taskId = input.taskId ?? trigger.taskId;
         if (taskId === undefined || taskId === '') {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少 taskId，且无法从触发消息中识别任务。');
@@ -60,6 +60,9 @@ export class RunService {
         const triggerType = input.triggerType ?? (trigger.scheduleId !== undefined ? 'schedule' : 'manual');
         const scheduleId = input.scheduleId ?? trigger.scheduleId;
         const occurrenceKey = input.occurrenceKey ?? trigger.occurrenceKey;
+        if (triggerType === 'schedule' && (!scheduleId || !occurrenceKey)) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '定时运行必须提供规则 ID 和本次触发标识。批量消息需指定对应任务。');
+        }
         const idempotencyKey = this.idempotencyKeyFor({ scheduleId, occurrenceKey, manualRunId: input.manualRunId, idempotencyKey: input.idempotencyKey });
         if (idempotencyKey?.startsWith(BOARD_RECOVERY_KEY)) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该幂等键前缀保留给看板恢复。');
@@ -282,6 +285,18 @@ export class RunService {
                 throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 已结束（${current.status}）。`);
             }
             this.assertCanReport(current, input.executionToken);
+            const parsed = runArtifactsSchema.optional().safeParse(input.artifacts);
+            if (!parsed.success) {
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '产出引用不合法，或超过单次运行的数量限制。');
+            }
+            const seen = new Set();
+            const artifacts = parsed.data?.filter(({ kind, ref }) => {
+                const key = kind + ':' + ref;
+                if (seen.has(key))
+                    return false;
+                seen.add(key);
+                return true;
+            });
             const steps = this.repo.listSteps(current.runId);
             if (input.status === 'succeeded') {
                 const unsettled = unsettledRequiredSteps(steps);
@@ -313,6 +328,7 @@ export class RunService {
                 // blocked waits for a human; only terminal statuses record a finish time
                 finishedAt: isTerminalRun(input.status) ? at : row.finishedAt,
                 summary: summary ?? row.summary,
+                artifacts: artifacts ?? row.artifacts,
                 error: input.status === 'succeeded' ? undefined : (derivedError ?? row.error),
                 failureCategory: input.status === 'succeeded'
                     ? undefined
@@ -333,6 +349,78 @@ export class RunService {
     // -------------------------------------------------------------------------
     // Recovery
     // -------------------------------------------------------------------------
+    attentionPage(sessionId, limit, cursor) {
+        const runs = this.repo.listRunsByOwner(sessionId);
+        const now = new Date(this.nowIso());
+        const claimed = new Set();
+        const waiting = new Map();
+        for (const run of runs) {
+            if (!run.resumesRunId)
+                continue;
+            if (run.status !== 'queued' && run.lastHeartbeatAt)
+                claimed.add(run.resumesRunId);
+            if (run.status === 'queued')
+                waiting.set(run.resumesRunId, run.runId);
+        }
+        const items = runs.flatMap(run => {
+            if (claimed.has(run.runId))
+                return [];
+            const reason = this.attentionReason(run, now);
+            if (!reason || run.attentionAcknowledged?.reason === reason)
+                return [];
+            const priority = reason === 'confirmation' || reason === 'blocked' ? 3
+                : reason === 'timeout' || reason === 'suspected_stale' ? 2 : 1;
+            const enteredAt = reason === 'timeout'
+                ? new Date(Date.parse(run.startedAt) + this.config.defaultTimeoutMinutes.get() * 60_000).toISOString()
+                : reason === 'suspected_stale' ? run.staleDetectedAt ?? run.leaseExpiresAt ?? run.updatedAt
+                    : run.finishedAt ?? run.updatedAt;
+            return [{
+                    runId: run.runId, taskId: run.taskId, title: run.templateSnapshot.title, reason, status: run.status, enteredAt,
+                    detail: run.error?.message ?? run.summary ?? null, recoveryRunId: waiting.get(run.runId) ?? null,
+                    primaryAction: waiting.has(run.runId) ? 'view-recovery'
+                        : reason === 'blocked' || reason === 'confirmation' ? 'review-recovery' : 'view-run',
+                    canAcknowledge: reason === 'failed' || reason === 'interrupted',
+                    priority,
+                }];
+        });
+        const sortKey = (item) => item.priority + '/' + item.enteredAt;
+        items.sort((a, b) => compareDesc(sortKey(a), a.runId, sortKey(b), b.runId));
+        const page = paginate(items, { limit, cursor: decodeCursor(cursor), tsOf: sortKey, idOf: item => item.runId });
+        return {
+            items: page.items.map(({ priority: _priority, ...item }) => item),
+            total: items.length, nextCursor: page.nextCursor ?? null,
+            hasActiveRuns: runs.some(run => ACTIVE_RUN_STATUSES.includes(run.status)),
+        };
+    }
+    async acknowledgeAttention(sessionId, taskId, runId, reason) {
+        return this.lock.runExclusive(`run:${runId}`, async () => {
+            const run = this.repo.requireOwnedRun(runId, sessionId);
+            if (run.taskId !== taskId)
+                throw new TaskEngineError('TASK_RUN_NOT_FOUND', '该任务下不存在此运行。');
+            if (reason !== 'failed' && reason !== 'interrupted') {
+                throw new TaskEngineError('TASK_PERMISSION_DENIED', '当前运行需先处理阻塞、执行或风险确认。');
+            }
+            if (this.attentionReason(run, new Date(this.nowIso())) !== reason) {
+                throw new TaskEngineError('TASK_REVISION_CONFLICT', '待处理原因已变化，请刷新。');
+            }
+            if (run.attentionAcknowledged?.reason !== reason)
+                await this.repo.acknowledgeRunAttention(run, reason);
+            return { runId, acknowledged: true };
+        });
+    }
+    attentionReason(run, now) {
+        if (run.status === 'blocked')
+            return 'blocked';
+        const health = runHealth(run, now, {
+            timeoutMinutes: this.config.defaultTimeoutMinutes.get(),
+            staleMinutes: this.config.staleRunAfterMinutes.get(),
+        });
+        if (health.health === 'timeout' || health.health === 'suspected_stale')
+            return health.health;
+        if (run.needsUserConfirmation && RESUMABLE_RUN_STATUSES.includes(run.status))
+            return 'confirmation';
+        return run.status === 'failed' || run.status === 'interrupted' ? run.status : null;
+    }
     recoveryPreview(sessionId, runId) {
         const source = this.repo.requireOwnedRun(runId, sessionId);
         if (!RESUMABLE_RUN_STATUSES.includes(source.status))

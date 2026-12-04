@@ -42,9 +42,31 @@ export function buildSchedulePrompt(input) {
  * must be identifiable). Handles both the json-labelled form and the escaped
  * form that appears inside `reminder_prompt_json`.
  */
-export function parseTriggerMessage(text) {
+export function parseTriggerMessage(text, taskIdHint, scheduleIdHint) {
     if (!text)
         return {};
+    const batch = /^reminders_json:\s*(.+)$/m.exec(text);
+    if (batch?.[1]) {
+        try {
+            const entries = JSON.parse(batch[1]);
+            if (!Array.isArray(entries))
+                return {};
+            const matches = [];
+            for (const entry of entries) {
+                if (typeof entry?.reminder_prompt !== 'string' || typeof entry.schedule_id !== 'string'
+                    || typeof entry.occurrence_at !== 'string')
+                    continue;
+                const taskId = parseTriggerMessage(entry.reminder_prompt).taskId;
+                if (!taskId || (taskIdHint && taskId !== taskIdHint) || (scheduleIdHint && entry.schedule_id !== scheduleIdHint))
+                    continue;
+                matches.push({ taskId, scheduleId: entry.schedule_id, occurrenceKey: entry.occurrence_at });
+            }
+            return matches.length === 1 ? matches[0] : {};
+        }
+        catch {
+            return {};
+        }
+    }
     const normalized = text.replace(/\\"/g, '"').replace(/\\n/g, '\n');
     const envelope = {};
     const labeled = /task_id_json\s*[:=]\s*"?([A-Za-z0-9_-]{4,64})"?/.exec(normalized);

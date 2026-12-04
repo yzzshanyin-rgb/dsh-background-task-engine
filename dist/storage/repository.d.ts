@@ -8,7 +8,7 @@
  * oracle.
  */
 import { invalidArguments } from '../errors.js';
-import { type ActiveRunRecord, type GlobalState, type IdempotencyRecord, type RunIndexRecord, type RunRecord, type RunStepRecord, type ScheduleOpRecord, type TaskRecord } from '../domain/records.js';
+import { type ActiveRunRecord, type GlobalState, type IdempotencyRecord, type RunIndexRecord, type RunRecord, type RunStepRecord, type ScheduleOpRecord, type ScheduleTest, type TaskRecord } from '../domain/records.js';
 import type { DomainLike, KvTableLike } from '../host.js';
 export interface MutateOptions {
     now: () => Date;
@@ -22,9 +22,13 @@ export declare class Repository {
     readonly idempotency: KvTableLike<IdempotencyRecord>;
     readonly activeRuns: KvTableLike<ActiveRunRecord>;
     readonly runIndex: KvTableLike<RunIndexRecord>;
+    readonly scheduleTests: KvTableLike<ScheduleTest>;
     readonly scheduleOps: KvTableLike<ScheduleOpRecord>;
     readonly meta: KvTableLike<GlobalState>;
     constructor(domain: DomainLike, now: () => Date);
+    scheduleTestRows(taskId: string, scheduleId: string): ScheduleTest[];
+    saveScheduleTest(test: ScheduleTest): Promise<void>;
+    recoverScheduleTests(retentionDays: number): Promise<void>;
     getDomain(): DomainLike;
     getTask(taskId: string): TaskRecord | undefined;
     requireTask(taskId: string): TaskRecord;
@@ -62,6 +66,7 @@ export declare class Repository {
     listActiveRunsByOwner(ownerSessionId: string): ActiveRunRecord[];
     listActiveRunsByTask(taskId: string): ActiveRunRecord[];
     insertRun(run: RunRecord): Promise<void>;
+    acknowledgeRunAttention(run: RunRecord, reason: 'failed' | 'interrupted'): Promise<void>;
     mutateRun(runId: string, mutate: (current: RunRecord) => RunRecord): Promise<RunRecord>;
     getStep(runId: string, stepId: string): RunStepRecord | undefined;
     listSteps(runId: string): RunStepRecord[];

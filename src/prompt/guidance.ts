@@ -57,8 +57,26 @@ export interface TriggerEnvelope {
  * must be identifiable). Handles both the json-labelled form and the escaped
  * form that appears inside `reminder_prompt_json`.
  */
-export function parseTriggerMessage(text: string | undefined): TriggerEnvelope {
+export function parseTriggerMessage(text: string | undefined, taskIdHint?: string, scheduleIdHint?: string): TriggerEnvelope {
   if (!text) return {}
+  const batch = /^reminders_json:\s*(.+)$/m.exec(text);
+  if (batch?.[1]) {
+    try {
+      const entries: unknown = JSON.parse(batch[1]);
+      if (!Array.isArray(entries)) return {};
+      const matches: TriggerEnvelope[] = [];
+      for (const entry of entries) {
+        if (typeof entry?.reminder_prompt !== 'string' || typeof entry.schedule_id !== 'string'
+          || typeof entry.occurrence_at !== 'string') continue;
+        const taskId = parseTriggerMessage(entry.reminder_prompt).taskId;
+        if (!taskId || (taskIdHint && taskId !== taskIdHint) || (scheduleIdHint && entry.schedule_id !== scheduleIdHint)) continue;
+        matches.push({ taskId, scheduleId: entry.schedule_id, occurrenceKey: entry.occurrence_at });
+      }
+      return matches.length === 1 ? matches[0]! : {};
+    } catch {
+      return {};
+    }
+  }
   const normalized = text.replace(/\\"/g, '"').replace(/\\n/g, '\n')
   const envelope: TriggerEnvelope = {}
 

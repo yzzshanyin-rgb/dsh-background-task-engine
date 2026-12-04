@@ -9,7 +9,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { TaskEngineError, invalidArguments } from '../errors.js';
-import { TABLES, activeRunRecordSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, } from '../domain/records.js';
+import { TABLES, activeRunRecordSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, scheduleTestSchema, } from '../domain/records.js';
 import { runTransitionProblem, stepTransitionProblem } from '../domain/state.js';
 const META_KEY = 'global';
 export class Repository {
@@ -21,6 +21,7 @@ export class Repository {
     idempotency;
     activeRuns;
     runIndex;
+    scheduleTests;
     scheduleOps;
     meta;
     constructor(domain, now) {
@@ -32,8 +33,35 @@ export class Repository {
         this.idempotency = domain.table(TABLES.idempotency);
         this.activeRuns = domain.table(TABLES.activeRuns);
         this.runIndex = domain.table(TABLES.runIndex);
+        this.scheduleTests = domain.table(TABLES.scheduleTests);
         this.scheduleOps = domain.table(TABLES.scheduleOps);
         this.meta = domain.table(TABLES.meta);
+    }
+    scheduleTestRows(taskId, scheduleId) {
+        return [...this.scheduleTests.entries()]
+            .map(([, test]) => test)
+            .filter(test => test.taskId === taskId && test.scheduleId === scheduleId)
+            .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt) || b.testId.localeCompare(a.testId));
+    }
+    async saveScheduleTest(test) {
+        const record = scheduleTestSchema.parse(test);
+        await this.write(async () => {
+            if (this.scheduleTests.get(record.testId) === undefined)
+                await this.scheduleTests.put(record.testId, record);
+            else
+                await this.scheduleTests.update(record.testId, () => record);
+        }, 'TASK_STORAGE_ERROR');
+    }
+    async recoverScheduleTests(retentionDays) {
+        const cutoff = this.now().getTime() - retentionDays * 86_400_000;
+        for (const [key, test] of this.scheduleTests.entries()) {
+            if (Date.parse(test.requestedAt) < cutoff) {
+                await this.write(async () => { await this.scheduleTests.delete(key); }, 'TASK_STORAGE_ERROR');
+            }
+            else if (test.requestStatus === 'requesting' && !test.reusesTestId) {
+                await this.saveScheduleTest({ ...test, requestStatus: 'uncertain' });
+            }
+        }
     }
     getDomain() {
         return this.domain;
@@ -153,6 +181,13 @@ export class Repository {
             throw new TaskEngineError('TASK_ALREADY_RUNNING', `运行 ${parsed.runId} 已存在。`);
         }
         await this.write(() => this.runs.put(parsed.runId, parsed), 'TASK_STORAGE_ERROR');
+    }
+    async acknowledgeRunAttention(run, reason) {
+        await this.write(async () => {
+            await this.runs.update(run.runId, current => runRecordSchema.parse({
+                ...current, attentionAcknowledged: { reason, acknowledgedAt: this.now().toISOString() },
+            }));
+        }, 'TASK_STORAGE_ERROR');
     }
     async mutateRun(runId, mutate) {
         return this.updateOrReject(runId, (current) => {

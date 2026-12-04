@@ -144,8 +144,8 @@ export declare const domainSchemas: {
             timingKind: string;
             timing: Record<string, unknown>;
             state: "active" | "paused" | "unlinked";
-            lastError?: string | undefined;
             nextRunAt?: string | undefined;
+            lastError?: string | undefined;
             timeZone?: string | undefined;
         }, {
             title: string;
@@ -155,8 +155,8 @@ export declare const domainSchemas: {
             timingKind: string;
             timing: Record<string, unknown>;
             state: "active" | "paused" | "unlinked";
-            lastError?: string | undefined;
             nextRunAt?: string | undefined;
+            lastError?: string | undefined;
             timeZone?: string | undefined;
         }>>;
         createdAt: import("zod").ZodString;
@@ -189,8 +189,8 @@ export declare const domainSchemas: {
             timingKind: string;
             timing: Record<string, unknown>;
             state: "active" | "paused" | "unlinked";
-            lastError?: string | undefined;
             nextRunAt?: string | undefined;
+            lastError?: string | undefined;
             timeZone?: string | undefined;
         } | undefined;
     }, {
@@ -220,8 +220,8 @@ export declare const domainSchemas: {
             timingKind: string;
             timing: Record<string, unknown>;
             state: "active" | "paused" | "unlinked";
-            lastError?: string | undefined;
             nextRunAt?: string | undefined;
+            lastError?: string | undefined;
             timeZone?: string | undefined;
         } | undefined;
     }>;
@@ -254,6 +254,37 @@ export declare const domainSchemas: {
         }, {
             code: string;
             message: string;
+        }>>;
+        artifacts: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodEffects<import("zod").ZodObject<{
+            kind: import("zod").ZodEnum<["https_url", "host_file"]>;
+            label: import("zod").ZodString;
+            ref: import("zod").ZodString;
+        }, "strip", import("zod").ZodTypeAny, {
+            kind: "https_url" | "host_file";
+            label: string;
+            ref: string;
+        }, {
+            kind: "https_url" | "host_file";
+            label: string;
+            ref: string;
+        }>, {
+            kind: "https_url" | "host_file";
+            label: string;
+            ref: string;
+        }, {
+            kind: "https_url" | "host_file";
+            label: string;
+            ref: string;
+        }>, "many">>;
+        attentionAcknowledged: import("zod").ZodOptional<import("zod").ZodObject<{
+            reason: import("zod").ZodEnum<["failed", "interrupted"]>;
+            acknowledgedAt: import("zod").ZodString;
+        }, "strip", import("zod").ZodTypeAny, {
+            reason: "failed" | "interrupted";
+            acknowledgedAt: string;
+        }, {
+            reason: "failed" | "interrupted";
+            acknowledgedAt: string;
         }>>;
         resumesRunId: import("zod").ZodOptional<import("zod").ZodString>;
         boardRecoveryPreview: import("zod").ZodOptional<import("zod").ZodString>;
@@ -372,6 +403,15 @@ export declare const domainSchemas: {
             code: string;
             message: string;
         } | undefined;
+        artifacts?: {
+            kind: "https_url" | "host_file";
+            label: string;
+            ref: string;
+        }[] | undefined;
+        attentionAcknowledged?: {
+            reason: "failed" | "interrupted";
+            acknowledgedAt: string;
+        } | undefined;
         resumesRunId?: string | undefined;
         boardRecoveryPreview?: string | undefined;
         lastHeartbeatAt?: string | undefined;
@@ -424,6 +464,15 @@ export declare const domainSchemas: {
         error?: {
             code: string;
             message: string;
+        } | undefined;
+        artifacts?: {
+            kind: "https_url" | "host_file";
+            label: string;
+            ref: string;
+        }[] | undefined;
+        attentionAcknowledged?: {
+            reason: "failed" | "interrupted";
+            acknowledgedAt: string;
         } | undefined;
         resumesRunId?: string | undefined;
         boardRecoveryPreview?: string | undefined;

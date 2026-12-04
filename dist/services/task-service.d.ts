@@ -163,11 +163,193 @@ export declare class TaskService {
         } | null;
         available: boolean;
     }>;
+    latestBoardRuns(sessionId: string, tasks: readonly {
+        taskId: string;
+        scheduleId?: string;
+    }[]): Map<string, {
+        scheduleId: string | undefined;
+        latestScheduled: RunRecord | null;
+        latestSuccess: RunRecord | null;
+    }>;
+    latestScheduledRun(sessionId: string, taskId: string, scheduleId: string, occurrenceKey?: string): RunRecord | null;
+    boardSchedule(sessionId: string, task: TaskRecord): Promise<{
+        scheduleId: string;
+        state: "active" | "paused" | "unlinked";
+        timingKind: string;
+        timing: Record<string, unknown>;
+        nextRunAt: string | null;
+        nextRunSource: string | null;
+        hostStatus: string;
+        hostScheduledAt: string | null;
+        lastError: string | null;
+        canTest: boolean;
+        pastDue: boolean;
+        latestScheduledRun: {
+            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+            updatedAt: string;
+            taskId: string;
+            schemaVersion: number;
+            runId: string;
+            taskRevision: number;
+            taskOwnerSessionId: string;
+            sessionId: string;
+            triggerType: "manual" | "schedule";
+            progress: number;
+            requiredTotal: number;
+            requiredCompleted: number;
+            totalSteps: number;
+            startedAt: string;
+            templateSnapshot: {
+                title: string;
+                revision: number;
+                steps: {
+                    title: string;
+                    stepId: string;
+                    instruction: string;
+                    order: number;
+                    required: boolean;
+                    completionCriteria?: string | undefined;
+                    retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
+                }[];
+            };
+            scheduleId?: string | undefined;
+            occurrenceKey?: string | undefined;
+            idempotencyKey?: string | undefined;
+            currentStepId?: string | undefined;
+            finishedAt?: string | undefined;
+            summary?: string | undefined;
+            error?: {
+                code: string;
+                message: string;
+            } | undefined;
+            artifacts?: {
+                kind: "https_url" | "host_file";
+                label: string;
+                ref: string;
+            }[] | undefined;
+            attentionAcknowledged?: {
+                reason: "failed" | "interrupted";
+                acknowledgedAt: string;
+            } | undefined;
+            resumesRunId?: string | undefined;
+            boardRecoveryPreview?: string | undefined;
+            lastHeartbeatAt?: string | undefined;
+            leaseExpiresAt?: string | undefined;
+            executionToken?: string | undefined;
+            executionGeneration?: number | undefined;
+            staleDetectedAt?: string | undefined;
+            failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
+            needsUserConfirmation?: boolean | undefined;
+            recoveryConfirmation?: {
+                sourceRunId: string;
+                failedStepIds: string[];
+                confirmedAt: string;
+                confirmationNote?: string | undefined;
+            } | undefined;
+        } | null;
+        latestTest: {
+            testId: string;
+            requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
+            requestedAt: string;
+            run: {
+                status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+                updatedAt: string;
+                taskId: string;
+                schemaVersion: number;
+                runId: string;
+                taskRevision: number;
+                taskOwnerSessionId: string;
+                sessionId: string;
+                triggerType: "manual" | "schedule";
+                progress: number;
+                requiredTotal: number;
+                requiredCompleted: number;
+                totalSteps: number;
+                startedAt: string;
+                templateSnapshot: {
+                    title: string;
+                    revision: number;
+                    steps: {
+                        title: string;
+                        stepId: string;
+                        instruction: string;
+                        order: number;
+                        required: boolean;
+                        completionCriteria?: string | undefined;
+                        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
+                    }[];
+                };
+                scheduleId?: string | undefined;
+                occurrenceKey?: string | undefined;
+                idempotencyKey?: string | undefined;
+                currentStepId?: string | undefined;
+                finishedAt?: string | undefined;
+                summary?: string | undefined;
+                error?: {
+                    code: string;
+                    message: string;
+                } | undefined;
+                artifacts?: {
+                    kind: "https_url" | "host_file";
+                    label: string;
+                    ref: string;
+                }[] | undefined;
+                attentionAcknowledged?: {
+                    reason: "failed" | "interrupted";
+                    acknowledgedAt: string;
+                } | undefined;
+                resumesRunId?: string | undefined;
+                boardRecoveryPreview?: string | undefined;
+                lastHeartbeatAt?: string | undefined;
+                leaseExpiresAt?: string | undefined;
+                executionToken?: string | undefined;
+                executionGeneration?: number | undefined;
+                staleDetectedAt?: string | undefined;
+                failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
+                needsUserConfirmation?: boolean | undefined;
+                recoveryConfirmation?: {
+                    sourceRunId: string;
+                    failedStepIds: string[];
+                    confirmedAt: string;
+                    confirmationNote?: string | undefined;
+                } | undefined;
+            } | null;
+            deliveredAt: string | null;
+            trackUntil: string;
+            canCorrelate: boolean;
+            errorCode: string | null;
+        } | null;
+    } | null>;
+    testSchedule(input: {
+        sessionId: string;
+        taskId: string;
+        scheduleId: string;
+        expectedRevision: number;
+        requestId: string;
+        previousTestId?: string;
+        confirmed: boolean;
+    }): Promise<{
+        scheduleId: string;
+        taskId: string;
+        ownerSessionId: string;
+        testId: string;
+        requestId: string;
+        requestedAt: string;
+        requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
+        occurrenceKey?: string | undefined;
+        reusesTestId?: string | undefined;
+        deliveredAt?: string | undefined;
+        errorCode?: string | undefined;
+    }>;
     scheduleRunNow(input: {
         sessionId: string;
         taskId: string;
+        scheduleId?: string;
     }): Promise<{
         pending: boolean;
+        rejected?: boolean;
+        occurrenceKey?: string;
+        deliveredAt?: string;
     }>;
 }
 export {};

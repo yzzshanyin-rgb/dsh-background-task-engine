@@ -29,6 +29,8 @@ import {
   type RunRecord,
   type RunStepRecord,
   type ScheduleOpRecord,
+  scheduleTestSchema,
+  type ScheduleTest,
   type TaskRecord,
 } from '../domain/records.js';
 import { runTransitionProblem, stepTransitionProblem } from '../domain/state.js';
@@ -47,6 +49,7 @@ export class Repository {
   readonly idempotency: KvTableLike<IdempotencyRecord>;
   readonly activeRuns: KvTableLike<ActiveRunRecord>;
   readonly runIndex: KvTableLike<RunIndexRecord>;
+  readonly scheduleTests: KvTableLike<ScheduleTest>;
   readonly scheduleOps: KvTableLike<ScheduleOpRecord>;
   readonly meta: KvTableLike<GlobalState>;
 
@@ -60,8 +63,35 @@ export class Repository {
     this.idempotency = domain.table<IdempotencyRecord>(TABLES.idempotency);
     this.activeRuns = domain.table<ActiveRunRecord>(TABLES.activeRuns);
     this.runIndex = domain.table<RunIndexRecord>(TABLES.runIndex);
+    this.scheduleTests = domain.table<ScheduleTest>(TABLES.scheduleTests);
     this.scheduleOps = domain.table<ScheduleOpRecord>(TABLES.scheduleOps);
     this.meta = domain.table<GlobalState>(TABLES.meta);
+  }
+
+  scheduleTestRows(taskId: string, scheduleId: string): ScheduleTest[] {
+    return [...this.scheduleTests.entries()]
+      .map(([, test]) => test)
+      .filter(test => test.taskId === taskId && test.scheduleId === scheduleId)
+      .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt) || b.testId.localeCompare(a.testId));
+  }
+
+  async saveScheduleTest(test: ScheduleTest): Promise<void> {
+    const record = scheduleTestSchema.parse(test);
+    await this.write(async () => {
+      if (this.scheduleTests.get(record.testId) === undefined) await this.scheduleTests.put(record.testId, record);
+      else await this.scheduleTests.update(record.testId, () => record);
+    }, 'TASK_STORAGE_ERROR');
+  }
+
+  async recoverScheduleTests(retentionDays: number): Promise<void> {
+    const cutoff = this.now().getTime() - retentionDays * 86_400_000;
+    for (const [key, test] of this.scheduleTests.entries()) {
+      if (Date.parse(test.requestedAt) < cutoff) {
+        await this.write(async () => { await this.scheduleTests.delete(key); }, 'TASK_STORAGE_ERROR');
+      } else if (test.requestStatus === 'requesting' && !test.reusesTestId) {
+        await this.saveScheduleTest({ ...test, requestStatus: 'uncertain' });
+      }
+    }
   }
 
   getDomain(): DomainLike {
@@ -209,6 +239,14 @@ export class Repository {
       throw new TaskEngineError('TASK_ALREADY_RUNNING', `运行 ${parsed.runId} 已存在。`);
     }
     await this.write(() => this.runs.put(parsed.runId, parsed), 'TASK_STORAGE_ERROR');
+  }
+
+  async acknowledgeRunAttention(run: RunRecord, reason: 'failed' | 'interrupted'): Promise<void> {
+    await this.write(async () => {
+      await this.runs.update(run.runId, current => runRecordSchema.parse({
+        ...current, attentionAcknowledged: { reason, acknowledgedAt: this.now().toISOString() },
+      }));
+    }, 'TASK_STORAGE_ERROR');
   }
 
   async mutateRun(runId: string, mutate: (current: RunRecord) => RunRecord): Promise<RunRecord> {

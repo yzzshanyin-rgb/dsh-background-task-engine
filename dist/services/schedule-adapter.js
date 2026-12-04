@@ -288,14 +288,25 @@ export class ScheduleAdapter {
                 throw new Error('无法核验完整的宿主规则列表');
         }
     }
-    async runNow(scheduleId) {
+    async runNow(scheduleId, sessionId) {
         const schedule = this.require();
         try {
             const result = await schedule.run({ id: scheduleId });
             if (result.code === 'schedule_execution_pending') {
                 return { pending: true };
             }
-            return { pending: false, entry: result };
+            if (result.code === 'schedule_not_found' && sessionId)
+                return { pending: false, rejected: true };
+            if (result.code !== undefined || result.id !== scheduleId) {
+                throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主未返回可核验的试触发结果');
+            }
+            const receipt = result.lastDelivery;
+            return {
+                pending: false,
+                ...(receipt && receipt.targetSessionId === sessionId && Number.isFinite(Date.parse(receipt.scheduledAt))
+                    && Number.isFinite(Date.parse(receipt.deliveredAt))
+                    ? { occurrenceKey: receipt.scheduledAt, deliveredAt: receipt.deliveredAt } : {}),
+            };
         }
         catch (error) {
             throw this.wrap('立即运行定时规则', error);

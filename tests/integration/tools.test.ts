@@ -530,6 +530,18 @@ describe('schedule linkage (PRD 14.3)', () => {
     expect((current.items as Array<Record<string, unknown>>)[0]!.status).toBe('running')
   })
 
+  it('requires a matching task when a host delivery bundles multiple reminders', async () => {
+    const first = await createTask(harness)
+    const second = await createTask(harness, SESSION_A, { title: '第二条定时任务' })
+    const batch = 'reminders_json: ' + JSON.stringify([first, second].map((task, index) => ({
+      schedule_id: 'schedule_' + index, occurrence_at: '2026-12-04T01:00:00.000Z',
+      reminder_prompt: 'task_id_json: ' + JSON.stringify(task.taskId),
+    })))
+    expect(errorCode(await harness.call('task_run_begin', SESSION_A, { triggerPayload: batch }))).toBe('TASK_INVALID_ARGUMENTS')
+    const started = expectOk(await harness.call('task_run_begin', SESSION_A, { taskId: second.taskId, triggerPayload: batch }))
+    expect(started).toMatchObject({ taskId: second.taskId, scheduleId: 'schedule_1', occurrenceKey: '2026-12-04T01:00:00.000Z' })
+  })
+
   it('rejects an unidentifiable trigger payload', async () => {
     const result = await harness.call('task_run_begin', SESSION_A, { triggerPayload: '没有任务标识的消息' })
     expect(errorCode(result)).toBe('TASK_INVALID_ARGUMENTS')

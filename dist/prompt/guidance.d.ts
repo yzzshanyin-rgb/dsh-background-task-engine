@@ -27,4 +27,4 @@ export interface TriggerEnvelope {
  * must be identifiable). Handles both the json-labelled form and the escaped
  * form that appears inside `reminder_prompt_json`.
  */
-export declare function parseTriggerMessage(text: string | undefined): TriggerEnvelope;
+export declare function parseTriggerMessage(text: string | undefined, taskIdHint?: string, scheduleIdHint?: string): TriggerEnvelope;

@@ -112,6 +112,31 @@ export const recoveryConfirmationSchema = z.object({
     confirmedAt: timestampSchema,
     confirmationNote: z.string().max(2000).optional(),
 });
+export const runArtifactSchema = z.object({
+    kind: z.enum(['https_url', 'host_file']),
+    label: z.string().trim().min(1).max(120),
+    ref: z.string().trim().min(1).max(2048),
+}).superRefine((artifact, ctx) => {
+    const invalid = () => ctx.addIssue({ code: 'custom', path: ['ref'], message: '产出引用不可用或含访问凭证' });
+    if (artifact.kind === 'host_file') {
+        if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,511}$/.test(artifact.ref) || artifact.ref.includes('..'))
+            invalid();
+        return;
+    }
+    try {
+        const url = new URL(artifact.ref);
+        const secretKey = /token|signature|credential|secret|password|auth|api.?key|access.?key|^sig$|^code$/i;
+        if (!/^https:\/\//i.test(artifact.ref) || url.protocol !== 'https:' || !url.hostname || url.username || url.password
+            || /[\u0000-\u0020\u007f]/.test(artifact.ref)
+            || [...url.searchParams.keys()].some(key => secretKey.test(key))
+            || secretKey.test(url.hash))
+            invalid();
+    }
+    catch {
+        invalid();
+    }
+});
+export const runArtifactsSchema = z.array(runArtifactSchema).max(5);
 export const runRecordSchema = z.object({
     runId: idSchema,
     taskId: idSchema,
@@ -133,6 +158,11 @@ export const runRecordSchema = z.object({
     finishedAt: timestampSchema.optional(),
     summary: z.string().max(20000).optional(),
     error: stepErrorSchema.optional(),
+    artifacts: runArtifactsSchema.optional(),
+    attentionAcknowledged: z.object({
+        reason: z.enum(['failed', 'interrupted']),
+        acknowledgedAt: timestampSchema,
+    }).optional(),
     resumesRunId: idSchema.optional(),
     /** Version of a recovery plan confirmed on the task board. */
     boardRecoveryPreview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -251,6 +281,19 @@ export const globalStateSchema = z.object({
     /** Last time the schedule journal was reconciled. */
     lastScheduleReconcileAt: timestampSchema.optional(),
 });
+export const scheduleTestSchema = z.object({
+    testId: z.string().max(260),
+    taskId: idSchema,
+    ownerSessionId: z.string().max(128),
+    scheduleId: z.string().max(128),
+    requestId: z.string().max(100),
+    requestedAt: timestampSchema,
+    requestStatus: z.enum(['requesting', 'accepted', 'pending', 'rejected', 'uncertain']),
+    reusesTestId: z.string().max(260).optional(),
+    occurrenceKey: z.string().max(256).optional(),
+    deliveredAt: timestampSchema.optional(),
+    errorCode: z.string().optional(),
+});
 export const TABLES = {
     tasks: 'tasks',
     runs: 'task_runs',
@@ -259,6 +302,7 @@ export const TABLES = {
     activeRuns: 'active_runs',
     runIndex: 'run_index',
     scheduleOps: 'schedule_ops',
+    scheduleTests: 'schedule_tests',
     meta: 'meta',
 };
 /** `${runId}/${stepId}` — the composite key of the step table. */

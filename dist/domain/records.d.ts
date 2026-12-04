@@ -110,8 +110,8 @@ export declare const scheduleRefSchema: z.ZodObject<{
     timingKind: string;
     timing: Record<string, unknown>;
     state: "active" | "paused" | "unlinked";
-    lastError?: string | undefined;
     nextRunAt?: string | undefined;
+    lastError?: string | undefined;
     timeZone?: string | undefined;
 }, {
     title: string;
@@ -121,8 +121,8 @@ export declare const scheduleRefSchema: z.ZodObject<{
     timingKind: string;
     timing: Record<string, unknown>;
     state: "active" | "paused" | "unlinked";
-    lastError?: string | undefined;
     nextRunAt?: string | undefined;
+    lastError?: string | undefined;
     timeZone?: string | undefined;
 }>;
 export type ScheduleRef = z.infer<typeof scheduleRefSchema>;
@@ -180,8 +180,8 @@ export declare const taskRecordSchema: z.ZodObject<{
         timingKind: string;
         timing: Record<string, unknown>;
         state: "active" | "paused" | "unlinked";
-        lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        lastError?: string | undefined;
         timeZone?: string | undefined;
     }, {
         title: string;
@@ -191,8 +191,8 @@ export declare const taskRecordSchema: z.ZodObject<{
         timingKind: string;
         timing: Record<string, unknown>;
         state: "active" | "paused" | "unlinked";
-        lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        lastError?: string | undefined;
         timeZone?: string | undefined;
     }>>;
     createdAt: z.ZodString;
@@ -225,8 +225,8 @@ export declare const taskRecordSchema: z.ZodObject<{
         timingKind: string;
         timing: Record<string, unknown>;
         state: "active" | "paused" | "unlinked";
-        lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        lastError?: string | undefined;
         timeZone?: string | undefined;
     } | undefined;
 }, {
@@ -256,8 +256,8 @@ export declare const taskRecordSchema: z.ZodObject<{
         timingKind: string;
         timing: Record<string, unknown>;
         state: "active" | "paused" | "unlinked";
-        lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        lastError?: string | undefined;
         timeZone?: string | undefined;
     } | undefined;
 }>;
@@ -335,6 +335,49 @@ export declare const recoveryConfirmationSchema: z.ZodObject<{
     confirmationNote?: string | undefined;
 }>;
 export type RecoveryConfirmation = z.infer<typeof recoveryConfirmationSchema>;
+export declare const runArtifactSchema: z.ZodEffects<z.ZodObject<{
+    kind: z.ZodEnum<["https_url", "host_file"]>;
+    label: z.ZodString;
+    ref: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}>, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}>;
+export declare const runArtifactsSchema: z.ZodArray<z.ZodEffects<z.ZodObject<{
+    kind: z.ZodEnum<["https_url", "host_file"]>;
+    label: z.ZodString;
+    ref: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}>, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}, {
+    kind: "https_url" | "host_file";
+    label: string;
+    ref: string;
+}>, "many">;
+export type RunArtifact = z.infer<typeof runArtifactSchema>;
 export declare const runRecordSchema: z.ZodObject<{
     runId: z.ZodString;
     taskId: z.ZodString;
@@ -364,6 +407,37 @@ export declare const runRecordSchema: z.ZodObject<{
     }, {
         code: string;
         message: string;
+    }>>;
+    artifacts: z.ZodOptional<z.ZodArray<z.ZodEffects<z.ZodObject<{
+        kind: z.ZodEnum<["https_url", "host_file"]>;
+        label: z.ZodString;
+        ref: z.ZodString;
+    }, "strip", z.ZodTypeAny, {
+        kind: "https_url" | "host_file";
+        label: string;
+        ref: string;
+    }, {
+        kind: "https_url" | "host_file";
+        label: string;
+        ref: string;
+    }>, {
+        kind: "https_url" | "host_file";
+        label: string;
+        ref: string;
+    }, {
+        kind: "https_url" | "host_file";
+        label: string;
+        ref: string;
+    }>, "many">>;
+    attentionAcknowledged: z.ZodOptional<z.ZodObject<{
+        reason: z.ZodEnum<["failed", "interrupted"]>;
+        acknowledgedAt: z.ZodString;
+    }, "strip", z.ZodTypeAny, {
+        reason: "failed" | "interrupted";
+        acknowledgedAt: string;
+    }, {
+        reason: "failed" | "interrupted";
+        acknowledgedAt: string;
     }>>;
     resumesRunId: z.ZodOptional<z.ZodString>;
     /** Version of a recovery plan confirmed on the task board. */
@@ -492,6 +566,15 @@ export declare const runRecordSchema: z.ZodObject<{
         code: string;
         message: string;
     } | undefined;
+    artifacts?: {
+        kind: "https_url" | "host_file";
+        label: string;
+        ref: string;
+    }[] | undefined;
+    attentionAcknowledged?: {
+        reason: "failed" | "interrupted";
+        acknowledgedAt: string;
+    } | undefined;
     resumesRunId?: string | undefined;
     boardRecoveryPreview?: string | undefined;
     lastHeartbeatAt?: string | undefined;
@@ -544,6 +627,15 @@ export declare const runRecordSchema: z.ZodObject<{
     error?: {
         code: string;
         message: string;
+    } | undefined;
+    artifacts?: {
+        kind: "https_url" | "host_file";
+        label: string;
+        ref: string;
+    }[] | undefined;
+    attentionAcknowledged?: {
+        reason: "failed" | "interrupted";
+        acknowledgedAt: string;
     } | undefined;
     resumesRunId?: string | undefined;
     boardRecoveryPreview?: string | undefined;
@@ -794,6 +886,44 @@ export declare const globalStateSchema: z.ZodObject<{
     lastScheduleReconcileAt?: string | undefined;
 }>;
 export type GlobalState = z.infer<typeof globalStateSchema>;
+export declare const scheduleTestSchema: z.ZodObject<{
+    testId: z.ZodString;
+    taskId: z.ZodString;
+    ownerSessionId: z.ZodString;
+    scheduleId: z.ZodString;
+    requestId: z.ZodString;
+    requestedAt: z.ZodString;
+    requestStatus: z.ZodEnum<["requesting", "accepted", "pending", "rejected", "uncertain"]>;
+    reusesTestId: z.ZodOptional<z.ZodString>;
+    occurrenceKey: z.ZodOptional<z.ZodString>;
+    deliveredAt: z.ZodOptional<z.ZodString>;
+    errorCode: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    scheduleId: string;
+    taskId: string;
+    ownerSessionId: string;
+    testId: string;
+    requestId: string;
+    requestedAt: string;
+    requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
+    occurrenceKey?: string | undefined;
+    reusesTestId?: string | undefined;
+    deliveredAt?: string | undefined;
+    errorCode?: string | undefined;
+}, {
+    scheduleId: string;
+    taskId: string;
+    ownerSessionId: string;
+    testId: string;
+    requestId: string;
+    requestedAt: string;
+    requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
+    occurrenceKey?: string | undefined;
+    reusesTestId?: string | undefined;
+    deliveredAt?: string | undefined;
+    errorCode?: string | undefined;
+}>;
+export type ScheduleTest = z.infer<typeof scheduleTestSchema>;
 export declare const TABLES: {
     readonly tasks: "tasks";
     readonly runs: "task_runs";
@@ -802,6 +932,7 @@ export declare const TABLES: {
     readonly activeRuns: "active_runs";
     readonly runIndex: "run_index";
     readonly scheduleOps: "schedule_ops";
+    readonly scheduleTests: "schedule_tests";
     readonly meta: "meta";
 };
 /** `${runId}/${stepId}` — the composite key of the step table. */

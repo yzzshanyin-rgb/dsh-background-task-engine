@@ -23,6 +23,7 @@ import {
   runRecordSchema,
   runStepRecordSchema,
   scheduleOpRecordSchema,
+  scheduleTestSchema,
   stepKey,
   taskRecordSchema,
   type GlobalState,
@@ -58,6 +59,7 @@ export function createDomainSpec(): Record<string, unknown> {
       [TABLES.activeRuns]: { valueSchema: activeRunRecordSchema },
       [TABLES.runIndex]: { valueSchema: runIndexRecordSchema },
       [TABLES.scheduleOps]: { valueSchema: scheduleOpRecordSchema },
+      [TABLES.scheduleTests]: { valueSchema: scheduleTestSchema },
       [TABLES.meta]: { valueSchema: globalStateSchema },
     },
   };

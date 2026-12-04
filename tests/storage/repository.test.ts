@@ -59,7 +59,7 @@ describe('domain declaration', () => {
     expect(spec.name).not.toContain('-')
   })
 
-  it('declares three model tables plus the metadata table', () => {
+  it('declares model, journal and metadata tables', () => {
     const spec = createDomainSpec()
     expect(spec.name).toBe('dsh_background_task_engine')
     expect(spec.version).toBe(SCHEMA_VERSION)
@@ -69,6 +69,7 @@ describe('domain declaration', () => {
       'meta',
       'run_index',
       'schedule_ops',
+      'schedule_tests',
       'task_run_steps',
       'task_runs',
       'tasks',

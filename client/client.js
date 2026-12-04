@@ -880,6 +880,10 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        props.attention?.canAcknowledge ? h('button', {
+          type: 'button', className: 'dbte-btn', disabled: props.busy,
+          onClick: function () { props.onAcknowledge(props.attention) },
+        }, '标记已处理') : null,
         h('div', { className: 'dbte-id' }, run.runId),
         h(
           'div',
@@ -945,9 +949,106 @@ window.__ModuleLoader__.load({
           }, '查看原运行 ' + run.resumesRunId)) : null,
         ),
         run.summary ? h('div', { className: 'dbte-note' }, '结果摘要：' + run.summary) : null,
+        h(RunArtifacts, { items: data.artifacts }),
         h('div', { className: 'dbte-head', style: { marginTop: '10px' } }, h('h4', null, '步骤时间线')),
         h(StepList, { steps: data.steps }),
       )
+    }
+
+    function RunArtifacts(props) {
+      var items = Array.isArray(props.items) ? props.items : []
+      return h('section', { 'aria-label': '产出' },
+        h('h4', null, '产出'),
+        items.length === 0 ? h('p', { className: 'dbte-meta' }, '本次未记录产出。')
+          : h('ul', { className: 'dbte-steps' }, items.map(function (item, index) {
+            var link = item.kind === 'https_url' && /^https:\/\//i.test(item.ref)
+            return h('li', { key: item.kind + ':' + index }, h('div', null,
+              link ? h('a', { href: item.ref, target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer' }, item.label)
+                : h('strong', null, item.label),
+              h('span', { className: 'dbte-meta' }, link ? ' · 链接' : ' · 宿主文件'),
+              h(CopyPrompt, { label: '复制引用', text: item.ref })))
+          })))
+    }
+
+    function ScheduleDetails(props) {
+      var schedule = props.schedule
+      var confirmation = React.useState(false)
+      var submitting = React.useRef(false)
+      var request = React.useRef(null)
+      var busy = React.useState(false)
+      var error = React.useState('')
+      var test = schedule.latestTest
+      var tracking = test && Date.parse(test.trackUntil) > Date.now()
+      var active = test && (test.requestStatus === 'requesting' || activeRun(test.run))
+      var needsReview = test && !test.run && test.requestStatus !== 'rejected' && !tracking
+      var canStart = schedule.canTest && !active && (!tracking || test.requestStatus === 'rejected' || test.run)
+      var previousId = needsReview ? test.testId : undefined
+      var key = ['dbte-schedule-test', props.session, props.task.taskId, schedule.scheduleId, previousId || ''].join(':')
+      var labels = {
+        requesting: '正在请求宿主', accepted: '已请求宿主试触发', pending: '宿主已有投递等待处理',
+        rejected: '宿主拒绝试触发', uncertain: '请求结果待核验',
+      }
+
+      function submit() {
+        if (submitting.current || !canStart) return
+        var requestId = savedRecoveryRequest(key) || (request.current?.key === key ? request.current.id : newRecoveryRequestId())
+        request.current = { key: key, id: requestId }
+        saveRecoveryRequest(key, requestId)
+        submitting.current = true
+        busy[1](true)
+        error[1]('')
+        requestJson('/action', undefined, {
+          action: 'schedule-test', session: props.session, taskId: props.task.taskId,
+          scheduleId: schedule.scheduleId, expectedRevision: props.task.revision,
+          requestId: requestId, previousTestId: previousId, confirmed: true,
+        }).then(function (result) {
+          if (result.requestStatus !== 'requesting') {
+            saveRecoveryRequest(key, undefined)
+            request.current = null
+          }
+          confirmation[1](false)
+          props.refresh()
+        }).catch(function (failure) {
+          error[1](failure.message)
+          if (failure.code === 'TASK_REVISION_CONFLICT') {
+            saveRecoveryRequest(key, undefined)
+            request.current = null
+            confirmation[1](false)
+            props.refresh()
+          }
+        }).finally(function () { submitting.current = false; busy[1](false) })
+      }
+
+      var nextLabel = schedule.state === 'paused' || schedule.hostStatus === 'paused' ? '已暂停'
+        : schedule.pastDue ? '计划时间已过'
+        : schedule.nextRunAt ? (schedule.nextRunSource === 'host' ? '宿主计划时间 ' : '预计时间 ') + shortTime(schedule.nextRunAt)
+        : '暂无法取得下次时间'
+      return h('section', { 'aria-label': '定时' },
+        h('div', { className: 'dbte-head' }, h('h4', null, '定时'), h('span', { className: 'dbte-spacer' }),
+          h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0],
+            onClick: function () { confirmation[1](true) } }, '试触发一次')),
+        h('p', null, '规则' + labelOf({ active: '已启用', paused: '已暂停', unlinked: '已解除' }, schedule.state) + ' · ' + nextLabel),
+        !schedule.canTest ? h('p', { className: 'dbte-meta' }, schedule.hostStatus === 'unavailable'
+          ? '宿主未提供 Schedule 服务' : schedule.hostStatus === 'unverified' ? '无法核验宿主规则'
+            : '请在 DSH 原生定时中核对启用状态和目标会话。') : null,
+        schedule.latestScheduledRun ? h('div', null,
+          '最近定时运行 · ' + runLabel(schedule.latestScheduledRun) + ' · ' + shortTime(schedule.latestScheduledRun.startedAt),
+          !schedule.latestScheduledRun.occurrenceVerified ? ' · 触发未核验' : '',
+          h('button', { type: 'button', className: 'dbte-btn',
+            onClick: function () { props.onOpenRun(schedule.latestScheduledRun.runId) } }, '查看定时运行')) : '尚无定时运行记录',
+        test ? h('p', { role: 'status' }, labels[test.requestStatus],
+          test.deliveredAt ? ' · 宿主已投递' : '',
+          test.run ? h('button', { type: 'button', className: 'dbte-btn',
+            onClick: function () { props.onOpenRun(test.run.runId) } }, '本次运行 · ' + runLabel(test.run))
+            : !tracking ? ' · 暂未观察到运行，可刷新或核对 DSH 原生定时' : '',
+          test.requestStatus === 'accepted' && !test.canCorrelate ? ' · 当前宿主无法关联本次请求' : '') : null,
+        error[0] ? h('p', { role: 'alert' }, error[0]) : null,
+        confirmation[0] ? h('div', { className: 'dbte-note' },
+          h('p', null, '将在会话 ' + props.session + ' 实际执行「' + props.task.title + '」的步骤（版本 ' + props.task.revision + '）。'),
+          needsReview ? h('p', null, '请先在原生定时中核对前次请求，前次可能仍会运行。') : null,
+          h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: function () { confirmation[1](false) } }, '返回'),
+          h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0], onClick: submit },
+            needsReview ? '已核对，确认试触发' : '确认试触发')) : null)
     }
 
     function TaskDetail(props) {
@@ -958,7 +1059,11 @@ window.__ModuleLoader__.load({
           return requestJson('/task', { session: session, taskId: taskId }, undefined, signal)
         },
         [session, taskId],
-        function (data) { return data.runs.some(activeRun) },
+        function (data) {
+          var test = data.schedule?.latestTest
+          return data.runs.some(activeRun) || Boolean(test && !test.run && test.requestStatus !== 'rejected'
+            && Date.parse(test.trackUntil) > Date.now())
+        },
         props.reloadToken,
       )
       var snapshot = loaded[0]
@@ -1028,19 +1133,17 @@ window.__ModuleLoader__.load({
           { className: 'dbte-kv' },
           h('dt', null, '更新于'),
           h('dd', null, shortTime(task.updatedAt)),
-          h('dt', null, '定时'),
-          h(
-            'dd',
-            null,
-            data.schedule === null
-              ? '未关联'
-              : labelOf({ active: '已启用', paused: '已暂停', unlinked: '已解除' }, data.schedule.state) +
-                ' · ' +
-                (data.schedule.nextRunAt ? shortTime(data.schedule.nextRunAt) : '下次时间未知'),
-          ),
           h('dt', null, '步骤'),
           h('dd', null, String(task.steps.length)),
         ),
+        data.latestSuccessfulRun ? h('section', { 'aria-label': '最近一次成功' },
+          h('div', { className: 'dbte-head' }, h('h4', null, '最近一次成功'), timeView(data.latestSuccessfulRun.finishedAt),
+            h('button', { type: 'button', className: 'dbte-btn',
+              onClick: function () { props.onOpenRun(data.latestSuccessfulRun.runId) } }, '查看成功运行')),
+          data.latestSuccessfulRun.summary ? h('p', null, data.latestSuccessfulRun.summary) : null,
+          h(RunArtifacts, { items: data.latestSuccessfulRun.artifacts })) : null,
+        data.schedule ? h(ScheduleDetails, { key: data.schedule.scheduleId, schedule: data.schedule,
+          task: task, session: session, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : h('p', null, '未关联定时'),
         h(
           'ul',
           { className: 'dbte-steps' },
@@ -1127,9 +1230,65 @@ window.__ModuleLoader__.load({
       return { items: Array.from(rows.values()), nextCursor: cursor }
     }
 
+    function AttentionList(props) {
+      var pages = props.pages[0]
+      var list = React.useRef(null)
+      var restore = React.useRef(null)
+      var loaded = useSnapshot(async function (signal) {
+        var cursor
+        var data
+        var items = new Map()
+        for (var page = 0; page < pages; page += 1) {
+          data = await requestJson('/attention', { session: props.session, cursor: cursor }, undefined, signal)
+          data.items.forEach(function (item) { items.set(item.runId, item) })
+          cursor = data.nextCursor
+          if (!cursor) break
+        }
+        return { ...data, items: Array.from(items.values()) }
+      }, [props.session, 'attention'], function (data) { return data.hasActiveRuns },
+      props.reloadToken + '/' + pages, function () {
+        var node = list.current
+        var body = node?.closest('.dbte-board-body')
+        restore.current = { body: body, top: body?.scrollTop, focus: node?.contains(document.activeElement)
+          ? document.activeElement.dataset.attentionId : undefined }
+      })
+      var snapshot = loaded[0]
+      var data = snapshot.data
+      React.useEffect(function () {
+        var saved = restore.current
+        restore.current = null
+        if (!saved) return
+        if (saved.body && saved.top !== undefined) saved.body.scrollTop = saved.top
+        if (saved.focus) {
+          var item = Array.from(list.current?.querySelectorAll('[data-attention-id]') ?? [])
+            .find(function (button) { return button.dataset.attentionId === saved.focus })
+          item?.focus({ preventScroll: true })
+        }
+      }, [data])
+      var reason = { blocked: '等待输入', confirmation: '需要人工确认', timeout: '已超时',
+        suspected_stale: '疑似失联', failed: '失败', interrupted: '已中断' }
+      var action = { 'view-recovery': '查看等待认领的恢复运行', 'review-recovery': '查看等待事项或恢复计划', 'view-run': '查看运行' }
+      return h('section', { ref: list, 'aria-label': '待处理运行' },
+        h('div', { className: 'dbte-head' }, h('h4', null, '待处理运行' + (data ? '（' + data.total + '）' : '')),
+          h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, '刷新')),
+        readError(snapshot, loaded[1]),
+        data ? data.items.length ? h('ul', { className: 'dbte-steps' }, data.items.map(function (item) {
+          return h('li', { key: item.runId }, h('div', null,
+            h('strong', null, item.title), ' · ' + reason[item.reason] + ' · ', timeView(item.enteredAt),
+            item.detail ? h('p', { className: 'dbte-meta' }, item.detail) : null,
+            h('button', { type: 'button', className: 'dbte-btn', 'data-attention-id': item.runId,
+              onClick: function () { props.onOpenRun(item, item.recoveryRunId || item.runId) } }, action[item.primaryAction]),
+            item.recoveryRunId ? h('button', { type: 'button', className: 'dbte-btn',
+              onClick: function () { props.onOpenRun(item, item.runId) } }, '查看原运行') : null))
+        })) : h('p', { role: 'status' }, '当前会话没有待处理运行。')
+          : snapshot.phase === 'loading' ? h('p', { role: 'status' }, '读取待处理运行…') : null,
+        data?.nextCursor ? h('button', { type: 'button', className: 'dbte-btn', disabled: snapshot.phase === 'loading',
+          onClick: function () { props.pages[1](pages + 1) } }, '加载更多') : null)
+    }
+
     function TaskList(props) {
       var session = props.session
-      var filter = React.useState({ status: '', query: '', pages: 1 })
+      var filter = props.filter
       var current = filter[0]
       var setFilter = filter[1]
       var listRef = React.useRef(null)
@@ -1179,6 +1338,10 @@ window.__ModuleLoader__.load({
         var run = row.lastRun
         var time = run?.updatedAt || row.updatedAt
         var meta = [row.trigger === 'schedule' ? '定时' : '手动']
+        if (row.schedule?.nextRunAt) meta.push('预计 ' + shortTime(row.schedule.nextRunAt))
+        if (row.schedule?.latestScheduledRun) meta.push('上次定时 ' + runLabel(row.schedule.latestScheduledRun))
+        if (row.latestSuccessfulRun?.finishedAt) meta.push('最近成功 ' + shortTime(row.latestSuccessfulRun.finishedAt)
+          + ' · ' + row.latestSuccessfulRun.artifactCount + ' 项产出')
         if (activeRun(run) && run.currentStepTitle) meta.push(run.currentStepTitle)
         if (activeRun(run) && typeof run.requiredTotal === 'number') {
           meta.push(run.requiredCompleted + '/' + run.requiredTotal + ' 必需步骤')
@@ -1212,7 +1375,7 @@ window.__ModuleLoader__.load({
         var grouped = { attention: [], active: [], rest: [] }
         data.items.forEach(function (row) { grouped[taskGroup(row)].push(taskRow(row)) })
         var groups = []
-        ;[['attention', '待处理'], ['active', '执行中'], ['rest', '其他任务']].forEach(function (group) {
+        ;[['attention', '最近运行异常'], ['active', '执行中'], ['rest', '其他任务']].forEach(function (group) {
           if (grouped[group[0]].length === 0) return
           groups.push(h('h3', { className: 'dbte-list-group', key: group[0] }, group[1]))
           groups.push.apply(groups, grouped[group[0]])
@@ -1347,6 +1510,8 @@ window.__ModuleLoader__.load({
       var stack = React.useState({ view: 'list', taskId: undefined, runId: undefined })
       var route = stack[0]
       var setRoute = stack[1]
+      var listFilter = React.useState({ status: '', query: '', pages: 1 })
+      var attentionPages = React.useState(1)
       var revision = React.useState(0)
       var reloadToken = revision[0]
       var setReloadToken = revision[1]
@@ -1359,6 +1524,21 @@ window.__ModuleLoader__.load({
         setReloadToken(function (previous) {
           return previous + 1
         })
+      }
+
+      function acknowledge(item) {
+        if (busy[0]) return
+        setBusy(true)
+        requestJson('/action', undefined, {
+          action: 'acknowledge-run-attention', session: props.session,
+          taskId: item.taskId, runId: item.runId, reason: item.reason,
+        }).then(function () {
+          setRoute({ view: 'attention' })
+          refresh()
+        }).catch(function (error) {
+          setNotice({ kind: 'error', text: error.message })
+          refresh()
+        }).finally(function () { setBusy(false) })
       }
 
       function runAction(task, action) {
@@ -1432,8 +1612,10 @@ window.__ModuleLoader__.load({
           runId: route.runId,
           busy: busy[0],
           reloadToken: reloadToken,
+          attention: route.attention,
+          onAcknowledge: acknowledge,
           onBack: function () {
-            setRoute({ view: 'detail', taskId: route.taskId, runId: undefined })
+            setRoute(route.attention ? { view: 'attention' } : { view: 'detail', taskId: route.taskId, runId: undefined })
           },
           onResumeRun: resumeRun,
           onOpenRun: function (runId) {
@@ -1450,12 +1632,21 @@ window.__ModuleLoader__.load({
             setRoute({ view: 'list', taskId: undefined, runId: undefined })
           },
           onAction: runAction,
+          onChanged: refresh,
           onOpenRun: function (runId) {
             setRoute({ view: 'run', taskId: route.taskId, runId: runId })
           },
         })
+      } else if (route.view === 'attention') {
+        body = h(AttentionList, {
+          session: props.session, pages: attentionPages, reloadToken: reloadToken,
+          onOpenRun: function (item, runId) {
+            setRoute({ view: 'run', taskId: item.taskId, runId: runId, attention: runId === item.runId ? item : { canAcknowledge: false } })
+          },
+        })
       } else {
         body = h(TaskList, {
+          filter: listFilter,
           session: props.session,
           reloadToken: reloadToken,
           onOpenTask: function (taskId) {
@@ -1469,6 +1660,13 @@ window.__ModuleLoader__.load({
         { className: 'dbte-board' },
         notice[0]
           ? h('div', { className: 'dbte-note', 'data-kind': notice[0].kind, role: notice[0].kind === 'error' ? 'alert' : 'status' }, notice[0].text)
+          : null,
+        route.view === 'list' || route.view === 'attention'
+          ? h('nav', { className: 'dbte-head', 'aria-label': '任务看板视图' },
+            h('button', { type: 'button', className: 'dbte-btn', 'aria-pressed': route.view === 'list',
+              onClick: function () { setRoute({ view: 'list' }) } }, '任务列表'),
+            h('button', { type: 'button', className: 'dbte-btn', 'aria-pressed': route.view === 'attention',
+              onClick: function () { setRoute({ view: 'attention' }) } }, '待处理'))
           : null,
         body,
         h(

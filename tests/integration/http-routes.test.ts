@@ -77,7 +77,7 @@ async function call(
   return { status, body: JSON.parse(payload) as Record<string, unknown> }
 }
 
-async function build(): Promise<{
+async function build(schedule = new FakeSchedule()): Promise<{
   routes: Map<string, (req: unknown, res: unknown) => Promise<void>>
   engine: TaskEngine
   taskId: string
@@ -87,7 +87,7 @@ async function build(): Promise<{
   const engine = new TaskEngine(
     {
       storageDomain: facility,
-      schedule: new FakeSchedule(),
+      schedule,
       emit: () => undefined,
       logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
       inject: () => undefined,
@@ -109,6 +109,7 @@ describe('board routes', () => {
     const { routes, engine } = await build()
     expect([...routes.keys()].sort()).toEqual([
       `${ROUTE_PREFIX}/action`,
+      `${ROUTE_PREFIX}/attention`,
       `${ROUTE_PREFIX}/run`,
       `${ROUTE_PREFIX}/status`,
       `${ROUTE_PREFIX}/task`,
@@ -383,6 +384,128 @@ describe('board recovery and progress', () => {
     expect(rejected.body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
     expect(engine.repository.listRuns()).toHaveLength(1)
     expect((await call(routes, url)).body.resumePreview).toMatchObject({ canResume: false, reason: expect.stringContaining('暂停') })
+    await engine.dispose()
+  })
+})
+
+
+describe('board schedule tests', () => {
+  it('reserves once before delivery, preserves uncertainty, and never matches an unrelated run', async () => {
+    const schedule = new FakeSchedule()
+    const { engine, routes, taskId, runId } = await build(schedule)
+    await engine.runService.finish({ sessionId: SESSION_A, runId, status: 'failed', error: { code: 'TEST', message: 'first run' } })
+    const attached = await engine.taskService.scheduleCreate({
+      sessionId: SESSION_A, taskId, timing: { kind: 'every', everySeconds: 60 },
+    })
+    const scheduleId = attached.scheduleId
+    const expectedRevision = attached.revision
+    const url = `/task?session=${SESSION_A}&taskId=${taskId}`
+    const request = { session: SESSION_A, taskId, scheduleId, expectedRevision, action: 'schedule-test',
+      confirmed: true, requestId: 'schedule-test-abcd' }
+    const post = (extra: Record<string, unknown>) => call(routes, '/action', { method: 'POST', body: { ...request, ...extra } })
+    expect((await post({ confirmed: false })).status).toBe(400)
+    expect((await post({ session: SESSION_B })).status).toBe(404)
+    expect((await post({ expectedRevision: expectedRevision - 1 })).body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
+    expect(schedule.calls.filter(call => call.op === 'run')).toHaveLength(0)
+    const occurrenceKey = new Date(Date.now() + 1000).toISOString()
+    schedule.run = async () => {
+      schedule.calls.push({ op: 'run', request: { id: scheduleId } })
+      return { id: scheduleId, lastDelivery: { scheduledAt: occurrenceKey, deliveredAt: occurrenceKey, targetSessionId: SESSION_A } }
+    }
+    await Promise.all([post({}), post({ requestId: 'different-entry-002' })])
+    expect(schedule.calls.filter(call => call.op === 'run')).toHaveLength(1)
+    const unrelated = await engine.runService.start({ sessionId: SESSION_A, taskId, triggerType: 'schedule',
+      scheduleId, occurrenceKey: 'different-occurrence' })
+    const unlinked = await call(routes, url)
+    expect(unlinked.body.schedule).toMatchObject({ latestTest: { run: null, requestStatus: 'accepted', deliveredAt: occurrenceKey },
+      latestScheduledRun: { runId: unrelated.run.runId } })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: unrelated.run.runId, status: 'failed', error: { code: 'TEST', message: 'unrelated' } })
+    const matching = await engine.runService.start({ sessionId: SESSION_A, taskId, triggerType: 'schedule', scheduleId, occurrenceKey })
+    const duplicate = await engine.runService.start({ sessionId: SESSION_A, taskId, triggerType: 'schedule', scheduleId, occurrenceKey })
+    expect(duplicate).toMatchObject({ deduplicated: true, run: { runId: matching.run.runId } })
+    expect((await call(routes, url)).body.schedule).toMatchObject({ latestTest: { run: { runId: matching.run.runId } } })
+    expect(JSON.stringify((await call(routes, url)).body)).not.toContain('executionToken')
+    await engine.runService.finish({ sessionId: SESSION_A, runId: matching.run.runId, status: 'failed',
+      error: { code: 'TEST', message: 'matched run finished' } })
+    expect((await post({ requestId: 'different-entry-002' })).body).toMatchObject({ requestStatus: 'accepted' })
+    expect(schedule.calls.filter(call => call.op === 'run')).toHaveLength(1)
+    await engine.dispose()
+  })
+
+  it('turns a persisted in-flight test into a verifiable unknown after restart recovery', async () => {
+    const { engine, taskId } = await build()
+    const requestedAt = new Date().toISOString()
+    const test = { testId: 'test-restart', taskId, ownerSessionId: SESSION_A, scheduleId: 'rule-restart',
+      requestId: 'schedule-test-restart', requestedAt, requestStatus: 'requesting' as const }
+    await engine.repository.saveScheduleTest(test)
+    await engine.repository.recoverScheduleTests(90)
+    expect(engine.repository.scheduleTestRows(taskId, 'rule-restart')).toEqual([{ ...test, requestStatus: 'uncertain' }])
+    await engine.dispose()
+  })
+})
+
+describe('run artifacts', () => {
+  it('validates submissions through the tool and keeps the last successful result after a failure', async () => {
+    const { routes, engine, taskId, runId } = await build()
+    const tool = createRunTools(() => engine).find(tool => tool.name === 'task_run_finish')!
+    const agent = { agent: { session: { id: SESSION_A } }, id: SESSION_A }
+    for (const step of await engine.runService.stepsOf(runId)) {
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId, stepId: step.stepId, action: 'started' })
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId, stepId: step.stepId, action: 'completed' })
+    }
+    const submit = (artifacts: unknown[]) => tool.execute({ runId, status: 'succeeded', summary: '完成', artifacts }, agent)
+    for (const ref of ['file:///etc/passwd', 'https://user:password@example.com/a', 'https://example.com/?X-Amz-Signature=test']) {
+      expect(await submit([{ kind: 'https_url', label: '无效', ref }]))
+        .toMatchObject({ error: { code: 'TASK_INVALID_ARGUMENTS' } })
+    }
+    expect(await submit([{ kind: 'host_file', label: '路径', ref: '../report' }]))
+      .toMatchObject({ error: { code: 'TASK_INVALID_ARGUMENTS' } })
+    expect(engine.repository.getRun(runId)?.status).toBe('running')
+    const artifact = { kind: 'https_url', label: '周报', ref: 'https://example.com/report' }
+    expect(await submit([artifact, artifact])).toMatchObject({ status: 'succeeded' })
+    expect(await submit([])).toMatchObject({ error: { code: 'TASK_RUN_ALREADY_FINISHED' } })
+    const later = await engine.runService.start({ taskId, sessionId: SESSION_A })
+    await engine.runService.finish({ sessionId: SESSION_A, runId: later.run.runId, status: 'failed',
+      error: { code: 'TEST', message: 'later run failed' } })
+    expect((await call(routes, `/task?session=${SESSION_A}&taskId=${taskId}`)).body.latestSuccessfulRun)
+      .toMatchObject({ runId, summary: '完成', artifacts: [artifact] })
+    expect((await call(routes, `/run?session=${SESSION_A}&runId=${runId}`)).body.artifacts).toEqual([artifact])
+    expect((await call(routes, `/run?session=${SESSION_B}&runId=${runId}`)).status).toBe(404)
+    expect((await call(routes, `/run?session=${SESSION_A}&runId=${later.run.runId}`)).body.artifacts).toEqual([])
+    await engine.dispose()
+  })
+})
+
+describe('session attention', () => {
+  it('keeps older failures across later runs and pages, then acknowledges only the exact session run', async () => {
+    const { engine, routes, taskId, runId } = await build()
+    const fail = (id: string) => engine.runService.finish({ sessionId: SESSION_A, runId: id, status: 'failed',
+      error: { code: 'TEST', message: 'failure' } })
+    await fail(runId)
+    const second = (await engine.runService.start({ sessionId: SESSION_A, taskId })).run
+    await engine.runService.finish({ sessionId: SESSION_A, runId: second.runId, status: 'blocked', summary: '请补输入' })
+    const path = `/attention?session=${SESSION_A}&limit=1`
+    const first = await call(routes, path)
+    expect(first.body).toMatchObject({ total: 2, items: [{ runId: second.runId, reason: 'blocked', canAcknowledge: false }] })
+    expect((await call(routes, path + '&cursor=' + first.body.nextCursor)).body).toMatchObject({
+      total: 2, items: [{ runId, reason: 'failed', canAcknowledge: true }],
+    })
+    expect((await call(routes, `/attention?session=${SESSION_B}`)).body).toMatchObject({ total: 0, items: [] })
+    const action = { action: 'acknowledge-run-attention', session: SESSION_A, taskId, runId, reason: 'failed' }
+    const post = (extra: Record<string, unknown>) => call(routes, '/action', { method: 'POST', body: { ...action, ...extra } })
+    expect((await post({ session: SESSION_B })).status).toBe(404)
+    expect((await post({ runId: second.runId, reason: 'blocked' })).body).toMatchObject({ error: { code: 'TASK_PERMISSION_DENIED' } })
+    const original = engine.repository.getRun(runId)!
+    expect((await post({})).body).toMatchObject({ runId, acknowledged: true })
+    expect((await post({})).body).toMatchObject({ runId, acknowledged: true })
+    expect(engine.repository.getRun(runId)).toMatchObject({ status: 'failed', error: original.error, updatedAt: original.updatedAt })
+    expect((await call(routes, path)).body).toMatchObject({ total: 1 })
+    const preview = engine.runService.recoveryPreview(SESSION_A, second.runId)!
+    const recovery = await engine.runService.resume({ sessionId: SESSION_A, runId: second.runId,
+      board: { taskId, previewVersion: preview.previewVersion, requestId: 'attention-recovery-test' } })
+    expect((await call(routes, path)).body).toMatchObject({ total: 1, items: [{ recoveryRunId: recovery.run.runId }] })
+    await engine.runService.begin({ sessionId: SESSION_A, runId: recovery.run.runId })
+    expect((await call(routes, path)).body).toMatchObject({ total: 0, hasActiveRuns: true })
     await engine.dispose()
   })
 })

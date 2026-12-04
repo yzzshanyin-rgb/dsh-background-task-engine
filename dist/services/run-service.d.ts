@@ -12,7 +12,7 @@
  *    so a step write that outlived a failed summary write heals on the next
  *    touch instead of leaving a run that can never finish.
  */
-import type { RunRecord, RunStepRecord, StepError, FailureCategory } from '../domain/records.js';
+import type { RunRecord, RunStepRecord, StepError, FailureCategory, RunArtifact } from '../domain/records.js';
 import { runIndexKey } from '../domain/records.js';
 import { orderedSteps, runTransitionProblem } from '../domain/state.js';
 import { KeyedMutex } from '../utils/mutex.js';
@@ -54,6 +54,7 @@ export interface FinishInput {
     runId: string;
     status: 'succeeded' | 'failed' | 'blocked' | 'interrupted' | 'skipped';
     summary?: string;
+    artifacts?: RunArtifact[];
     error?: StepError;
     failureCategory?: FailureCategory;
     executionToken?: string;
@@ -161,6 +162,28 @@ export declare class RunService {
         run: RunRecord;
         steps: RunStepRecord[];
     }>;
+    attentionPage(sessionId: string, limit: number, cursor?: string): {
+        items: {
+            runId: string;
+            taskId: string;
+            title: string;
+            reason: "blocked" | "failed" | "interrupted" | "timeout" | "suspected_stale" | "confirmation";
+            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+            enteredAt: string;
+            detail: string | null;
+            recoveryRunId: string | null;
+            primaryAction: string;
+            canAcknowledge: boolean;
+        }[];
+        total: number;
+        nextCursor: string | null;
+        hasActiveRuns: boolean;
+    };
+    acknowledgeAttention(sessionId: string, taskId: string, runId: string, reason: string): Promise<{
+        runId: string;
+        acknowledged: boolean;
+    }>;
+    private attentionReason;
     recoveryPreview(sessionId: string, runId: string): {
         canResume: boolean;
         reason: string | null;

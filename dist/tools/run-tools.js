@@ -7,7 +7,7 @@ import { isFailure } from './shared.js';
 import { EXECUTION_PROTOCOL } from '../prompt/guidance.js';
 import { elapsedLabel } from '../utils/time.js';
 import { shortId } from '../utils/id.js';
-import { RUN_STATUSES } from '../domain/records.js';
+import { RUN_STATUSES, runArtifactsSchema } from '../domain/records.js';
 import { buildTool, out, progressLine, renderGeneric, runView, RUN_FIELDS, } from './shared.js';
 const ERROR_INPUT = {
     type: 'object',
@@ -240,6 +240,14 @@ export function createRunTools(engine) {
                 description: '终态结果；blocked 表示等待用户处理。',
             },
             summary: { type: 'string', description: '结果摘要（最多 2000 字符）。' },
+            artifacts: {
+                type: 'array', description: '本次产出，最多 5 条。只提交无凭证的 HTTPS 地址或宿主文件引用。',
+                items: {
+                    type: 'object',
+                    properties: { kind: { type: 'string', enum: ['https_url', 'host_file'] }, label: { type: 'string' }, ref: { type: 'string' } },
+                    required: ['kind', 'label', 'ref'],
+                },
+            },
             error: ERROR_INPUT,
         },
         args: z.object({
@@ -247,6 +255,7 @@ export function createRunTools(engine) {
             executionToken: z.string().trim().min(4).max(200).optional(),
             status: z.enum(['succeeded', 'failed', 'blocked', 'interrupted', 'skipped']),
             summary: z.string().trim().max(2000).optional(),
+            artifacts: runArtifactsSchema.optional(),
             error: errorInput.optional(),
         }),
         output: out(RUN_FIELDS, ['runId', 'status']),
@@ -282,6 +291,7 @@ export function createRunTools(engine) {
                 executionToken: args.executionToken,
                 status: args.status,
                 summary: args.summary,
+                artifacts: args.artifacts,
                 error: toStepError(args.error),
             });
             return runView(finished.run, finished.steps);

@@ -109,6 +109,7 @@ export interface ScheduleRecordLike {
   createdAt?: string
   updatedAt?: string
   executionActive?: boolean
+  nextRunAt?: string
   [key: string]: unknown
 }
 
@@ -122,6 +123,7 @@ export interface ScheduleEditResultLike {
 export interface ScheduleRunResultLike {
   id: string
   code?: string
+  lastDelivery?: { scheduledAt: string; deliveredAt: string; targetSessionId: string }
   [key: string]: unknown
 }
 
