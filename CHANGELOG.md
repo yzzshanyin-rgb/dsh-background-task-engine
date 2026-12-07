@@ -12,6 +12,7 @@ the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - 比对 Cron 时兼容宿主返回的含秒表达式，并区分秒字段不同的规则。
 - 看板读取只显示排队认领期限，过期状态由实际认领或维护流程写入。
 - 发布核对标签指向的提交与版本化证据目录，归档通过核验的宿主验收报告。
+- DSH 原生工具结果向首次认领的 Agent 提供步骤 ID 和执行凭证，失败回执可直接展示错误原因。
 
 ### Added
 

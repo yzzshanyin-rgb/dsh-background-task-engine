@@ -45,7 +45,7 @@ export function createEngineTools(engine) {
             leaseExpiresAt: { type: 'string' },
             accepted: { type: 'boolean' },
             warning: { type: 'string' },
-        }, ['runId', 'status', 'accepted']),
+        }),
         render: renderHeartbeat,
         async execute(args, active) {
             const result = await active.runService.heartbeat({
@@ -94,7 +94,7 @@ export function createEngineTools(engine) {
             staleRunsSuspected: { type: 'integer' },
             lastError: { type: 'string' },
             runs: { type: 'array', items: { type: 'object', additionalProperties: true } },
-        }, ['storageAvailable', 'scheduleAvailable', 'integrityStatus']),
+        }),
         render: (args, value) => {
             if (isFailure(value))
                 return renderGeneric(args, value);

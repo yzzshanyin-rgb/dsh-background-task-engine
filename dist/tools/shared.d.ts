@@ -30,8 +30,8 @@ export interface JsonSchemaNode {
     examples?: unknown[];
 }
 export declare const ERROR_SCHEMA: JsonSchemaNode;
-/** Object-rooted output schema with the shared `success` / `error` pair. */
-export declare function out(properties: Record<string, JsonSchemaNode>, required?: string[]): JsonSchemaNode;
+/** Native DSH validates success and failure against the same object schema. */
+export declare function out(properties: Record<string, JsonSchemaNode>): JsonSchemaNode;
 export declare const STEP_SCHEMA: JsonSchemaNode;
 export declare const STEPS_ARRAY_SCHEMA: JsonSchemaNode;
 export declare const TASK_FIELDS: Record<string, JsonSchemaNode>;

@@ -119,7 +119,7 @@ export function createScheduleTool(engine) {
             pendingOperations: { type: 'array', items: { type: 'object', properties: {
                         operationId: { type: 'string' }, action: { type: 'string' }, status: { type: 'string' },
                     } } },
-        }, ['action']),
+        }),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))

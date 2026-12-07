@@ -20,10 +20,11 @@ describe('uniform envelope', () => {
   })
 
   it('declares success and error on every output schema', () => {
-    const schema = out(TASK_FIELDS, ['taskId'])
+    const schema = out(TASK_FIELDS)
     expect(schema.properties?.success).toEqual({ type: 'boolean' })
     expect(schema.properties?.error?.properties?.code?.enum).toContain('TASK_RUN_ALREADY_FINISHED')
-    expect(schema.required).toEqual(['success', 'taskId'])
+    expect(schema.required).toEqual(['success'])
+    expect(schema.properties?.taskId).toEqual({ type: 'string' })
   })
 })
 
@@ -78,6 +79,27 @@ describe('host schedule prompt', () => {
 })
 
 describe('tool rendering (what the model sees)', () => {
+  it('gives the initial executor a credential and exact step details, and hides them on replay', async () => {
+    const harness = createHarness()
+    try {
+      const task = expectOk(await harness.call('task_create', SESSION_A, { title: '执行工具验收', steps: THREE_STEPS }))
+      const input = { taskId: task.taskId, manualRunId: 'render-execution' }
+      const run = expectOk(await harness.call('task_run', SESSION_A, input))
+      const definition = harness.tools.get('task_run')!
+      const initial = definition.output.render(input, run).map(block => block.text).join('\n')
+      const step = (run.steps as Array<Record<string, unknown>>)[0]!
+      expect(initial).toContain(String(run.executionToken))
+      expect(initial).toContain(String(step.stepId))
+      expect(initial).toContain(String(step.instruction))
+      const replay = expectOk(await harness.call('task_run', SESSION_A, input))
+      const repeated = definition.output.render(input, replay).map(block => block.text).join('\n')
+      expect(repeated).toContain('不要再执行步骤')
+      expect(repeated).not.toContain(String(run.executionToken))
+    } finally {
+      await harness.dispose()
+    }
+  })
+
   it('renders a created task with its id, steps and revision', async () => {
     const harness = createHarness()
     const definition = harness.tools.get('task_create')!

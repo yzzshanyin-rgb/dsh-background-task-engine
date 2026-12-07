@@ -47,10 +47,9 @@ export const ERROR_SCHEMA: JsonSchemaNode = {
   required: ['code', 'message', 'retryable'],
 }
 
-/** Object-rooted output schema with the shared `success` / `error` pair. */
+/** Native DSH validates success and failure against the same object schema. */
 export function out(
   properties: Record<string, JsonSchemaNode>,
-  required: string[] = [],
 ): JsonSchemaNode {
   return {
     type: 'object',
@@ -60,7 +59,7 @@ export function out(
       error: ERROR_SCHEMA,
       ...properties,
     },
-    required: ['success', ...required],
+    required: ['success'],
   }
 }
 

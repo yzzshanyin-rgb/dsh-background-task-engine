@@ -52,7 +52,6 @@ export function createEngineTools(engine: () => TaskEngine): ToolDefinitionLike[
           accepted: { type: 'boolean' },
           warning: { type: 'string' },
         },
-        ['runId', 'status', 'accepted'],
       ),
       render: renderHeartbeat,
       async execute(args, active) {
@@ -109,7 +108,6 @@ export function createEngineTools(engine: () => TaskEngine): ToolDefinitionLike[
           lastError: { type: 'string' },
           runs: { type: 'array', items: { type: 'object', additionalProperties: true } },
         },
-        ['storageAvailable', 'scheduleAvailable', 'integrityStatus'],
       ),
       render: (args, value) => {
         if (isFailure(value)) return renderGeneric(args, value)

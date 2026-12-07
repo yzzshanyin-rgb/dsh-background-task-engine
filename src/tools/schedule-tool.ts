@@ -132,7 +132,6 @@ export function createScheduleTool(engine: () => TaskEngine): ToolDefinitionLike
             operationId: { type: 'string' }, action: { type: 'string' }, status: { type: 'string' },
           } } },
         },
-        ['action'],
       ),
       render: (args, value) => {
         const record = value as Record<string, unknown>

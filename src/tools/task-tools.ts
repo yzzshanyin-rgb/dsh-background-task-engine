@@ -73,7 +73,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
         steps: z.array(stepInput).optional(),
         copyFromTaskId: z.string().trim().min(4).max(64).optional(),
       }),
-      output: out(TASK_FIELDS, ['taskId', 'status', 'revision']),
+      output: out(TASK_FIELDS),
       render: (args, value) => {
         const record = value as Record<string, unknown>
         if (isFailure(value)) return renderGeneric(args, value)
@@ -142,7 +142,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
         },
         nextCursor: { type: 'string' },
         total: { type: 'integer' },
-      }, ['items']),
+      }),
       render: (_args, value) => {
         const record = value as Record<string, unknown>
         if (record.success === false) return renderGeneric(_args, value)
@@ -207,7 +207,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
             },
           },
         },
-      }, ['taskId']),
+      }),
       render: (args, value) => {
         const record = value as Record<string, unknown>
         if (isFailure(value)) return renderGeneric(args, value)
@@ -278,7 +278,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
         steps: z.array(stepInput).optional(),
         status: z.enum(['active', 'paused']).optional(),
       }),
-      output: out(TASK_FIELDS, ['taskId', 'revision']),
+      output: out(TASK_FIELDS),
       render: (args, value) => {
         const record = value as Record<string, unknown>
         if (isFailure(value)) return renderGeneric(args, value)
@@ -320,7 +320,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
         taskId: z.string().trim().min(4).max(64),
         expectedRevision: z.number().int().min(1),
       }),
-      output: out({ ...TASK_FIELDS, previousStatus: { type: 'string' } }, ['taskId', 'status']),
+      output: out({ ...TASK_FIELDS, previousStatus: { type: 'string' } }),
       render: (args, value) => {
         const record = value as Record<string, unknown>
         if (isFailure(value)) return renderGeneric(args, value)

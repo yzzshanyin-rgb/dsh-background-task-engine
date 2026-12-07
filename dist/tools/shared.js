@@ -21,8 +21,8 @@ export const ERROR_SCHEMA = {
     },
     required: ['code', 'message', 'retryable'],
 };
-/** Object-rooted output schema with the shared `success` / `error` pair. */
-export function out(properties, required = []) {
+/** Native DSH validates success and failure against the same object schema. */
+export function out(properties) {
     return {
         type: 'object',
         additionalProperties: true,
@@ -31,7 +31,7 @@ export function out(properties, required = []) {
             error: ERROR_SCHEMA,
             ...properties,
         },
-        required: ['success', ...required],
+        required: ['success'],
     };
 }
 export const STEP_SCHEMA = {

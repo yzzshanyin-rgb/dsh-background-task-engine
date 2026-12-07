@@ -60,7 +60,7 @@ export function createTaskTools(engine) {
             steps: z.array(stepInput).optional(),
             copyFromTaskId: z.string().trim().min(4).max(64).optional(),
         }),
-        output: out(TASK_FIELDS, ['taskId', 'status', 'revision']),
+        output: out(TASK_FIELDS),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))
@@ -125,7 +125,7 @@ export function createTaskTools(engine) {
             },
             nextCursor: { type: 'string' },
             total: { type: 'integer' },
-        }, ['items']),
+        }),
         render: (_args, value) => {
             const record = value;
             if (record.success === false)
@@ -187,7 +187,7 @@ export function createTaskTools(engine) {
                     },
                 },
             },
-        }, ['taskId']),
+        }),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))
@@ -254,7 +254,7 @@ export function createTaskTools(engine) {
             steps: z.array(stepInput).optional(),
             status: z.enum(['active', 'paused']).optional(),
         }),
-        output: out(TASK_FIELDS, ['taskId', 'revision']),
+        output: out(TASK_FIELDS),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))
@@ -292,7 +292,7 @@ export function createTaskTools(engine) {
             taskId: z.string().trim().min(4).max(64),
             expectedRevision: z.number().int().min(1),
         }),
-        output: out({ ...TASK_FIELDS, previousStatus: { type: 'string' } }, ['taskId', 'status']),
+        output: out({ ...TASK_FIELDS, previousStatus: { type: 'string' } }),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))

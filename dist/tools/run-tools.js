@@ -38,11 +38,22 @@ function renderRun(args, value) {
         `运行 ${String(record.runId ?? '')} · ${String(record.status ?? '')} · 进度 ${String(record.progress ?? 0)}%`,
         `任务 ${String(record.title ?? record.taskId ?? '')}（revision ${String(record.taskRevision ?? '')}）`,
     ];
+    const executionToken = record.deduplicated !== true && typeof record.executionToken === 'string' ? record.executionToken : undefined;
     if (record.deduplicated === true)
-        lines.push('该幂等键已存在运行，未重复创建（返回已有记录）');
+        lines.push('该幂等键已存在运行，未重复创建（返回已有记录）。不要再执行步骤。');
+    if (executionToken) {
+        lines.push(`executionToken: ${executionToken}`);
+        lines.push('上报步骤或结束运行时传入 executionToken，请勿把它写进用户回复。');
+    }
     for (const step of steps) {
         const suffix = step.errorSummary ? ` — ${String(step.errorSummary)}` : '';
-        lines.push(`${mark(String(step.status ?? 'pending'))} ${String(step.order ?? '')}. ${String(step.title ?? '')}${suffix}`);
+        lines.push(`${mark(String(step.status ?? 'pending'))} ${String(step.order ?? '')}. ${String(step.title ?? '')} (stepId: ${String(step.stepId ?? '')})${suffix}`);
+        if (executionToken && (step.status === 'pending' || step.status === 'running')) {
+            if (step.instruction)
+                lines.push(`  执行指令：${String(step.instruction)}`);
+            if (step.completionCriteria)
+                lines.push(`  完成标准：${String(step.completionCriteria)}`);
+        }
     }
     if (record.summary)
         lines.push(`摘要：${String(record.summary)}`);
@@ -73,7 +84,7 @@ export function createRunTools(engine) {
             defer: z.boolean().optional(),
             triggerType: z.enum(['manual', 'schedule']).optional(),
         }),
-        output: out({ ...RUN_FIELDS, title: { type: 'string' }, deduplicated: { type: 'boolean' } }, ['runId', 'status']),
+        output: out({ ...RUN_FIELDS, title: { type: 'string' }, deduplicated: { type: 'boolean' } }),
         render: renderRun,
         async execute(args, active) {
             const result = await active.runService.start({
@@ -117,15 +128,15 @@ export function createRunTools(engine) {
         }).refine((value) => Boolean(value.taskId || value.runId || value.triggerPayload), {
             message: '需要提供 taskId、runId 或 triggerPayload 之一',
         }),
-        output: out({ ...RUN_FIELDS, title: { type: 'string' }, deduplicated: { type: 'boolean' } }, ['runId', 'status']),
+        output: out({ ...RUN_FIELDS, title: { type: 'string' }, deduplicated: { type: 'boolean' } }),
         render: (args, value) => {
             const rendered = renderRun(args, value);
             const record = value;
-            if (!isFailure(value)) {
+            if (!isFailure(value) && record.deduplicated !== true && record.status === 'running') {
                 rendered.push({
                     type: 'text',
                     text: '下一步：按 order 顺序对每个步骤调用 task_step_report(action="started" / "completed")，'
-                        + '全部必需步骤完成后调用 task_run_finish(status="succeeded")。',
+                        + '上报时使用对应 stepId 和 executionToken，全部必需步骤完成后调用 task_run_finish(status="succeeded")。',
                 });
             }
             return rendered;
@@ -187,7 +198,7 @@ export function createRunTools(engine) {
             stepStatus: { type: 'string' },
             progress: { type: 'integer' },
             nextStepId: { type: 'string' },
-        }, ['runId', 'stepId', 'stepStatus', 'progress']),
+        }),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))
@@ -261,7 +272,7 @@ export function createRunTools(engine) {
             artifacts: runArtifactsSchema.optional(),
             error: errorInput.optional(),
         }),
-        output: out(RUN_FIELDS, ['runId', 'status']),
+        output: out(RUN_FIELDS),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))
@@ -338,7 +349,7 @@ export function createRunTools(engine) {
             },
             total: { type: 'integer', description: '当前状态条件下匹配的全部运行数量。' },
             nextCursor: { type: 'string' },
-        }, ['items']),
+        }),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))
@@ -395,7 +406,7 @@ export function createRunTools(engine) {
             runId: z.string().trim().min(4).max(64),
             confirmation: z.string().trim().max(2000).optional(),
         }),
-        output: out({ ...RUN_FIELDS, deduplicated: { type: 'boolean' } }, ['runId', 'status']),
+        output: out({ ...RUN_FIELDS, deduplicated: { type: 'boolean' } }),
         render: (args, value) => {
             const record = value;
             if (isFailure(value))
@@ -406,6 +417,12 @@ export function createRunTools(engine) {
                 `进度 ${String(record.progress ?? 0)}%（${String(record.completedRequired ?? 0)}/${String(record.totalRequired ?? 0)}）`,
             ];
             const pending = steps.filter((step) => step.status === 'pending');
+            if (record.deduplicated === true)
+                return renderRun(args, value);
+            if (typeof record.executionToken === 'string') {
+                lines.push(...renderRun(args, value).map(block => block.text));
+                return [{ type: 'text', text: lines.join('\n') }];
+            }
             if (pending.length > 0) {
                 lines.push('待执行步骤：');
                 for (const step of pending)
