@@ -102,9 +102,8 @@ export function sameScheduleTiming(left, right) {
                 if (!cron?.expression)
                     return undefined;
                 const fields = CronExpressionParser.parse(cron.expression).fields;
-                const parts = cron.expression.trim().split(/\s+/);
                 return JSON.stringify(['cron', normalizeZone(cron.time_zone ?? DEFAULT_TIME_ZONE),
-                    parts[2]?.startsWith('*'), parts[4]?.startsWith('*'), fields.stringify()]);
+                    fields.dayOfMonth.isWildcard, fields.dayOfWeek.isWildcard, fields.stringify(true)]);
             }
             case 'rrule': {
                 if (typeof timing.rrule !== 'string')

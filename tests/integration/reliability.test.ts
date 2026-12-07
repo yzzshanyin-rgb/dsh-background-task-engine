@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHarness, SESSION_A, SESSION_B, expectOk, errorCode, THREE_STEPS, type Harness } from '../helpers/harness.js'
 import { FakeDomain, FakeDomainFacility, FakeSchedule } from '../helpers/fakes.js'
 import { TaskEngine } from '../../src/services/engine.js'
+import { engineOf } from '../../src/index.js'
 import { configRefs, type EngineConfigValues } from '../../src/config.js'
 import { createDomainSpec, META_KEY, runMigrations, verifyIntegrity } from '../../src/storage/spec.js'
 import { MIGRATIONS } from '../../src/storage/spec.js'
@@ -773,6 +774,68 @@ describe('queued run lifecycle', () => {
 })
 
 describe('bounded schedule verification', () => {
+  it('lets the task owner reconcile a stopped create without repeating host writes', async () => {
+    const harness = createHarness()
+    try {
+      const task = expectOk(await harness.call('task_create', SESSION_A, { title: '人工对账任务', steps: threeSteps() }))
+      const engine = engineOf(harness.ctx)!
+      const schedule = harness.schedule!
+      vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+      const input = { taskId: task.taskId, action: 'create', timing: { kind: 'every', everySeconds: 300 } }
+      await harness.call('task_schedule', SESSION_A, input)
+      const [hostRule] = schedule.entries.values()
+      expect(hostRule).toBeDefined()
+      const expectedTiming = hostRule!.timing
+      hostRule!.timing = { kind: 'every', every_seconds: 600 }
+      for (let count = 0; count < 5; count++) await engine.taskService.reconcileSchedules()
+      const status = expectOk(await harness.call('task_schedule', SESSION_A, { taskId: task.taskId, action: 'status' }))
+      expect(status.pendingOperations).toMatchObject([{ status: 'failed_needs_user', action: 'create' }])
+      const [op] = status.pendingOperations as Array<{ operationId: string }>
+      const retry = { taskId: task.taskId, action: 'reconcile', operationId: op!.operationId, expectedRevision: status.revision, confirmed: true }
+
+      expect(errorCode(await harness.call('task_schedule', SESSION_A, input))).toBe('TASK_SCHEDULE_FAILED')
+      expect(errorCode(await harness.call('task_schedule', SESSION_B, retry))).toBe('TASK_NOT_FOUND')
+      expect(errorCode(await harness.call('task_schedule', SESSION_A, { ...retry, confirmed: false }))).toBe('TASK_INVALID_ARGUMENTS')
+      expect(errorCode(await harness.call('task_schedule', SESSION_A, { ...retry, expectedRevision: 99 }))).toBe('TASK_REVISION_CONFLICT')
+      expect(errorCode(await harness.call('task_schedule', SESSION_A, retry))).toBe('TASK_SCHEDULE_FAILED')
+      expect(engine.repository.getScheduleOp(op!.operationId)?.status).toBe('failed_needs_user')
+
+      hostRule!.timing = expectedTiming
+      const results = await Promise.all([harness.call('task_schedule', SESSION_A, retry), harness.call('task_schedule', SESSION_A, retry)])
+      for (const result of results) expect(result).toMatchObject({ operationStatus: 'succeeded', revision: 2 })
+      expect(engine.repository.requireTask(String(task.taskId)).scheduleRef?.scheduleId).toBe(hostRule!.id)
+      expect(schedule.calls.filter(call => call.op === 'create' || call.op === 'edit').map(call => call.op)).toEqual(['create'])
+    } finally {
+      await harness.dispose()
+    }
+  })
+
+  it('allows a new create after the host confirms a stopped operation has no matching rule', async () => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    try {
+      await engine.ready
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '定时重建', steps: threeSteps() })
+      const input = { sessionId: SESSION_A, taskId: task.taskId, timing: { kind: 'every' as const, everySeconds: 300 } }
+      vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+      await expect(engine.taskService.scheduleCreate(input)).rejects.toThrow('本地写入失败')
+      const [hostRule] = schedule.entries.values()
+      hostRule!.prompt = '需要人工核对的任务 ' + task.taskId
+      for (let count = 0; count < 5; count++) await engine.taskService.reconcileSchedules()
+      await expect(engine.taskService.scheduleCreate(input)).rejects.toMatchObject({ code: 'TASK_SCHEDULE_FAILED' })
+      const [op] = engine.taskService.scheduleOperations(SESSION_A, task.taskId)
+      expect(op?.status).toBe('failed_needs_user')
+      schedule.entries.delete(hostRule!.id)
+      await expect(engine.taskService.retryScheduleOperation({
+        ...input, operationId: op!.operationId, expectedRevision: 1, confirmed: true,
+      })).resolves.toMatchObject({ op: { status: 'failed' } })
+      await expect(engine.taskService.scheduleCreate(input)).resolves.toHaveProperty('scheduleId')
+      expect(schedule.entries.size).toBe(1)
+    } finally {
+      await engine.dispose()
+    }
+  })
+
   it('settles a reformatted update and stops retrying a genuinely different rule', async () => {
     const schedule = new FakeSchedule()
     const { engine } = buildEngine({}, undefined, schedule)

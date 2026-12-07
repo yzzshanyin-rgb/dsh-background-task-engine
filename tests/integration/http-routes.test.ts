@@ -106,6 +106,25 @@ async function build(schedule = new FakeSchedule()): Promise<{
 }
 
 describe('board routes', () => {
+  it('shows an expired claim deadline on reads and settles the queue only when a write path runs', async () => {
+    const { routes, engine } = await build()
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '等待认领', steps: THREE_STEPS })
+    const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })
+    await engine.repository.mutateRun(run.runId, row => ({ ...row, leaseExpiresAt: '2000-01-01T00:00:00.000Z' }))
+    const result = await call(routes, `/run?session=${SESSION_A}&runId=${run.runId}`)
+    expect(result.body.run).toMatchObject({ status: 'queued', queueExpired: true, awaitingAgent: false })
+    const list = await call(routes, `/tasks?session=${SESSION_A}`)
+    expect(list.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ taskId: task.taskId, lastRun: expect.objectContaining({ queueExpired: true }) }),
+    ]))
+    await call(routes, `/attention?session=${SESSION_A}`)
+    expect(engine.repository.getRun(run.runId)?.status).toBe('queued')
+    await expect(engine.runService.begin({ sessionId: SESSION_A, runId: run.runId })).rejects
+      .toMatchObject({ code: 'TASK_RUN_ALREADY_FINISHED' })
+    expect(engine.repository.getRun(run.runId)?.status).toBe('interrupted')
+    await engine.dispose()
+  })
+
   it('registers the documented endpoints', async () => {
     const { routes, engine } = await build()
     expect([...routes.keys()].sort()).toEqual([
@@ -440,9 +459,10 @@ describe('board schedule tests', () => {
     const expectedRevision = attached.revision
     const url = `/task?session=${SESSION_A}&taskId=${taskId}`
     const request = { session: SESSION_A, taskId, scheduleId, expectedRevision, action: 'schedule-test',
-      confirmed: true, requestId: 'schedule-test-abcd' }
+      confirmed: true, requestId: 'sched_01' }
     const post = (extra: Record<string, unknown>) => call(routes, '/action', { method: 'POST', body: { ...request, ...extra } })
     expect((await post({ confirmed: false })).status).toBe(400)
+    expect((await post({ requestId: 'sched01' })).status).toBe(400)
     expect((await post({ session: SESSION_B })).status).toBe(404)
     expect((await post({ expectedRevision: expectedRevision - 1 })).body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
     expect(schedule.calls.filter(call => call.op === 'run')).toHaveLength(0)

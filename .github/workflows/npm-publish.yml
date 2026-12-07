@@ -43,6 +43,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
           npm ci
+          npm audit --audit-level=high
           node scripts/verify-release-meta.mjs "$RELEASE_TAG"
           node scripts/verify-docs.mjs
           npm run typecheck
@@ -53,7 +54,15 @@ jobs:
       - name: Verify reviewed DSH evidence
         env:
           DSH_HOST_E2E_REPORT: ${{ inputs.host_e2e_report }}
-        run: node scripts/host-e2e/verify-report.mjs - "$(git rev-parse HEAD)"
+        run: |
+          node scripts/host-e2e/verify-report.mjs - "$(git rev-parse HEAD)"
+          printf '%s\n' "$DSH_HOST_E2E_REPORT" > reviewed-host-report.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-e2e-${{ inputs.tag }}
+          path: reviewed-host-report.json
+          if-no-files-found: error
 
       - name: Publish
         env:

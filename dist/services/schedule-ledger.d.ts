@@ -48,6 +48,17 @@ export declare class ScheduleLedger {
     }>;
     /** Reconcile persisted intents under the same owner lock as live mutations. */
     reconcile(): Promise<ReconcileReport>;
+    /** Retry a single journal entry without sending a schedule mutation to the host. */
+    retry(input: {
+        sessionId: string;
+        taskId: string;
+        operationId: string;
+        expectedRevision: number;
+        confirmed: boolean;
+    }): Promise<{
+        task: TaskRecord;
+        op: ScheduleOpRecord;
+    }>;
     private reconcileOperation;
     /** Human description of the journal row, for diagnostics and the UI. */
     describe(op: ScheduleOpRecord): string;

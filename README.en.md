@@ -89,10 +89,14 @@ Twelve model-facing tools, all returning
 | `task_resume` | Recover a failed/interrupted/blocked run | `runId`, `confirmation?` |
 
 `task_schedule` actions: `create`, `update`, `pause`, `resume`, `delete`,
-`run_now`, `status`. Timing input accepts `at`, `every`, `rrule`, `cron`,
+`run_now`, `status`, `reconcile`. Timing input accepts `at`, `every`, `rrule`, `cron`,
 `daily`, `weekly`; `daily`/`weekly` are translated to an equivalent `RRULE` so
 the plugin depends on fewer host shapes. The plugin stores only `scheduleId`
 plus a small reference — never a copy of cron state.
+
+If reconciliation reaches `failed_needs_user`, call `task_schedule(action:"status")` for the pending `operationId` and current `revision`. Check the task, Session, and timing in DSH's native scheduler, then call `task_schedule(action:"reconcile", taskId, operationId, expectedRevision, confirmed:true)`. This reads the host rule and settles the local link or journal when the evidence permits it. Resolve any remaining conflict in DSH and retry reconciliation. When reconciliation verifies a create left no host rule, retry `create`.
+
+Board reads show whether a queued run's claim deadline has passed. Board test and recovery requests use a caller-generated `requestId` of 8–100 letters, digits, underscores, or hyphens. Reuse the same ID when retrying a request.
 
 ## Execution protocol
 

@@ -129,7 +129,7 @@ export class ScheduleLedger {
                 const reconcileAttempts = (op.reconcileAttempts ?? 0) + 1;
                 if (status === 'reconciling' && reconcileAttempts >= 5) {
                     status = 'failed_needs_user';
-                    reason = '已停止自动对账，请在宿主核对后重试原操作。' + (reason ?? '');
+                    reason = '已停止自动对账。请在宿主核对规则后，使用 task_schedule 的 reconcile 操作。' + (reason ?? '');
                 }
                 await this.mark({ ...op, scheduleId, reconcileAttempts }, status, reason, at);
                 if (status === 'succeeded')
@@ -152,6 +152,44 @@ export class ScheduleLedger {
             });
         }
         return report;
+    }
+    /** Retry a single journal entry without sending a schedule mutation to the host. */
+    async retry(input) {
+        return this.ownerLock.runExclusive(input.sessionId, async () => {
+            const task = this.repo.requireOwnedTask(input.taskId, input.sessionId);
+            const op = this.repo.getScheduleOp(input.operationId);
+            if (!op || op.taskId !== task.taskId || op.ownerSessionId !== input.sessionId) {
+                throw new TaskEngineError('TASK_SCHEDULE_FAILED', '该任务没有此定时操作记录。');
+            }
+            if (!input.confirmed)
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先核对宿主规则并确认对账。');
+            if (op.status === 'succeeded' || (op.status === 'failed' && op.reconciledAt))
+                return { task, op };
+            if (task.revision !== input.expectedRevision) {
+                throw new TaskEngineError('TASK_REVISION_CONFLICT', '任务版本已变化，请重新读取定时状态。');
+            }
+            if (op.status !== 'reconciling' && op.status !== 'failed_needs_user') {
+                throw new TaskEngineError('TASK_SCHEDULE_FAILED', '该定时操作当前无法人工对账。');
+            }
+            const at = this.now().toISOString();
+            let scheduleId = op.scheduleId;
+            let status = 'succeeded';
+            let reason;
+            try {
+                scheduleId = await this.reconcileOperation(op, at);
+            }
+            catch (error) {
+                reason = sanitizeMessage(error instanceof Error ? error.message : String(error), 400);
+                if (!(error instanceof NotAppliedError)) {
+                    throw new TaskEngineError('TASK_SCHEDULE_FAILED', '仍无法安全完成对账。' + reason);
+                }
+                status = 'failed';
+            }
+            const settled = await this.mark({ ...op, scheduleId }, status, reason, at);
+            this.audit.record({ name: 'task.schedule.changed', taskId: task.taskId, sessionId: input.sessionId,
+                from: op.status, to: status, source: 'task_schedule:reconcile', detail: op.operationId });
+            return { task: this.repo.requireOwnedTask(task.taskId, input.sessionId), op: settled };
+        });
     }
     async reconcileOperation(op, at) {
         if (!this.adapter.available)
@@ -267,6 +305,7 @@ export class ScheduleLedger {
         catch (error) {
             throw error instanceof TaskEngineError ? error : new TaskEngineError('TASK_STORAGE_ERROR', `写入定时操作记录失败：${String(error)}`);
         }
+        return next;
     }
 }
 function firstLine(text) {

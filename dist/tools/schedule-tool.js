@@ -75,19 +75,23 @@ function toTiming(input) {
             throw new Error(`不支持的 timing.kind: ${kind}`);
     }
 }
+const scheduleActions = ['create', 'update', 'pause', 'resume', 'delete', 'run_now', 'status', 'reconcile'];
 export function createScheduleTool(engine) {
     return buildTool({
         name: 'task_schedule',
-        description: '管理任务模板与 DSH 原生定时规则的关联：create 创建并关联、update 修改规则、pause / resume 暂停恢复、delete 解除关联、run_now 立即运行一次、status 查看宿主真实状态。'
+        description: '管理任务模板与 DSH 原生定时规则的关联：create 创建并关联、update 修改规则、pause / resume 暂停恢复、delete 解除关联、run_now 立即运行一次、status 查看宿主状态与待核对操作、reconcile 在用户核对规则后重试对账。'
             + '插件只保存 scheduleId 引用，不复制 Cron 状态；Schedule 不可用时返回 TASK_SCHEDULE_UNAVAILABLE，手动 task_run 仍可正常使用。',
         parameters: {
             taskId: { type: 'string', description: '任务 ID。' },
             action: {
                 type: 'string',
-                enum: ['create', 'update', 'pause', 'resume', 'delete', 'run_now', 'status'],
+                enum: [...scheduleActions],
                 description: '要执行的操作。',
             },
             timing: TIMING_SCHEMA,
+            operationId: { type: 'string', description: 'reconcile 使用 status 返回的待核对操作 ID。' },
+            expectedRevision: { type: 'integer', description: 'reconcile 使用 status 返回的当前任务版本。' },
+            confirmed: { type: 'boolean', description: '用户在宿主核对规则并确认后，reconcile 才传 true。' },
             scheduleRule: {
                 type: 'string',
                 description: '可选：直接给出重复规则的简写，等价于 timing.kind=rrule 的 rrule 字段。',
@@ -95,7 +99,10 @@ export function createScheduleTool(engine) {
         },
         args: z.object({
             taskId: z.string().trim().min(4).max(64),
-            action: z.enum(['create', 'update', 'pause', 'resume', 'delete', 'run_now', 'status']),
+            action: z.enum(scheduleActions),
+            operationId: z.string().trim().min(4).max(64).optional(),
+            expectedRevision: z.number().int().positive().optional(),
+            confirmed: z.boolean().optional(),
             timing: timingSchema.optional(),
             scheduleRule: z.string().trim().max(1000).optional(),
         }),
@@ -107,6 +114,11 @@ export function createScheduleTool(engine) {
             liveStatus: { type: 'string' },
             nextOccurrence: { type: 'string' },
             note: { type: 'string' },
+            operationId: { type: 'string' },
+            operationStatus: { type: 'string' },
+            pendingOperations: { type: 'array', items: { type: 'object', properties: {
+                        operationId: { type: 'string' }, action: { type: 'string' }, status: { type: 'string' },
+                    } } },
         }, ['action']),
         render: (args, value) => {
             const record = value;
@@ -123,6 +135,9 @@ export function createScheduleTool(engine) {
                 lines.push(`下次触发：${String(record.nextOccurrence)}`);
             if (record.note)
                 lines.push(String(record.note));
+            const pending = record.pendingOperations;
+            for (const op of pending ?? [])
+                lines.push(`待核对操作 ${op.operationId} · ${op.action} · ${op.status}`);
             if (record.scheduleAvailable === false)
                 lines.push('当前宿主未挂载 Schedule，定时功能不可用（手动执行不受影响）。');
             return [{ type: 'text', text: lines.join('\n') }];
@@ -130,7 +145,7 @@ export function createScheduleTool(engine) {
         async execute(args, active) {
             const sessionId = String(args.sessionId);
             const taskId = String(args.taskId);
-            const action = String(args.action);
+            const action = args.action;
             const timing = args.timing;
             if (action !== 'status' && !active.scheduleAdapter.available) {
                 // Fail loudly: a soft "success" would let the agent tell the user a
@@ -198,14 +213,29 @@ export function createScheduleTool(engine) {
                             : '已请求宿主立即投递一次；投递成功不等于任务完成，仍需走 task_run_begin',
                     };
                 }
+                case 'reconcile': {
+                    const { operationId, expectedRevision, confirmed } = args;
+                    if (typeof operationId !== 'string' || typeof expectedRevision !== 'number' || confirmed !== true) {
+                        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请提供待核对操作 ID、当前任务版本，并确认已核对宿主。');
+                    }
+                    const { task, op } = await active.taskService.retryScheduleOperation({
+                        sessionId, taskId, operationId, expectedRevision, confirmed,
+                    });
+                    return { ...taskView(task), action, operationId, operationStatus: op.status,
+                        scheduleAvailable: true, note: op.lastError ?? '定时操作已对账。' };
+                }
                 case 'status':
                 default: {
                     const status = await active.taskService.scheduleStatus({ sessionId, taskId });
                     const task = await taskOf(active, sessionId, taskId);
+                    const pendingOperations = active.taskService.scheduleOperations(sessionId, taskId)
+                        .filter(op => op.status === 'failed_needs_user' || op.status === 'reconciling')
+                        .slice(-10).map(({ operationId, action, status }) => ({ operationId, action, status }));
                     return {
                         ...taskView(task),
                         action: 'status',
                         scheduleAvailable: status.available,
+                        pendingOperations,
                         ...(status.ref ? { scheduleId: status.ref.scheduleId, liveStatus: String(status.live?.status ?? status.ref.state) } : {}),
                         ...(status.live?.scheduledAt ? { nextOccurrence: status.live.scheduledAt } : {}),
                         ...(status.ref ? {} : { note: '该任务尚未关联定时规则' }),

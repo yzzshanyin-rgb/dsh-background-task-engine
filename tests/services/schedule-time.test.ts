@@ -114,6 +114,15 @@ describe('host-compatible timing bounds', () => {
 
 
 describe('next occurrence and rule comparison', () => {
+  it('compares five and six cron fields without losing seconds or day selectors', () => {
+    const cron = (expression: string) => ({ kind: 'cron', cron: { expression, time_zone: 'UTC' } })
+    expect(sameScheduleTiming(cron('0 9 * * 1-5'), cron('0 0 9 * * 1-5'))).toBe(true)
+    expect(sameScheduleTiming(cron('0 9 * * 1-5'), cron('15 0 9 * * 1-5'))).toBe(false)
+    expect(sameScheduleTiming(cron('0 9 4 * 1-5'), cron('0 0 9 4 * 1-5'))).toBe(true)
+    expect(sameScheduleTiming(cron('0 9 * * 1-5'), cron('0 0 9 4 * 1-5'))).toBe(false)
+    expect(sameScheduleTiming(cron('0 9 * * 1-5'), cron('0 0 9 */1 * 1-5'))).toBe(false)
+  })
+
   it('projects a weekday cron in its own time zone and advances an anchored interval', () => {
     const friday = new Date('2026-12-04T02:00:00.000Z')
     expect(describeNextRun({ kind: 'cron', cron: { expression: '0 9 * * 1-5', time_zone: 'Asia/Shanghai' } }, friday))

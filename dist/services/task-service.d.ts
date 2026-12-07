@@ -138,6 +138,10 @@ export declare class TaskService {
      * evidence the PRD asks us to keep when the host and local record disagree.
      */
     scheduleOperations(sessionId: string, taskId: string): ScheduleOpRecord[];
+    retryScheduleOperation(input: Parameters<ScheduleLedger['retry']>[0]): Promise<{
+        task: TaskRecord;
+        op: ScheduleOpRecord;
+    }>;
     /** Settle journals left behind by a previous boot; safe to call repeatedly. */
     reconcileSchedules(): Promise<{
         checked: number;

@@ -640,10 +640,11 @@ window.__ModuleLoader__.load({
     }
 
     function activeRun(run) {
-      return !!run && (run.status === 'queued' || run.status === 'running')
+      return !!run && !run.queueExpired && (run.status === 'queued' || run.status === 'running')
     }
 
     function runLabel(run) {
+      if (run.queueExpired) return '认领期限已过'
       if (run.awaitingAgent && run.health !== 'timeout' && run.health !== 'suspected_stale') return '等待 Agent 认领'
       if (run.health === 'suspected_stale') return '疑似失联'
       if (run.health === 'timeout') return '已超时'

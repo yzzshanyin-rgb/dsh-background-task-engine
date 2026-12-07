@@ -4,7 +4,16 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.11]
+
+### Fixed
+
+- 定时规则进入人工核对后，可通过 `task_schedule` 的 `reconcile` 操作重新验证本地关联和宿主规则。
+- 比对 Cron 时兼容宿主返回的含秒表达式，并区分秒字段不同的规则。
+- 看板读取只显示排队认领期限，过期状态由实际认领或维护流程写入。
+- 发布核对标签指向的提交与版本化证据目录，归档通过核验的宿主验收报告。
+
+### Added
 
 - 核对包版本、Git 标签和双语文档。GitHub CI 上传当次测试明细及按层级统计的报告。
 - 增加离线备份、校验和恢复预览。应用恢复时校验源文件、目标文件及运行状态，并保留回退副本。

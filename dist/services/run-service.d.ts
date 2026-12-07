@@ -211,6 +211,7 @@ export declare class RunService {
     private repairRunIndexes;
     private recoverIdempotency;
     cancelQueued(sessionId: string, taskId: string, runId: string): Promise<RunRecord>;
+    isQueueExpired(run: RunRecord | undefined, now: Date): boolean;
     expireQueuedRuns(sessionId?: string): Promise<number>;
     /**
      * Find runs whose executor is gone.

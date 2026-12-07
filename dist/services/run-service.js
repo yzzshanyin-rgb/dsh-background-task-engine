@@ -361,7 +361,7 @@ export class RunService {
                 continue;
             if (run.status !== 'queued' && run.lastHeartbeatAt)
                 claimed.add(run.resumesRunId);
-            if (run.status === 'queued')
+            if (run.status === 'queued' && !this.isQueueExpired(run, now))
                 waiting.set(run.resumesRunId, run.runId);
         }
         const items = runs.flatMap(run => {
@@ -391,7 +391,7 @@ export class RunService {
         return {
             items: page.items.map(({ priority: _priority, ...item }) => item),
             total: items.length, nextCursor: page.nextCursor ?? null,
-            hasActiveRuns: runs.some(run => ACTIVE_RUN_STATUSES.includes(run.status)),
+            hasActiveRuns: runs.some(run => ACTIVE_RUN_STATUSES.includes(run.status) && !this.isQueueExpired(run, now)),
         };
     }
     async acknowledgeAttention(sessionId, taskId, runId, reason) {
@@ -684,18 +684,20 @@ export class RunService {
             return updated;
         });
     }
+    isQueueExpired(run, now) {
+        return run?.status === 'queued' && (run.leaseExpiresAt !== undefined
+            ? Date.parse(run.leaseExpiresAt) <= now.getTime()
+            : isOlderThanMinutes(run.updatedAt, this.config.staleRunAfterMinutes.get(), now.getTime()));
+    }
     async expireQueuedRuns(sessionId) {
         const active = sessionId === undefined ? this.repo.listActiveRuns() : this.repo.listActiveRunsByOwner(sessionId);
         let expired = 0;
         const now = this.now();
         for (const entry of active) {
-            const expiredNow = (run) => run?.status === 'queued'
-                && (run.leaseExpiresAt ? Date.parse(run.leaseExpiresAt) <= now.getTime()
-                    : isOlderThanMinutes(run.updatedAt, this.config.staleRunAfterMinutes.get(), now.getTime()));
-            if (!expiredNow(this.repo.getRun(entry.runId)))
+            if (!this.isQueueExpired(this.repo.getRun(entry.runId), now))
                 continue;
             await this.lock.runExclusive(`run:${entry.runId}`, async () => {
-                if (!expiredNow(this.repo.getRun(entry.runId)))
+                if (!this.isQueueExpired(this.repo.getRun(entry.runId), now))
                     return;
                 const updated = await this.repo.mutateRun(entry.runId, row => ({
                     ...row, status: 'interrupted', finishedAt: now.toISOString(), executionToken: undefined,

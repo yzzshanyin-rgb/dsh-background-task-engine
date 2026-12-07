@@ -85,7 +85,11 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 | `task_run_heartbeat` | 上报心跳并续租，防止被误判失联 | `runId`、`executionToken?`、`note?` |
 | `task_engine_status` | 查引擎诊断：存储/定时可用性、活动与中断计数、完整性、最近扫描 | `includeIntegrity?` |
 
-`task_schedule` 的 action：`create`、`update`、`pause`、`resume`、`delete`、`run_now`、`status`。timing 接受 `at`、`every`、`rrule`、`cron`、`daily`、`weekly`；其中 `daily`/`weekly` 会被转换成等价的 `RRULE`，以减少对宿主 shapes 的依赖。插件只保存 `scheduleId` 与少量引用，绝不复制 Cron 状态。
+`task_schedule` 的 action：`create`、`update`、`pause`、`resume`、`delete`、`run_now`、`status`、`reconcile`。timing 接受 `at`、`every`、`rrule`、`cron`、`daily`、`weekly`；其中 `daily`/`weekly` 会被转换成等价的 `RRULE`，以减少对宿主 shapes 的依赖。插件只保存 `scheduleId` 与少量引用，绝不复制 Cron 状态。
+
+对账停在 `failed_needs_user` 时，先从 `task_schedule(action:"status")` 获取待核对的 `operationId` 和当前 `revision`。在 DSH 定时设置核对候选规则的任务、会话和时间，然后调用 `task_schedule(action:"reconcile", taskId, operationId, expectedRevision, confirmed:true)`。一次对账只复查宿主并更新本地关联或台账。若仍有冲突，在 DSH 处理候选规则后重新对账。创建操作在确认宿主已没有候选规则后，可重新用 `create` 创建。
+
+看板读取仅展示队列是否超过认领期限。试触发和看板恢复使用调用方生成的 `requestId`，允许 8–100 个字母、数字、下划线或连字符。重试原请求继续使用同一个 ID。
 
 ## 任务看板
 

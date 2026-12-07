@@ -36,4 +36,4 @@ node scripts/host-e2e/observe.mjs --url http://127.0.0.1:62070 \
 node scripts/host-e2e/verify-report.mjs /path/to/reviewed-host-report.json "$(git rev-parse HEAD)"
 ```
 
-通过后，手动 npm 工作流使用候选 tag 和同一份审核后的报告（`host_e2e_report` 文本输入）。工作流校验报告结构、时间和去重一致性，并比对版本、commit 和 tag。真实模型的执行由人工对照日志核准；报告的结构校验无法代替签收。
+通过后，手动 npm 工作流使用候选 tag 和同一份审核后的报告（`host_e2e_report` 文本输入）。工作流校验报告结构、时间和去重一致性，并比对版本、commit 和 tag。审核通过的报告保存为工作流的 `host-e2e-<tag>` 附件；对应版本的仓库发行记录在 `release-evidence/<tag>/README.md`。真实模型的执行由人工对照日志核准；报告的结构校验无法代替签收。

@@ -424,8 +424,8 @@ export class TaskService {
     }
     const hasUnsettledCreate = this.repo.listScheduleOps(task.taskId)
       .some((op) => op.action === 'create' && op.status !== 'succeeded' && (op.reconciledAt === undefined || op.status === 'failed_needs_user'))
-    if (hasUnsettledCreate && (await this.schedules.findByTaskId(task.taskId, task.ownerSessionId)).length > 0) {
-      throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主已有此任务的规则，请先对账以确认关联。')
+    if (hasUnsettledCreate && await this.schedules.hasTaskHint(task.taskId, task.ownerSessionId)) {
+      throw new TaskEngineError('TASK_SCHEDULE_FAILED', '宿主已有与任务相关的规则，请用 task_schedule 的 status 读取操作 ID，核对宿主规则后调用 reconcile。')
     }
     const { result } = await this.ledger.run(
       { action: 'create', task, sessionId: input.sessionId, timing: input.timing },
@@ -612,6 +612,10 @@ export class TaskService {
   scheduleOperations(sessionId: string, taskId: string): ScheduleOpRecord[] {
     const task = this.repo.requireOwnedTask(taskId, sessionId)
     return this.repo.listScheduleOps(task.taskId)
+  }
+
+  async retryScheduleOperation(input: Parameters<ScheduleLedger['retry']>[0]) {
+    return this.ledger.retry(input)
   }
 
   /** Settle journals left behind by a previous boot; safe to call repeatedly. */

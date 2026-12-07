@@ -20,6 +20,7 @@ import { TaskEngineError, toErrorPayload } from '../errors.js';
 import { HEALTH_LABELS, runHealth } from '../domain/state.js';
 import { describeNextRun } from './schedule-adapter.js';
 export const ROUTE_PREFIX = '/dsh-background-task/api';
+const BOARD_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 function headerValue(value) {
     if (typeof value === 'string')
@@ -183,7 +184,6 @@ function tasksRoute(engine) {
             const q = query(req);
             const session = requireSession(q.get('session'));
             const active = engine();
-            await active.runService.expireQueuedRuns(session);
             const status = q.get('status');
             const page = active.taskService.list({
                 sessionId: session,
@@ -200,6 +200,7 @@ function tasksRoute(engine) {
                 const health = run === undefined ? null : healthOf(active, run, now).health;
                 const ref = row.board?.ref;
                 const predicted = ref ? describeNextRun(ref.timing, now, ref.nextRunAt) : undefined;
+                const queueExpired = active.runService.isQueueExpired(run, now);
                 const currentStep = run?.templateSnapshot.steps.find((step) => step.stepId === run.currentStepId);
                 return {
                     taskId: row.taskId,
@@ -223,7 +224,8 @@ function tasksRoute(engine) {
                         progress: run?.progress,
                         requiredCompleted: run?.requiredCompleted,
                         requiredTotal: run?.requiredTotal,
-                        awaitingAgent: run?.status === 'queued',
+                        awaitingAgent: run?.status === 'queued' && !queueExpired,
+                        queueExpired,
                         currentStepId: run?.currentStepId,
                         currentStepTitle: currentStep?.title,
                         updatedAt: run?.updatedAt,
@@ -297,8 +299,6 @@ function runRoute(engine) {
             const session = requireSession(q.get('session'));
             const runId = requireParam(q.get('runId'), 'runId');
             const active = engine();
-            active.repository.requireOwnedRun(runId, session);
-            await active.runService.expireQueuedRuns(session);
             const run = active.repository.requireOwnedRun(runId, session);
             const steps = await active.runService.stepsOf(runId);
             return {
@@ -320,7 +320,6 @@ function attentionRoute(engine) {
             const q = query(req);
             const session = requireSession(q.get('session'));
             const service = engine().runService;
-            await service.expireQueuedRuns(session);
             return service.attentionPage(session, clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined);
         });
     };
@@ -369,7 +368,7 @@ function actionRoute(engine) {
             if (action === 'schedule-test') {
                 const scheduleId = typeof body.scheduleId === 'string' ? body.scheduleId : '';
                 const requestId = typeof body.requestId === 'string' ? body.requestId : '';
-                if (!scheduleId || scheduleId.length > 128 || !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)
+                if (!scheduleId || scheduleId.length > 128 || !BOARD_REQUEST_ID.test(requestId)
                     || expectedRevision === undefined || !Number.isInteger(expectedRevision) || body.confirmed !== true) {
                     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先核对并确认试触发。');
                 }
@@ -383,7 +382,7 @@ function actionRoute(engine) {
                 const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId');
                 const previewVersion = typeof body.previewVersion === 'string' ? body.previewVersion : '';
                 const requestId = typeof body.requestId === 'string' ? body.requestId : '';
-                if (!/^[a-f0-9]{64}$/.test(previewVersion) || !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)) {
+                if (!/^[a-f0-9]{64}$/.test(previewVersion) || !BOARD_REQUEST_ID.test(requestId)) {
                     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先读取并确认恢复计划。');
                 }
                 const result = await active.runService.resume({
@@ -401,6 +400,7 @@ function actionRoute(engine) {
 // ------------------------------------------------------------- projections
 function summarizeRun(engine, run, now) {
     const health = healthOf(engine, run, now);
+    const queueExpired = engine.runService.isQueueExpired(run, now);
     return {
         runId: run.runId,
         taskId: run.taskId,
@@ -410,7 +410,8 @@ function summarizeRun(engine, run, now) {
         triggerType: run.triggerType,
         progress: run.progress,
         currentStepId: run.currentStepId ?? null,
-        awaitingAgent: run.status === 'queued',
+        awaitingAgent: run.status === 'queued' && !queueExpired,
+        queueExpired,
         requiredCompleted: run.requiredCompleted,
         requiredTotal: run.requiredTotal,
         startedAt: run.startedAt,
