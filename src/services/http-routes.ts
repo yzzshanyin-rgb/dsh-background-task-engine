@@ -50,6 +50,7 @@ export interface AdmissionInput {
   headers: Record<string, string | string[] | undefined>
   bindHost?: string
   remoteAddress?: string
+  protocol?: 'http:' | 'https:'
 }
 
 export type AdmissionVerdict = { ok: true } | { ok: false; status: number; reason: string }
@@ -85,15 +86,18 @@ function isLoopbackName(name: string | undefined): boolean {
 export function admissionVerdict(request: AdmissionInput): AdmissionVerdict {
   const host = headerValue(request.headers.host)
   if (host === undefined || host.trim() === '') return { ok: false, status: 400, reason: '缺少 Host 头' }
+  const authority = host.trim()
   const hostName = hostnameOf(host)
-  const hostAllowed = isLoopbackName(hostName)
+  const hostAllowed = /^(?:[a-z0-9.]+|\[::1\])(?::[0-9]{1,5})?$/i.test(authority)
+    && isLoopbackName(hostName)
   if (request.bindHost !== undefined && !isLoopbackName(hostnameOf(request.bindHost))) {
     return { ok: false, status: 403, reason: '看板仅在宿主绑定回环地址时启用' }
   }
   if (request.remoteAddress !== undefined && !isLoopbackName(request.remoteAddress.replace(/^::ffff:/i, ''))) {
     return { ok: false, status: 403, reason: '拒绝非本机连接' }
   }
-  if (request.headers.forwarded || request.headers['x-forwarded-for'] || request.headers['x-forwarded-host']) {
+  if (Object.keys(request.headers).some(name =>
+    /^(?:forwarded|x-forwarded-.+|x-real-ip)$/i.test(name) && request.headers[name] !== undefined)) {
     return { ok: false, status: 403, reason: '看板不接受转发连接' }
   }
 
@@ -101,15 +105,16 @@ export function admissionVerdict(request: AdmissionInput): AdmissionVerdict {
     return { ok: false, status: 403, reason: '拒绝跨站请求' }
   }
   const origin = headerValue(request.headers.origin)
-  if (origin !== undefined && origin !== '') {
-    let originHost: string
+  if (origin !== undefined) {
     try {
-      originHost = new URL(origin).host.toLowerCase()
+      const parsed = new URL(origin)
+      const protocol = request.protocol ?? parsed.protocol
+      if (!['http:', 'https:'].includes(protocol) || origin !== parsed.origin || parsed.protocol !== protocol
+        || parsed.origin !== new URL(protocol + '//' + authority).origin) {
+        return { ok: false, status: 403, reason: 'Origin 与本机监听来源不一致' }
+      }
     } catch {
       return { ok: false, status: 403, reason: 'Origin 无法解析' }
-    }
-    if (originHost !== host.trim().toLowerCase()) {
-      return { ok: false, status: 403, reason: 'Origin 与 Host 不一致' }
     }
   }
   if (!hostAllowed) {
@@ -129,10 +134,13 @@ export function registerUiRoutes(
     const server = scoped.webServer
     if (!server || typeof server.register !== 'function') return
     const disposers: Array<() => void> = []
-    const bindHost = (server as WebServerLike & { host?: string }).host
+    const binding = () => (server as WebServerLike & { host?: string }).host
     /** Every handler reaches the engine only through here. */
     const guard = (handler: (req: any, res: any) => Promise<void>) => async (req: any, res: any): Promise<void> => {
-      const verdict = admissionVerdict({ headers: req?.headers ?? {}, bindHost, remoteAddress: req?.socket?.remoteAddress })
+      const verdict = admissionVerdict({
+        headers: req?.headers ?? {}, bindHost: binding(), remoteAddress: req?.socket?.remoteAddress,
+        protocol: req?.socket ? (req.socket.encrypted ? 'https:' : 'http:') : undefined,
+      })
       if (!verdict.ok) {
         writeJson(res, verdict.status, {
           success: false,
@@ -143,7 +151,7 @@ export function registerUiRoutes(
       await handler(req, res)
     }
     const routes: Array<{ path: string; handler: (req: any, res: any) => Promise<void> }> = [
-      { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine) },
+      { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
       { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
       { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
       { path: `${ROUTE_PREFIX}/run`, handler: runRoute(engine) },
@@ -172,7 +180,7 @@ export function registerUiRoutes(
 
 // ---------------------------------------------------------------- routes
 
-function statusRoute(engine: () => TaskEngine) {
+function statusRoute(engine: () => TaskEngine, binding: () => string | undefined) {
   return async (req: any, res: any): Promise<void> => {
     await handle(res, async () => {
       const session = query(req).get('session') ?? ''
@@ -197,6 +205,8 @@ function statusRoute(engine: () => TaskEngine) {
         // peer authentication of their own.
         boardFence: 'same-origin',
         boardNetworkAccess: 'loopback-only',
+        boardBinding: binding() === undefined ? 'unreported' : 'loopback',
+        boardDirectConnection: req?.socket?.remoteAddress === undefined ? 'unreported' : 'verified',
         boardAuthenticated: false,
       }
     })

@@ -4,6 +4,13 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- 核对包版本、Git 标签和双语文档。GitHub CI 上传当次测试明细及按层级统计的报告。
+- 增加离线备份、校验和恢复预览。应用恢复时校验源文件、目标文件及运行状态，并保留回退副本。
+- 发布工作流接受经人工核准且与标签提交对应的真实宿主证据。
+- 完善同源请求检查和看板网络绑定诊断。
+
 ## [1.2.10] - 2026-12-04
 
 ### Added

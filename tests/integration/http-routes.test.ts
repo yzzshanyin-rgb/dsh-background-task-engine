@@ -46,7 +46,7 @@ function createServer(): {
 async function call(
   routes: Map<string, (req: unknown, res: unknown) => Promise<void>>,
   path: string,
-  options: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+  options: { method?: string; body?: unknown; headers?: Record<string, string>; remoteAddress?: string } = {},
 ): Promise<Reply> {
   const handler = routes.get(`${ROUTE_PREFIX}${path.split('?')[0]}`)
   if (handler === undefined) throw new Error(`未注册路由 ${path}`)
@@ -55,6 +55,7 @@ async function call(
     method: options.method ?? 'GET',
     url: `${ROUTE_PREFIX}${path}`,
     headers: { host: '127.0.0.1:62070', ...(options.headers ?? {}) },
+    socket: options.remoteAddress ? { remoteAddress: options.remoteAddress } : undefined,
     async *[Symbol.asyncIterator]() {
       if (bodyText !== '') yield Buffer.from(bodyText)
     },
@@ -153,7 +154,10 @@ describe('board routes', () => {
   it('states the deployment model instead of implying authenticated sessions', async () => {
     const { routes, engine } = await build()
     const reply = await call(routes, `/status?session=${SESSION_A}`)
-    expect(reply.body).toMatchObject({ deploymentModel: 'local-single-user', sessionVerified: false })
+    expect(reply.body).toMatchObject({
+      deploymentModel: 'local-single-user', sessionVerified: false, boardAuthenticated: false,
+      boardBinding: 'unreported', boardDirectConnection: 'unreported',
+    })
     await engine.dispose()
   })
 
@@ -254,6 +258,35 @@ describe('same-origin fence', () => {
       headers: { host: 'attacker.example:62070' },
     })
     expect(reply.status).toBe(403)
+    await engine.dispose()
+  })
+
+  it('confirms a direct IPv6 same-origin request', async () => {
+    const { routes, engine } = await build()
+    const reply = await call(routes, `/status?session=${SESSION_A}`, {
+      headers: { host: '[::1]:62070', origin: 'http://[::1]:62070', 'sec-fetch-site': 'same-origin' },
+      remoteAddress: '::1',
+    })
+    expect(reply.status).toBe(200)
+    expect(reply.body).toMatchObject({ boardAuthenticated: false, boardDirectConnection: 'verified' })
+    await engine.dispose()
+  })
+
+  it('rejects opaque origins, scheme mismatches and forwarding on writes before mutation', async () => {
+    const { routes, engine, taskId } = await build()
+    for (const headers of [
+      { origin: 'null' }, { origin: '' }, { origin: 'https://127.0.0.1:62070' },
+      { forwarded: 'for=127.0.0.1' }, { 'x-forwarded-proto': 'http' }, { 'x-real-ip': '127.0.0.1' },
+    ]) {
+      const reply = await call(routes, '/action', {
+        method: 'POST', headers: headers as Record<string, string>, remoteAddress: '127.0.0.1',
+        body: { session: SESSION_A, taskId, action: 'pause', expectedRevision: 1 },
+      })
+      expect(reply.status).toBe(403)
+      expect(reply.body).toMatchObject({ error: { code: 'TASK_PERMISSION_DENIED' } })
+    }
+    const detail = await call(routes, `/task?session=${SESSION_A}&taskId=${taskId}`)
+    expect(detail.body.task).toMatchObject({ status: 'active', revision: 1 })
     await engine.dispose()
   })
 

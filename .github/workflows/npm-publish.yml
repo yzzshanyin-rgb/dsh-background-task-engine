@@ -9,6 +9,10 @@ on:
         description: 'Release tag to publish, e.g. v1.3.0 (must match package.json)'
         required: true
         type: string
+      host_e2e_report:
+        description: 'Reviewed, redacted model-backed DSH evidence JSON for the exact release tag'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -25,7 +29,7 @@ jobs:
       - name: Check out the release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
 
       - uses: actions/setup-node@v4
@@ -34,28 +38,22 @@ jobs:
           registry-url: https://registry.npmjs.org/
           package-manager-cache: false
 
-      # A tag that does not match package.json would publish the wrong version
-      # under the right name, so refuse before touching the registry.
-      - name: Check the tag matches package.json
+      - name: Verify release metadata, test, and build
         env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          node -e '
-            const expected = process.env.TAG.replace(/^v/, "");
-            const actual = require("./package.json").version;
-            if (expected !== actual) {
-              console.error(`tag ${process.env.TAG} != package.json version ${actual}`);
-              process.exit(1);
-            }
-            console.log(`publishing ${actual}`);
-          '
-
-      - name: Verify, test, and build
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           npm ci
+          node scripts/verify-release-meta.mjs "$RELEASE_TAG"
+          node scripts/verify-docs.mjs
           npm run typecheck
           npm test
           npm run build
+          test -z "$(git status --porcelain -- dist)"
+
+      - name: Verify reviewed DSH evidence
+        env:
+          DSH_HOST_E2E_REPORT: ${{ inputs.host_e2e_report }}
+        run: node scripts/host-e2e/verify-report.mjs - "$(git rev-parse HEAD)"
 
       - name: Publish
         env:

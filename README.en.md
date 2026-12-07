@@ -32,15 +32,14 @@ backend — it composes the Host's own `ctx.schedule`, `ctx.storageDomain` and
 
 | Item | Declared | Verified |
 |---|---|---|
-| DSH | `engines.dsh: >=0.2.2-rc.3` | **0.2.2-rc.3 only** (desktop) |
+| DSH | `engines.dsh: >=0.2.2-rc.3` | See the host verification report |
 | Node | `engines.node: >=22` | 24.13.0 |
 | Storage | `ctx.storageDomain` must be mounted | stock base bundle, `storage-domain backend: json` |
 | Schedule | optional; manual runs work without it | same version |
 | Platform | desktop app (the board uses the host `ctx.webServer`) | macOS |
 
-Newer hosts are untested: the plugin only uses public APIs, but **untested versions are not
-covered by the promise**. After a host upgrade, run `task_engine_status` and follow the
-re-verification steps in `docs/TEST-REPORT.md`.
+See the [host verification report](docs/HOST-E2E-REPORT.md) for verified host versions.
+Before upgrading, validate the data with [offline backup and restore](docs/BACKUP-RESTORE.md).
 
 ```sh
 # Install the default release from npm
@@ -177,7 +176,7 @@ values fail the load rather than being clamped.
 |---|---|---|---|
 | `maxTasksPerOwner` | 100 | 1–1000 | unarchived templates per Session |
 | `maxStepsPerTask` | 10 | 1–10 | steps per template (V1.0 is linear) |
-| `maxActiveRunsPerOwner` | 3 | 1–20 | concurrent queued/running runs per Session |
+| `maxActiveRunsPerOwner` | 3 | 1–20 | separate limits for queued and running work per Session |
 | `maxParallelRunsPerTask` | 1 | 1 | parallel runs of one task (fixed in V1.0) |
 | `defaultTimeoutMinutes` | 60 | 1–1440 | timeout used for identification only |
 | `staleRunAfterMinutes` | 30 | 1–1440 | age at which a startup scan marks a run `interrupted` |
@@ -306,7 +305,7 @@ and ledger exist so a future shape change is a data edit plus one entry.
 npm install
 npm run build      # tsc -> dist/
 npm run typecheck
-npm test           # 81 tests
+npm test
 ```
 
 Layout:
@@ -329,7 +328,7 @@ docs/                   API compatibility audit, test report, detail page
 ```
 
 Verification records: `docs/API-COMPATIBILITY-AUDIT.md` (host capability audit,
-including the real-stack runs) and `docs/TEST-REPORT.md` (all 81 assertions).
+including the real-stack runs) and `docs/TEST-REPORT.md` (historical test results).
 
 ## License
 

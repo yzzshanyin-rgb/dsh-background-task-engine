@@ -787,7 +787,8 @@ describe('task board', () => {
     expect(footer).toHaveLength(1)
     expect(footer[0]!.type).toBe('details')
     expect(textOf(footer[0]!)).toContain('本机访问范围')
-    expect(textOf(footer[0]!)).toContain('宿主不会为这些请求再验一次身份')
+    expect(textOf(footer[0]!)).toContain('任务看板仅用于本机单用户')
+    expect(textOf(footer[0]!)).toContain('会话 ID 用于选择数据，不能验证访问者身份')
     // It must not be rendered as a standing wall of text next to the list.
     const body = findAll(opened, (node) => node.props.className === 'dbte-board-body')[0]!
     expect(descendantOf(footer[0]!, body)).toBe(false)

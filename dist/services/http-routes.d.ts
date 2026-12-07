@@ -38,6 +38,7 @@ export interface AdmissionInput {
     headers: Record<string, string | string[] | undefined>;
     bindHost?: string;
     remoteAddress?: string;
+    protocol?: 'http:' | 'https:';
 }
 export type AdmissionVerdict = {
     ok: true;

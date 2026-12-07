@@ -28,14 +28,13 @@
 
 | 项 | 声明 | 实测 |
 |---|---|---|
-| DSH | `engines.dsh: >=0.2.2-rc.3` | **仅 0.2.2-rc.3**（Desktop 版） |
+| DSH | `engines.dsh: >=0.2.2-rc.3` | 实测范围见宿主报告 |
 | Node | `engines.node: >=22` | 24.13.0 |
 | 存储 | 必须挂载 `ctx.storageDomain` | 官方 base bundle 的 `storage-domain backend: json` |
 | 调度 | 可选；未挂载时手动任务照常可用 | 同版本 Schedule |
 | 平台 | 桌面版（Web GUI 由宿主 `ctx.webServer` 提供） | macOS |
 
-比 0.2.2-rc.3 更新的宿主没有实测过：接口是公开 API，理论上兼容，但**未验证的版本不计入承诺范围**。
-每次升级宿主后，请跑一遍 `task_engine_status` 并看 `docs/TEST-REPORT.md` 的复验步骤。
+实际验证范围以 [宿主验收报告](docs/HOST-E2E-REPORT.md) 为准。升级前请按 [离线备份与恢复](docs/BACKUP-RESTORE.md) 校验数据。
 
 已验证的宿主接口（V1.2.0 基线，详见 `docs/API-COMPATIBILITY-AUDIT.md`）：
 `ctx.tools.register`、`ctx.storageDomain.open`、`ctx.schedule.create/edit/view/run`、`ctx.webServer.register`、插件配置表单（volatile）。
@@ -336,7 +335,7 @@ V1.2.3 的清理是**插件启动时执行的分批清理**（每批 200 条，�
 npm install
 npm run build      # tsc -> dist/
 npm run typecheck
-npm test           # 81 个用例
+npm test
 ```
 
 目录结构：
@@ -359,7 +358,7 @@ docs/                   宿主能力审计、测试报告、详情页
 ```
 
 验证记录：`docs/API-COMPATIBILITY-AUDIT.md`（宿主能力审计，含真实宿主栈运行）与
-`docs/TEST-REPORT.md`（全部 81 条断言）。
+`docs/TEST-REPORT.md`（历史验证记录）。
 
 ## 许可证
 

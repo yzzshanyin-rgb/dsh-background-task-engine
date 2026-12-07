@@ -1,8 +1,11 @@
-# Test Report
+# Historical test report
 
 Verification record for `dsh-background-task-engine` **1.2.3** against the V1.2.0
 acceptance matrix (章节 14 与 V1.2.0 §2–§7 验收项), plus the release gates of the
 V1.2.2 市场发布执行手册 (see `docs/RELEASE-CHECKLIST.md` and `release-evidence/v1.2.3/`).
+
+Current unit and integration totals are generated per commit in the CI `test-results` artifact.
+[Real-host model evidence](HOST-E2E-REPORT.md) is reviewed separately.
 
 ## How to reproduce
 

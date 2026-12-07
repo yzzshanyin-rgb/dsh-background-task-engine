@@ -1693,7 +1693,7 @@ window.__ModuleLoader__.load({
           'details',
           { className: 'dbte-board-footer' },
           h('summary', null, '本机访问范围'),
-          h('p', null, '仅接受本页同源请求。宿主不会为这些请求再验一次身份。'),
+          h('p', null, '任务看板仅用于本机单用户。会话 ID 用于选择数据，不能验证访问者身份。'),
         ),
       )
     }

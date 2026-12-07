@@ -31,6 +31,10 @@
 - schema v2 数据不能交给 1.1.x 读取（旧代码声明 unit version 1，会 `version-mismatch`）。
   回退请恢复备份文件，不要手工改版本号。
 
-## 后续版本的安装说明核对
+## 后续版本的发布检查
+
+- CI 按提交上传 Vitest 明细和摘要。核对包版本、锁文件、变更日志、标签和构建产物。
+- 完成[真实 DSH 模型验收](HOST-E2E-REPORT.md)，以候选 tag 和同一提交的脱敏报告运行手动 npm 工作流。真实证据缺失时保留待验收状态。
+- 按[离线备份与恢复](BACKUP-RESTORE.md)演练升级及回退，再核对任务的宿主定时引用。
 
 每次发布前对照 `package.json` 与 `package-lock.json` 根包版本，检查中英文 README 的安装命令、宿主最低版本和兼容性描述。检查 README 中所有明确标成「当前版本」的行，确认对应的是候选版本还是已经发布的版本。使用默认安装规格时可省略易过期的版本号。发布后用 `npm view dsh-background-task-engine dist-tags --json` 核验默认标签，并把该结果与固定版本的安装冒烟记录放在同一份发布证据中。

@@ -16,6 +16,19 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run typecheck
-      - run: npm test
+      - run: node scripts/verify-release-meta.mjs
+      - run: node scripts/verify-docs.mjs
+      - run: npm test -- --reporter=default --reporter=json --outputFile.json=.tmp/ci-test-results.json
+      - name: Summarize unit and integration tests
+        if: always() && hashFiles('.tmp/ci-test-results.json') != ''
+        run: node scripts/report-test-results.mjs .tmp/ci-test-results.json .tmp/ci-test-summary.json
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('.tmp/ci-test-results.json') != ''
+        with:
+          name: test-results
+          path: |
+            .tmp/ci-test-results.json
+            .tmp/ci-test-summary.json
+          include-hidden-files: true
       - run: npm run build
       - run: test -z "$(git status --porcelain -- dist)"
