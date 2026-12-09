@@ -38,6 +38,7 @@ export interface EngineDiagnostics {
     staleRunsInterrupted: number;
     staleRunsSuspected: number;
     unsettledScheduleOps: number;
+    needsUserScheduleOps: number;
     integrityStatus: IntegrityStatus;
     integrity: IntegrityReport | null;
     migrations: {

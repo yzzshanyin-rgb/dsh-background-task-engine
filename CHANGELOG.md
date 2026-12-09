@@ -4,7 +4,13 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.11]
+## [1.2.12] - 2026-12-09
+
+- 确认对账后可重新关联编辑前已创建的宿主定时规则，保留之后的模板修改。
+- 看板新增人工对账入口，统一活动运行统计，并单列需要人工对账的操作。
+- 按版本记录发布日期与实机验收证据，发布标签必须携带可核验的宿主报告。
+
+## [1.2.11] - 2026-12-07
 
 ### Fixed
 

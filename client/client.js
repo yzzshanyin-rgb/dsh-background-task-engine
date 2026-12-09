@@ -1058,6 +1058,41 @@ window.__ModuleLoader__.load({
             needsReview ? '已核对，确认试触发' : '确认试触发')) : null)
     }
 
+    function ScheduleReconcile(props) {
+      var confirming = React.useState(false)
+      var busy = React.useState(false)
+      var message = React.useState('')
+      var submitting = React.useRef(false)
+      async function submit() {
+        if (submitting.current) return
+        submitting.current = true
+        busy[1](true)
+        message[1]('')
+        try {
+          var result = await requestJson('/action', undefined, {
+            action: 'reconcile-schedule-op', session: props.session, taskId: props.task.taskId,
+            operationId: props.operationId, expectedRevision: props.task.revision, confirmed: true,
+          })
+          message[1](result.note || '对账已完成')
+          confirming[1](false)
+          props.refresh()
+        } catch (error) {
+          message[1](error.message)
+        } finally {
+          submitting.current = false
+          busy[1](false)
+        }
+      }
+      return h('div', null,
+        confirming[0] ? h('div', null,
+          h('span', null, '请先在 DSH 原生定时中核对任务、会话与规则时间。'),
+          h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: submit }, '确认对账'),
+          h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: function () { confirming[1](false) } }, '取消'))
+          : h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy,
+            onClick: function () { confirming[1](true) } }, '重新对账'),
+        message[0] ? h('span', { role: 'status' }, message[0]) : null)
+    }
+
     function TaskDetail(props) {
       var session = props.session
       var taskId = props.taskId
@@ -1185,6 +1220,10 @@ window.__ModuleLoader__.load({
                     : null,
                   h('span', { className: 'dbte-spacer' }),
                   h('span', { className: 'dbte-meta' }, shortTime(op.updatedAt)),
+                  op.status === 'failed_needs_user' || op.status === 'reconciling'
+                    ? h(ScheduleReconcile, { session: session, task: task, operationId: op.operationId,
+                      busy: props.busy, refresh: props.onChanged })
+                    : null,
                 )
               }),
             )

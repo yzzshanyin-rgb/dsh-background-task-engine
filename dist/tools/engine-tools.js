@@ -90,6 +90,7 @@ export function createEngineTools(engine) {
             lastPruneAt: { type: 'string' },
             lastScheduleReconcileAt: { type: 'string' },
             unsettledScheduleOps: { type: 'integer' },
+            needsUserScheduleOps: { type: 'integer' },
             staleRunsInterrupted: { type: 'integer' },
             staleRunsSuspected: { type: 'integer' },
             lastError: { type: 'string' },
@@ -114,6 +115,9 @@ export function createEngineTools(engine) {
                 lines.push(`最近清理：${String(record.lastPruneAt)}`);
             if (record.lastScheduleReconcileAt !== undefined) {
                 lines.push(`最近定时对账：${String(record.lastScheduleReconcileAt)}`);
+            }
+            if (Number(record.needsUserScheduleOps ?? 0) > 0) {
+                lines.push(`有 ${String(record.needsUserScheduleOps)} 条定时操作需要人工对账`);
             }
             if (Number(record.unsettledScheduleOps ?? 0) > 0) {
                 lines.push(`⚠️ 有 ${String(record.unsettledScheduleOps)} 条定时操作待核验（可能是宿主成功但本地写入失败）`);
@@ -171,6 +175,7 @@ export function createEngineTools(engine) {
                     ? {}
                     : { lastScheduleReconcileAt: diagnostics.lastScheduleReconcileAt }),
                 unsettledScheduleOps: diagnostics.unsettledScheduleOps,
+                needsUserScheduleOps: diagnostics.needsUserScheduleOps,
                 staleRunsInterrupted: diagnostics.staleRunsInterrupted,
                 staleRunsSuspected: diagnostics.staleRunsSuspected,
                 ...(diagnostics.lastError === undefined ? {} : { lastError: diagnostics.lastError }),

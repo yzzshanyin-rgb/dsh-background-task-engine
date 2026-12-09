@@ -161,6 +161,7 @@ function statusRoute(engine, binding) {
                 integrityStatus: diagnostics.integrityStatus,
                 lastRecoveryScanAt: diagnostics.lastRecoveryScanAt ?? null,
                 unsettledScheduleOps: diagnostics.unsettledScheduleOps,
+                needsUserScheduleOps: diagnostics.needsUserScheduleOps,
                 // The board routes are served by the host's local web server, which has no
                 // per-request authentication: the session below is a data selector, not a
                 // verified identity. Saying so in the payload keeps the UI honest.
@@ -354,6 +355,17 @@ function actionRoute(engine) {
                     expectedRevision: expectedRevision,
                 });
                 return { taskId: result.taskId, status: result.status, revision: result.revision };
+            }
+            if (action === 'reconcile-schedule-op') {
+                const operationId = typeof body.operationId === 'string' ? body.operationId : '';
+                if (!/^[A-Za-z0-9_-]{4,64}$/.test(operationId) || expectedRevision === undefined
+                    || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || body.confirmed !== true) {
+                    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请核对宿主规则并确认对账。');
+                }
+                const { task, op } = await active.taskService.retryScheduleOperation({
+                    sessionId: session, taskId, operationId, expectedRevision, confirmed: true,
+                });
+                return { operationId: op.operationId, status: op.status, revision: task.revision, note: op.lastError ?? null };
             }
             if (action === 'cancel-queued-run') {
                 const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId');

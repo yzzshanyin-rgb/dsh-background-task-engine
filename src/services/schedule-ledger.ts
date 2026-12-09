@@ -195,7 +195,7 @@ export class ScheduleLedger {
       let status: 'succeeded' | 'failed' = 'succeeded';
       let reason: string | undefined;
       try {
-        scheduleId = await this.reconcileOperation(op, at);
+        scheduleId = await this.reconcileOperation(op, at, true);
       } catch (error) {
         reason = sanitizeMessage(error instanceof Error ? error.message : String(error), 400);
         if (!(error instanceof NotAppliedError)) {
@@ -210,7 +210,7 @@ export class ScheduleLedger {
     });
   }
 
-  private async reconcileOperation(op: ScheduleOpRecord, at: string): Promise<string> {
+  private async reconcileOperation(op: ScheduleOpRecord, at: string, confirmedRetry = false): Promise<string> {
     if (!this.adapter.available) throw new Error('宿主未挂载 Schedule，启用 Schedule 后重启插件以重新对账。');
     const task = this.repo.getTask(op.taskId);
     if (task?.ownerSessionId !== op.ownerSessionId) throw new Error('无法确认操作归属，请核验任务与规则。');
@@ -228,19 +228,24 @@ export class ScheduleLedger {
     }
 
     if (op.action === 'create') {
-      const matches = op.scheduleId === undefined
-        ? await this.adapter.findByTaskId(task.taskId, task.ownerSessionId)
-        : [await this.adapter.view(op.scheduleId)].filter((item) => item !== undefined);
+      const matches = await this.adapter.findByTaskId(task.taskId, task.ownerSessionId);
       const live = matches[0];
       if (matches.length === 0) {
-        if (await this.adapter.hasTaskHint(task.taskId, task.ownerSessionId)) {
+        if ((op.scheduleId !== undefined && await this.adapter.view(op.scheduleId))
+          || await this.adapter.hasTaskHint(task.taskId, task.ownerSessionId)) {
           throw new Error('宿主存在与该任务相关的规则但无法精确匹配，请在宿主核对创建结果。');
         }
         throw new NotAppliedError('创建未在宿主生效：没有找到该任务的任何定时规则。');
       }
       if (!live || matches.length !== 1) throw new Error(`找到 ${matches.length} 条候选规则，请在宿主核对创建结果。`);
+      if (op.scheduleId !== undefined && op.scheduleId !== live.id) throw new Error('候选规则与操作记录不一致。');
       if (ref?.scheduleId === live.id) return live.id;
-      if (!canRepair || ref || task.status === 'archived' || !timing || !hostTiming
+      // Only an explicit retry may reattach an older create after template edits.
+      const canReattach = confirmedRetry && op.taskRevision !== undefined && op.taskRevision < task.revision
+        && op.taskStatus === undefined && (task.status === 'active' || live.status === 'paused')
+        && !this.repo.listScheduleOps(task.taskId).some(other => other.operationId !== op.operationId
+          && other.createdAt >= op.createdAt);
+      if ((!canRepair && !canReattach) || ref || task.status === 'archived' || !timing || !hostTiming
         || !sameScheduleTiming(live.timing, hostTiming) || (live.status !== 'active' && live.status !== 'paused')) {
         throw new Error('无法确认候选规则可安全关联，请在宿主核对规则及任务版本。');
       }

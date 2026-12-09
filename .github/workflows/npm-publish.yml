@@ -54,8 +54,9 @@ jobs:
       - name: Verify reviewed DSH evidence
         env:
           DSH_HOST_E2E_REPORT: ${{ inputs.host_e2e_report }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          node scripts/host-e2e/verify-report.mjs - "$(git rev-parse HEAD)"
+          node scripts/verify-release-meta.mjs "$RELEASE_TAG"
           printf '%s\n' "$DSH_HOST_E2E_REPORT" > reviewed-host-report.json
 
       - uses: actions/upload-artifact@v4

@@ -774,7 +774,7 @@ describe('queued run lifecycle', () => {
 })
 
 describe('bounded schedule verification', () => {
-  it('lets the task owner reconcile a stopped create without repeating host writes', async () => {
+  it('lets the task owner reconcile a stopped create after a template edit without repeating host writes', async () => {
     const harness = createHarness()
     try {
       const task = expectOk(await harness.call('task_create', SESSION_A, { title: '人工对账任务', steps: threeSteps() }))
@@ -788,6 +788,11 @@ describe('bounded schedule verification', () => {
       const expectedTiming = hostRule!.timing
       hostRule!.timing = { kind: 'every', every_seconds: 600 }
       for (let count = 0; count < 5; count++) await engine.taskService.reconcileSchedules()
+      expect(await engine.diagnosticsFor(SESSION_A)).toMatchObject({ needsUserScheduleOps: 1, unsettledScheduleOps: 0 })
+      expect(await engine.diagnosticsFor(SESSION_B)).toMatchObject({ needsUserScheduleOps: 0 })
+      expectOk(await harness.call('task_update', SESSION_A, {
+        taskId: task.taskId, expectedRevision: 1, title: '修订后的模板', description: '保留本地编辑',
+      }))
       const status = expectOk(await harness.call('task_schedule', SESSION_A, { taskId: task.taskId, action: 'status' }))
       expect(status.pendingOperations).toMatchObject([{ status: 'failed_needs_user', action: 'create' }])
       const [op] = status.pendingOperations as Array<{ operationId: string }>
@@ -802,8 +807,11 @@ describe('bounded schedule verification', () => {
 
       hostRule!.timing = expectedTiming
       const results = await Promise.all([harness.call('task_schedule', SESSION_A, retry), harness.call('task_schedule', SESSION_A, retry)])
-      for (const result of results) expect(result).toMatchObject({ operationStatus: 'succeeded', revision: 2 })
-      expect(engine.repository.requireTask(String(task.taskId)).scheduleRef?.scheduleId).toBe(hostRule!.id)
+      for (const result of results) expect(result).toMatchObject({ operationStatus: 'succeeded', revision: 3 })
+      expect(engine.repository.requireTask(String(task.taskId))).toMatchObject({
+        title: '修订后的模板', description: '保留本地编辑', scheduleRef: { scheduleId: hostRule!.id },
+      })
+      expect(await engine.diagnosticsFor(SESSION_A)).toMatchObject({ needsUserScheduleOps: 0 })
       expect(schedule.calls.filter(call => call.op === 'create' || call.op === 'edit').map(call => call.op)).toEqual(['create'])
     } finally {
       await harness.dispose()

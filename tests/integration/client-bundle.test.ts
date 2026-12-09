@@ -647,9 +647,14 @@ describe('task board', () => {
   })
 
   it('opens a task detail with its steps and runs', async () => {
+    const posted: unknown[] = []
     const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
       session: 'sess_alpha_0001',
-      fetchImpl: (url) => {
+      fetchImpl: (url, init) => {
+        if (url.endsWith('/action')) {
+          posted.push(JSON.parse((init as { body: string }).body))
+          return Promise.resolve(jsonResponse({ status: 'succeeded', revision: 3 }))
+        }
         if (url.includes('/task?')) {
           return Promise.resolve(
             jsonResponse({
@@ -667,7 +672,8 @@ describe('task board', () => {
                 ],
               },
               schedule: null,
-              operations: [],
+              operations: [{ operationId: 'op_waiting', action: 'create', status: 'failed_needs_user',
+                updatedAt: '2026-11-26T10:00:00.000Z' }],
               runs: [
                 {
                   runId: 'run_alpha',
@@ -706,6 +712,17 @@ describe('task board', () => {
     expect(text).toContain('恢复策略 safe_retry')
     expect(text).toContain('已中断')
     expect(text).toContain('最近一次运行需要人工确认才能恢复')
+    const retry = findAll(detail, node => node.type === 'button' && textOf(node) === '重新对账')[0]!
+    ;(retry.props.onClick as () => void)()
+    const confirming = await settle(harness, Component, {})
+    expect(posted).toHaveLength(0)
+    expect(textOf(confirming)).toContain('请先在 DSH 原生定时中核对')
+    const confirm = findAll(confirming, node => node.type === 'button' && textOf(node) === '确认对账')[0]!
+    await (confirm.props.onClick as () => Promise<void>)()
+    expect(posted).toEqual([{
+      action: 'reconcile-schedule-op', session: 'sess_alpha_0001', taskId: 'tsk_alpha',
+      operationId: 'op_waiting', expectedRevision: 2, confirmed: true,
+    }])
   })
 
   it('shows the server error instead of an empty list', async () => {

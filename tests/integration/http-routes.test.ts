@@ -4,7 +4,7 @@
  * therefore the same permissions) as the tools.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { ROUTE_PREFIX, registerUiRoutes } from '../../src/services/http-routes.js'
 import { TaskEngine } from '../../src/services/engine.js'
@@ -118,11 +118,33 @@ describe('board routes', () => {
       expect.objectContaining({ taskId: task.taskId, lastRun: expect.objectContaining({ queueExpired: true }) }),
     ]))
     await call(routes, `/attention?session=${SESSION_A}`)
+    expect((await call(routes, `/status?session=${SESSION_A}`)).body.activeRunCount).toBe(1)
     expect(engine.repository.getRun(run.runId)?.status).toBe('queued')
     await expect(engine.runService.begin({ sessionId: SESSION_A, runId: run.runId })).rejects
       .toMatchObject({ code: 'TASK_RUN_ALREADY_FINISHED' })
     expect(engine.repository.getRun(run.runId)?.status).toBe('interrupted')
     await engine.dispose()
+  })
+
+  it('reconciles from the board only when the owner confirms the current task version', async () => {
+    const schedule = new FakeSchedule()
+    const { routes, engine, taskId } = await build(schedule)
+    try {
+      const create = { sessionId: SESSION_A, taskId, timing: { kind: 'every' as const, everySeconds: 300 } }
+      vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+      await expect(engine.taskService.scheduleCreate(create)).rejects.toThrow('本地写入失败')
+      const [op] = engine.taskService.scheduleOperations(SESSION_A, taskId)
+      await engine.taskService.update({ sessionId: SESSION_A, taskId, expectedRevision: 1, title: '编辑后的看板任务' })
+      const request = { action: 'reconcile-schedule-op', session: SESSION_A, taskId, operationId: op!.operationId, expectedRevision: 2, confirmed: true }
+      const post = (body: Record<string, unknown>) => call(routes, '/action', { method: 'POST', body: { ...request, ...body } })
+      expect((await post({ confirmed: false })).status).toBe(400)
+      expect((await post({ session: SESSION_B })).status).toBe(404)
+      expect((await post({ expectedRevision: 1 })).body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
+      expect((await post({})).body).toMatchObject({ status: 'succeeded', revision: 3 })
+      expect(schedule.calls.filter(x => x.op === 'create' || x.op === 'edit')).toHaveLength(1)
+    } finally {
+      await engine.dispose()
+    }
   })
 
   it('registers the documented endpoints', async () => {

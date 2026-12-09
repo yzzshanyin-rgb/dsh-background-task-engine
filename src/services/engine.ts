@@ -53,6 +53,7 @@ export interface EngineDiagnostics {
   staleRunsInterrupted: number
   staleRunsSuspected: number
   unsettledScheduleOps: number
+  needsUserScheduleOps: number
   integrityStatus: IntegrityStatus
   integrity: IntegrityReport | null
   migrations: { applied: string[]; skipped: string[] } | null
@@ -86,6 +87,7 @@ export class TaskEngine {
     staleRunsInterrupted: 0,
     staleRunsSuspected: 0,
     unsettledScheduleOps: 0,
+    needsUserScheduleOps: 0,
     integrityStatus: 'unknown',
     integrity: null,
     migrations: null,
@@ -243,10 +245,14 @@ export class TaskEngine {
     // Counts are derived from persisted rows on every call: a cached counter would
     // report a healthy engine while the store says otherwise (PRD module 5).
     const runs = this.repo.listRunsByOwner(sessionId)
-    const activeRunCount = runs.filter((run) => run.status === 'queued' || run.status === 'running').length
+    const now = new Date(this.now())
+    const activeRunCount = runs.filter(run => run.status === 'running'
+      || (run.status === 'queued' && !this.runService.isQueueExpired(run, now))).length
     const blockedRunCount = runs.filter((run) => run.status === 'blocked').length
     const interruptedRunCount = runs.filter((run) => run.status === 'interrupted').length
-    const unsettled = this.repo.listUnsettledScheduleOps().filter((op) => op.ownerSessionId === sessionId).length
+    const operations = this.repo.listScheduleOps().filter(op => op.ownerSessionId === sessionId)
+    const unsettled = operations.filter(op => op.status !== 'succeeded' && op.reconciledAt === undefined).length
+    const needsUser = operations.filter(op => op.status === 'failed_needs_user').length
     const taskCount = this.repo.listTasksByOwner(sessionId).filter((task) => task.status !== 'archived').length
     const integrity = this.scopeIntegrity(this.diagnostics.integrity, sessionId)
     return {
@@ -262,6 +268,7 @@ export class TaskEngine {
       blockedRunCount,
       interruptedRunCount,
       unsettledScheduleOps: unsettled,
+      needsUserScheduleOps: needsUser,
     }
   }
 
