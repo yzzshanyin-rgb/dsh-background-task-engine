@@ -2179,6 +2179,8 @@ window.__ModuleLoader__.load({
         [tr('最近健康扫描','Last health check'), data.lastRecoveryScanAt ? shortTime(data.lastRecoveryScanAt) : null],
         [tr('待对账定时','Schedules to reconcile'), data.unsettledScheduleOps], [tr('完整性','Integrity'), data.integrityStatus],
         [tr('错误码','Error code'), data.errorCode],
+        [tr('失联核验方式','Executor verification'), data.capabilities?.livenessVerification === 'manual'
+          ? tr('需人工核验','Manual review required') : tr('宿主或人工核验','Host or manual review')],
       ].concat(Object.entries(data.capabilities ?? {}).filter(function (pair) { return typeof pair[1] === 'boolean' }).map(function (pair) {
         var names = { scheduleAvailable: tr('定时服务','Schedule'), autoDispatchAvailable: tr('自动投递','Automatic delivery'),
           executorLivenessAvailable: tr('宿主执行方核验','Host executor observation'), composerAvailable: tr('对话输入框填充','Composer insertion') }
@@ -2337,7 +2339,7 @@ window.__ModuleLoader__.load({
           setRoute({ view: 'run', taskId: result.taskId, runId: result.runId })
           refresh()
         }).catch(function (error) {
-          if (error.code && error.code !== 'TASK_STORAGE_ERROR' && error.code !== 'TASK_INTERNAL_ERROR') {
+          if (error.code && error.code !== 'TASK_STORAGE_ERROR' && error.code !== 'TASK_INTERNAL_ERROR' && error.code !== 'TASK_RATE_LIMITED') {
             saveRecoveryRequest(key, undefined)
             startRequest.current = null
           }

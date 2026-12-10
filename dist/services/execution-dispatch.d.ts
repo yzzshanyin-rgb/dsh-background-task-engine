@@ -31,7 +31,6 @@ export declare class ExecutionDispatchService {
     capabilities(): {
         autoDispatchAvailable: boolean;
         composerAvailable: boolean;
-        executorLivenessAvailable: boolean;
         reason: string | undefined;
     };
     start(sessionId: string, taskId: string, expectedRevision: number, requestId: string): Promise<{

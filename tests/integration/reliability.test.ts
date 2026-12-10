@@ -288,6 +288,64 @@ describe('TOP2 executor verification', () => {
   })
 })
 
+describe('1.2.13 audit regressions', () => {
+  it('will not report success or full progress when a required snapshot step row is missing', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '缺失步骤', steps: threeSteps() })
+    const { run, steps } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    const context = { runId: run.runId, sessionId: SESSION_A, executionToken: run.executionToken }
+    for (const step of steps.slice(0, -1)) {
+      await engine.runService.reportStep({ ...context, stepId: step.stepId, action: 'started' })
+      await engine.runService.reportStep({ ...context, stepId: step.stepId, action: 'completed' })
+    }
+    await domain.table(TABLES.steps).delete(run.runId + '/' + steps.at(-1)!.stepId)
+    expect((await engine.runService.reconcileRun(run.runId)).run).toMatchObject({ status: 'running', progress: 66, requiredTotal: 3 })
+    await expect(engine.runService.finish({ ...context, status: 'succeeded' })).rejects
+      .toMatchObject({ code: 'TASK_STEP_ORDER_INVALID', message: expect.stringContaining('缺少') })
+    expect(engine.repository.getRun(run.runId)?.status).toBe('running')
+    await engine.dispose()
+  })
+
+  it('clears stale health on confirmed activity without forging a heartbeat or changing authority', async () => {
+    const { engine } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '仍在执行', steps: threeSteps() })
+    const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    const epoch = '2000-01-01T00:00:00.000Z'
+    const stale = await engine.repository.mutateRun(run.runId, row => ({
+      ...row, lastHeartbeatAt: epoch, leaseExpiresAt: epoch, staleDetectedAt: epoch,
+    }))
+    const preview = engine.runService.livenessPreview(stale)!
+    await engine.runService.verifyLiveness({ ...preview, sessionId: SESSION_A, taskId: task.taskId, runId: run.runId,
+      decision: 'executor_running', requestId: 'audit_review_running', confirmed: false })
+    const fresh = engine.repository.getRun(run.runId)!
+    expect(fresh).toMatchObject({ status: 'running', lastHeartbeatAt: epoch, executionToken: run.executionToken })
+    expect(engine.runService.healthOf(fresh).health).toBe('normal')
+    expect(engine.runService.attentionPage(SESSION_A, 20).total).toBe(0)
+    await engine.dispose()
+  })
+
+  it('advances a bounded live scan to rows beyond the first page', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '扫描历史占位', steps: threeSteps() })
+    const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    const old = '2000-01-01T00:00:00.000Z'
+    for (let index = 0; index < 55; index++) {
+      const entry = { ...run, runId: 'run_scan_' + String(index).padStart(2, '0'), lastHeartbeatAt: old, leaseExpiresAt: old }
+      domain.table<RunRecord>(TABLES.runs).seed(entry.runId, entry)
+      await engine.repository.addActiveRun(entry)
+    }
+    const one = await engine.runService.scanStale({ startup: false, sessionId: SESSION_A })
+    const two = await engine.runService.scanStale({ startup: false, sessionId: SESSION_A })
+    expect(one.scanned).toBe(50)
+    expect(one.suspected + two.suspected).toBe(55)
+    expect(engine.repository.getRun('run_scan_54')?.staleDetectedAt).toBeTruthy()
+    await engine.dispose()
+  })
+})
+
 describe('run summary repair (PRD §2.3)', () => {
   it('recomputes a cached progress that drifted from the steps', async () => {
     const { engine, domain } = buildEngine()

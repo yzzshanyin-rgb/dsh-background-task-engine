@@ -93,12 +93,15 @@ export declare class TaskEngine {
      * cached snapshot — so a report can be trusted as "what the store says now".
      */
     diagnosticsFor(sessionId: string): Promise<EngineDiagnostics>;
-    executionDispatchIfReady(): {
+    executionCapabilities(): {
+        executorLivenessAvailable: boolean;
+        livenessVerification: string;
         autoDispatchAvailable: boolean;
         composerAvailable: boolean;
-        executorLivenessAvailable: boolean;
         reason: string | undefined;
     } | {
+        executorLivenessAvailable: boolean;
+        livenessVerification: string;
         autoDispatchAvailable: false;
         composerAvailable: false;
     };
@@ -195,6 +198,7 @@ export declare const domainSchemas: {
         engineInstanceId: import("zod").ZodOptional<import("zod").ZodString>;
         executorIdentity: import("zod").ZodOptional<import("zod").ZodString>;
         livenessVersion: import("zod").ZodOptional<import("zod").ZodNumber>;
+        manualAliveAt: import("zod").ZodOptional<import("zod").ZodString>;
         interruptionReason: import("zod").ZodOptional<import("zod").ZodEnum<{
             executor_terminated: "executor_terminated";
             claim_expired: "claim_expired";

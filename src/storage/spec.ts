@@ -31,7 +31,7 @@ import {
   type GlobalState,
   type RunRecord,
 } from '../domain/records.js';
-import { isTerminalRun, occupiesSlot } from '../domain/state.js';
+import { inspectSnapshotSteps, isTerminalRun, occupiesSlot } from '../domain/state.js';
 
 /** The host rejects unit and table names that are not `snake_case`. */
 export const UNIT_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
@@ -401,17 +401,14 @@ export function verifyIntegrity(domain: DomainLike): IntegrityReport {
           detail: '运行与幂等记录不一致，需核对运行归属及触发记录' });
       }
     }
-    for (const stepId of snapshotIds) {
-      if (!runSteps.some(([, step]) => step.stepId === stepId)) {
-        issues.push({ kind: 'missing-snapshot-step', severity: 'manual', taskId: run.taskId, runId: run.runId, stepId,
-          detail: '运行快照中的步骤缺少持久化记录' });
-      }
+    const snapshot = inspectSnapshotSteps(run.templateSnapshot.steps,
+      runSteps.filter(([key, step]) => key === stepKey(run.runId, step.stepId) && step.taskId === run.taskId).map(([, step]) => step));
+    for (const step of snapshot.missing) {
+      issues.push({ kind: 'missing-snapshot-step', severity: 'manual', taskId: run.taskId, runId: run.runId, stepId: step.stepId,
+        detail: '运行快照中的步骤缺少持久化记录' });
     }
-    const required = runSteps.map(([, step]) => step);
-    const done = required.filter((step) => step.required && step.status === 'completed').length;
-    const total = required.filter((step) => step.required).length;
-    const percent = total === 0 ? 100 : Math.floor((done / total) * 100);
-    if (percent !== run.progress || done !== run.requiredCompleted) {
+    const { done, total, percent } = snapshot.progress;
+    if (percent !== run.progress || done !== run.requiredCompleted || total !== run.requiredTotal) {
       issues.push({ kind: 'progress-drift', severity: 'auto-fixable', runId: run.runId, detail: `进度缓存 ${run.requiredCompleted}/${run.progress}% 与步骤实际 ${done}/${percent}% 不一致` });
     }
   }

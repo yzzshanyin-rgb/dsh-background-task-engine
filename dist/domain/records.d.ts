@@ -225,6 +225,7 @@ export declare const runRecordSchema: z.ZodObject<{
     engineInstanceId: z.ZodOptional<z.ZodString>;
     executorIdentity: z.ZodOptional<z.ZodString>;
     livenessVersion: z.ZodOptional<z.ZodNumber>;
+    manualAliveAt: z.ZodOptional<z.ZodString>;
     interruptionReason: z.ZodOptional<z.ZodEnum<{
         executor_terminated: "executor_terminated";
         claim_expired: "claim_expired";

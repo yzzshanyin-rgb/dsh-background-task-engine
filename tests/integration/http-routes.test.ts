@@ -4,6 +4,7 @@
  * therefore the same permissions) as the tools.
  */
 
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ROUTE_PREFIX, registerUiRoutes } from '../../src/services/http-routes.js'
@@ -377,7 +378,7 @@ describe('TOP3 task center', () => {
       const pending = await call(routes, `/attention?session=${SESSION_A}&scope=all`)
       expect(pending.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ taskId: task.taskId, reason: 'queued' })]))
       const diagnostics = await call(routes, `/diagnostics?session=${SESSION_B}`)
-      expect(diagnostics.body).toMatchObject({ pluginVersion: '1.2.12', schemaVersion: 2, taskCount: 0, runCount: 0,
+      expect(diagnostics.body).toMatchObject({ pluginVersion: JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version, schemaVersion: 2, taskCount: 0, runCount: 0,
         capabilities: { scheduleAvailable: true, executorLivenessAvailable: false } })
       expect(JSON.stringify(diagnostics.body)).not.toContain(task.taskId)
     } finally { await engine.dispose() }
@@ -427,6 +428,20 @@ describe('board routes', () => {
     } finally {
       await engine.dispose()
     }
+  })
+
+
+  it('limits board write bursts per session without limiting ordinary reads or other sessions', async () => {
+    const { routes, engine, taskId } = await build()
+    try {
+      const action = { action: 'pause', taskId, expectedRevision: 1 }
+      const request = (session: string) => call(routes, '/action', { method: 'POST',
+        body: { ...action, session } })
+      const results = await Promise.all(Array.from({ length: 35 }, () => request(SESSION_A)))
+      expect(results.some(result => result.status === 429 && (result.body.error as any).code === 'TASK_RATE_LIMITED')).toBe(true)
+      expect((await request(SESSION_B)).status).toBe(404)
+      expect((await call(routes, '/tasks?session=' + SESSION_A)).status).toBe(200)
+    } finally { await engine.dispose() }
   })
 
   it('registers the documented endpoints', async () => {
@@ -665,6 +680,14 @@ describe('board recovery and progress', () => {
     for (const step of [first!, second!, third!]) {
       await engine.runService.reportStep({ sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, stepId: step.stepId, action: 'started' })
       const action = step === first ? 'completed' : step === second ? 'skipped' : 'failed'
+      if (action === 'skipped') {
+        await expect(engine.runService.reportStep({ sessionId: SESSION_A, runId,
+          executionToken: engine.repository.getRun(runId)?.executionToken, stepId: step.stepId, action }))
+          .rejects.toMatchObject({ code: 'TASK_STEP_ORDER_INVALID', message: expect.stringContaining('必需步骤不能跳过') })
+        // An older plugin could persist this state. It must still be recoverable.
+        await engine.repository.mutateStep(runId, step.stepId, row => ({ ...row, status: 'skipped' }))
+        continue
+      }
       await engine.runService.reportStep({
         sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken, stepId: step.stepId, action,
         error: action === 'failed' ? { code: 'TEST', message: '需要人工核对' } : undefined,

@@ -11,7 +11,7 @@ export const EXECUTION_PROTOCOL = [
     '1) 先用 task_run 或 task_run_begin 取得 runId、模板快照与步骤定义；不要把投递成功当作执行完成。',
     '后续调用 task_step_report、task_run_heartbeat 和 task_run_finish 必须携带返回的 executionToken。若 deduplicated=true，请结束本次请求。',
     '2) 严格按 order 顺序执行步骤；每个步骤开始时调用 task_step_report(action="started")。',
-    '3) 每一步结束时报告 completed / failed / skipped，并给出基于实际结果的摘要。',
+    '3) 每一步结束时报告 completed 或 failed，并给出真实摘要。仅可选步骤可以报告 skipped。',
     '4) 只有满足该步骤 completionCriteria 时才能报告 completed，不得伪造证据。',
     '5) 缺少输入、权限或外部条件不满足时，报告 blocked 并说明缺什么，不要猜测继续。',
     '6) 全部必需步骤 completed 后调用 task_run_finish(status="succeeded")；任何步骤失败必须先 step_report(failed) 再 run_finish(failed)。',

@@ -23,7 +23,6 @@ export class ExecutionDispatchService {
         return {
             autoDispatchAvailable: enabled && available,
             composerAvailable: false,
-            executorLivenessAvailable: false,
             reason: !available ? '宿主没有已验证的会话投递入口，请复制指令。'
                 : !enabled ? '自动投递已关闭，请复制指令。' : undefined,
         };

@@ -185,12 +185,14 @@ export declare function boardDiagnostics(engine: TaskEngine, sessionId: string):
     errorCode: import("../errors.js").TaskErrorCode | null;
     capabilities: {
         executorLivenessAvailable: boolean;
+        livenessVerification: string;
         autoDispatchAvailable: boolean;
         composerAvailable: boolean;
         reason: string | undefined;
         scheduleAvailable: boolean;
     } | {
         executorLivenessAvailable: boolean;
+        livenessVerification: string;
         autoDispatchAvailable: false;
         composerAvailable: false;
         scheduleAvailable: boolean;

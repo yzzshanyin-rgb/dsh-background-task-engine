@@ -171,6 +171,7 @@ export const runRecordSchema = z.object({
     engineInstanceId: idSchema.optional(),
     executorIdentity: z.string().min(1).max(256).optional(),
     livenessVersion: z.number().int().min(0).optional(),
+    manualAliveAt: timestampSchema.optional(),
     interruptionReason: z.enum(['executor_terminated', 'claim_expired', 'user_confirmed']).optional(),
     livenessEvidence: z.enum(['heartbeat', 'host_confirmed', 'user_confirmed', 'unverified']).optional(),
     interruptionDetectedAt: timestampSchema.optional(),

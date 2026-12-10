@@ -31,7 +31,7 @@ import {
   runTransitionProblem,
   startBlockers,
   stepTransitionProblem,
-  unsettledRequiredSteps,
+  inspectSnapshotSteps,
 } from '../domain/state.js';
 import { parseTriggerMessage } from '../prompt/guidance.js';
 import { newRunId } from '../utils/id.js';
@@ -136,6 +136,7 @@ export interface HistoryResult {
 
 export class RunService {
   private readonly lock = new KeyedMutex();
+  private readonly scanCursors = new Map<string, string>();
   private readonly lastScans = new Map<string, number>();
   private readonly conflictedKeys = new Set<string>();
 
@@ -396,6 +397,10 @@ export class RunService {
       if (target === undefined) {
         throw new TaskEngineError('TASK_STEP_ORDER_INVALID', `步骤 ${input.stepId} 不在本次运行的模板快照内。`);
       }
+      const definition = current.templateSnapshot.steps.find(step => step.stepId === input.stepId);
+      if (input.action === 'skipped' && definition?.required) {
+        throw new TaskEngineError('TASK_STEP_ORDER_INVALID', '必需步骤不能跳过。无法完成时，请报告 failed 并说明原因。');
+      }
       const at = this.nowIso();
 
       if (input.action === 'started') {
@@ -488,13 +493,16 @@ export class RunService {
       });
 
       const steps = this.repo.listSteps(current.runId);
+      const snapshot = inspectSnapshotSteps(current.templateSnapshot.steps, steps);
       if (input.status === 'succeeded') {
-        const unsettled = unsettledRequiredSteps(steps);
-        if (unsettled.length > 0) {
-          throw new TaskEngineError(
-            'TASK_STEP_ORDER_INVALID',
-            `仍有必需步骤未完成：${unsettled.map((step) => step.stepId).join('、')}，不能标记为 succeeded。`,
-          );
+        const missing = snapshot.missing.filter(step => step.required);
+        if (missing.length) {
+          throw new TaskEngineError('TASK_STEP_ORDER_INVALID',
+            `运行快照中的必需步骤缺少记录：${missing.map(step => step.stepId).join('、')}，请先核对存储完整性。`);
+        }
+        if (snapshot.unsettled.length) {
+          throw new TaskEngineError('TASK_STEP_ORDER_INVALID',
+            `仍有必需步骤未完成：${snapshot.unsettled.map(step => step.stepId).join('、')}，不能标记为 succeeded。`);
         }
       }
       if (input.status === 'failed' && failedSteps(steps).length === 0 && input.error === undefined) {
@@ -506,7 +514,7 @@ export class RunService {
 
       const at = this.nowIso();
       const summary = truncateText(input.summary, this.config.maxSummaryChars.get());
-      const progress = requiredProgress(steps);
+      const progress = snapshot.progress;
       const needsConfirmation = input.status === 'failed' ? this.requiresConfirmation(steps) : false;
       // A run finished from step reports carries no explicit error, but the
       // failing step's message is the summary a later reader needs. Never let a
@@ -582,7 +590,7 @@ export class RunService {
     return {
       items: page.items.map(({ priority: _priority, ...item }) => item),
       total: items.length, nextCursor: page.nextCursor ?? null,
-      hasActiveRuns: runs.some(run => ACTIVE_RUN_STATUSES.includes(run.status) && !this.isQueueExpired(run, now)),
+      hasActiveRuns: runs.some(run => this.isLiveRun(run, now)),
     };
   }
 
@@ -647,6 +655,9 @@ export class RunService {
     ])).digest('hex');
     let problem: TaskEngineError | undefined;
     try {
+      if (inspectSnapshotSteps(source.templateSnapshot.steps, sorted).missing.length > 0) {
+        throw new TaskEngineError('TASK_STORAGE_ERROR', '旧运行缺少快照步骤，请先核对存储完整性。');
+      }
       if (source.interruptionRepairPending) throw new TaskEngineError('TASK_STORAGE_ERROR', '中断记录仍待修复，请先执行健康检查。');
       if (ACTIVE_RUN_STATUSES.includes(source.status)) {
         throw new TaskEngineError('TASK_ALREADY_RUNNING', `运行 ${source.runId} 仍在执行，不能同时启动恢复。`);
@@ -878,6 +889,10 @@ export class RunService {
     });
   }
 
+  isLiveRun(run: RunRecord, now = this.now()): boolean {
+    return run.status === 'running' || (run.status === 'queued' && !this.isQueueExpired(run, now));
+  }
+
   isQueueExpired(run: RunRecord | undefined, now: Date): boolean {
     return run?.status === 'queued' && (run.leaseExpiresAt !== undefined
       ? Date.parse(run.leaseExpiresAt) <= now.getTime()
@@ -952,6 +967,9 @@ export class RunService {
             throw new TaskEngineError('TASK_REQUEST_CONFLICT', '此请求已用于另一项核验。');
           }
           await this.completeInterruption(run);
+          if (previous.decision === 'executor_running' && run.status === 'running') {
+            await this.repo.refreshActiveRunLease(run.runId, run.leaseExpiresAt);
+          }
           return { runId: run.runId, status: run.status, requiresRecoveryReview: run.status === 'interrupted' };
         }
         const preview = this.livenessPreview(run);
@@ -966,7 +984,14 @@ export class RunService {
           previewVersion: input.previewVersion, requestId: input.requestId, at: this.nowIso() };
         const updated = input.decision === 'executor_stopped'
           ? await this.interrupt(run, 'user_confirmed', review)
-          : await this.repo.mutateRun(run.runId, row => ({ ...row, livenessReview: review }));
+          : await this.repo.mutateRun(run.runId, row => ({
+            ...row,
+            livenessReview: review,
+            ...(input.decision === 'executor_running' ? {
+              manualAliveAt: review.at, leaseExpiresAt: this.leaseFrom(review.at), staleDetectedAt: undefined,
+            } : {}),
+          }));
+        if (input.decision === 'executor_running') await this.repo.refreshActiveRunLease(updated.runId, updated.leaseExpiresAt);
         this.audit.record({ name: 'task.run.liveness', taskId: run.taskId, runId: run.runId, sessionId: input.sessionId,
           requestId: input.requestId, instanceId: run.engineInstanceId, detail: input.decision });
         return { runId: run.runId, status: updated.status, requiresRecoveryReview: updated.status === 'interrupted' };
@@ -1035,7 +1060,16 @@ export class RunService {
       let interrupted = await this.expireQueuedRuns(options.sessionId);
       if (!options.startup && !options.opportunistic && options.sessionId !== undefined) await this.repairInterruptions(options.sessionId);
       const active = options.sessionId === undefined ? this.repo.listActiveRuns() : this.repo.listActiveRunsByOwner(options.sessionId);
-      const candidates = options.startup ? active : active.slice(0, 50);
+      const eligible = active.filter(entry => {
+        const run = this.repo.getRun(entry.runId);
+        return run?.status === 'running' || run?.interruptionRepairPending;
+      });
+      const scope = options.sessionId ?? '';
+      const after = this.scanCursors.get(scope);
+      const ordered = options.startup ? eligible : eligible.sort((a, b) => a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0);
+      const offset = after === undefined ? 0 : ordered.findIndex(entry => entry.runId > after);
+      const start = Math.max(0, offset);
+      const candidates = options.startup ? ordered : ordered.slice(start, start + 50);
       for (const entry of candidates) {
         await this.lock.runExclusive(`run:${entry.runId}`, async () => {
           const run = this.repo.getRun(entry.runId);
@@ -1048,7 +1082,7 @@ export class RunService {
             await this.interrupt(run, 'host_confirmed');
             interrupted += 1;
           } else if (evidence !== 'alive' && run.staleDetectedAt === undefined &&
-            (isOlderThanMinutes(run.lastHeartbeatAt ?? run.updatedAt, this.config.staleRunAfterMinutes.get(), now.getTime())
+            (isOlderThanMinutes([run.lastHeartbeatAt, run.manualAliveAt].filter(Boolean).sort().at(-1) ?? run.updatedAt, this.config.staleRunAfterMinutes.get(), now.getTime())
               || (run.leaseExpiresAt !== undefined && toMillis(run.leaseExpiresAt) <= now.getTime()))) {
             await this.repo.mutateRun(run.runId, row => ({ ...row, staleDetectedAt: at, livenessEvidence: 'unverified' }));
             this.audit.record({ name: 'task.run.liveness', taskId: run.taskId, runId: run.runId,
@@ -1056,6 +1090,11 @@ export class RunService {
             suspected += 1;
           }
         });
+      }
+      if (options.startup || start + candidates.length >= ordered.length) this.scanCursors.delete(scope);
+      else if (candidates.length > 0) {
+        if (this.scanCursors.size >= 1000 && !this.scanCursors.has(scope)) this.scanCursors.delete(this.scanCursors.keys().next().value!);
+        this.scanCursors.set(scope, candidates.at(-1)!.runId);
       }
       if (!options.opportunistic || scanned > 0 || interrupted > 0) {
         const meta = this.repo.readMetaState() ?? { schemaVersion: 2, appliedMigrations: {} };
@@ -1104,7 +1143,7 @@ export class RunService {
     const run = this.repo.getRun(runId);
     if (run === undefined) throw new TaskEngineError('TASK_RUN_NOT_FOUND', `运行 ${runId} 不存在。`);
     const steps = this.repo.listSteps(runId);
-    const progress = requiredProgress(steps);
+    const progress = inspectSnapshotSteps(run.templateSnapshot.steps, steps).progress;
     const currentStepId = firstPendingStep(steps)?.stepId;
     const drift = progress.percent !== run.progress
       || progress.done !== run.requiredCompleted
@@ -1321,19 +1360,21 @@ export class RunService {
     steps: RunStepRecord[],
     liveness: { lastHeartbeatAt?: string; leaseExpiresAt?: string; staleDetectedAt?: string },
   ): Promise<RunRecord> {
-    const progress = requiredProgress(steps);
     const currentStepId = firstPendingStep(steps)?.stepId;
-    return this.repo.mutateRun(runId, (row) => ({
-      ...row,
-      status: row.status === 'queued' ? 'running' : row.status,
-      progress: progress.percent,
-      requiredCompleted: progress.done,
-      requiredTotal: progress.total,
-      currentStepId,
-      lastHeartbeatAt: liveness.lastHeartbeatAt ?? row.lastHeartbeatAt,
-      leaseExpiresAt: liveness.leaseExpiresAt ?? row.leaseExpiresAt,
-      staleDetectedAt: liveness.staleDetectedAt,
-    }));
+    return this.repo.mutateRun(runId, (row) => {
+      const progress = inspectSnapshotSteps(row.templateSnapshot.steps, steps).progress;
+      return {
+        ...row,
+        status: row.status === 'queued' ? 'running' : row.status,
+        progress: progress.percent,
+        requiredCompleted: progress.done,
+        requiredTotal: progress.total,
+        currentStepId,
+        lastHeartbeatAt: liveness.lastHeartbeatAt ?? row.lastHeartbeatAt,
+        leaseExpiresAt: liveness.leaseExpiresAt ?? row.leaseExpiresAt,
+        staleDetectedAt: liveness.staleDetectedAt,
+      };
+    });
   }
 
   private requiresConfirmation(steps: RunStepRecord[]): boolean {

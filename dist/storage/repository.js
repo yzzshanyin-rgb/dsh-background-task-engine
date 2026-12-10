@@ -280,7 +280,7 @@ export class Repository {
         if (run?.templateSnapshot?.steps) {
             return run.templateSnapshot.steps.flatMap(definition => {
                 const step = this.getStep(runId, definition.stepId);
-                return step ? [step] : [];
+                return step?.runId === runId && step.taskId === run.taskId && step.stepId === definition.stepId ? [step] : [];
             }).sort((a, b) => a.order - b.order);
         }
         // Orphaned creation records have no snapshot yet and are checked by prefix.

@@ -121,6 +121,7 @@ export declare class RunService {
     private readonly engineInstanceId?;
     private readonly executorLiveness?;
     private readonly lock;
+    private readonly scanCursors;
     private readonly lastScans;
     private readonly conflictedKeys;
     constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, now: () => Date, ownerLock?: KeyedMutex, engineInstanceId?: string | undefined, executorLiveness?: ExecutorLivenessAdapter | undefined);
@@ -222,6 +223,7 @@ export declare class RunService {
     private repairRunIndexes;
     private recoverIdempotency;
     cancelQueued(sessionId: string, taskId: string, runId: string): Promise<RunRecord>;
+    isLiveRun(run: RunRecord, now?: Date): boolean;
     isQueueExpired(run: RunRecord | undefined, now: Date): boolean;
     expireQueuedRuns(sessionId?: string): Promise<number>;
     private claimIdentity;

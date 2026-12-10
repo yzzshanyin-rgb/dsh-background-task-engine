@@ -208,8 +208,7 @@ export class TaskEngine {
         // report a healthy engine while the store says otherwise (PRD module 5).
         const runs = this.repo.listRunsByOwner(sessionId);
         const now = new Date(this.now());
-        const activeRunCount = runs.filter(run => run.status === 'running'
-            || (run.status === 'queued' && !this.runService.isQueueExpired(run, now))).length;
+        const activeRunCount = runs.filter(run => this.runService.isLiveRun(run, now)).length;
         const blockedRunCount = runs.filter((run) => run.status === 'blocked').length;
         const interruptedRunCount = runs.filter((run) => run.status === 'interrupted').length;
         const operations = this.repo.listScheduleOps().filter(op => op.ownerSessionId === sessionId);
@@ -234,8 +233,12 @@ export class TaskEngine {
             needsUserScheduleOps: needsUser,
         };
     }
-    executionDispatchIfReady() {
-        return this.execution?.capabilities() ?? { autoDispatchAvailable: false, composerAvailable: false };
+    executionCapabilities() {
+        return {
+            ...(this.execution?.capabilities() ?? { autoDispatchAvailable: false, composerAvailable: false }),
+            executorLivenessAvailable: this.livenessAdapter !== undefined,
+            livenessVerification: this.livenessAdapter ? 'host-or-manual' : 'manual',
+        };
     }
     integrityForSession(sessionId) {
         return this.scopeIntegrity(this.diagnostics.integrity, sessionId);

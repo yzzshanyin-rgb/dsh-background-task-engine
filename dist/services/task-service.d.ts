@@ -247,6 +247,7 @@ export declare class TaskService {
             engineInstanceId?: string | undefined;
             executorIdentity?: string | undefined;
             livenessVersion?: number | undefined;
+            manualAliveAt?: string | undefined;
             interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
             livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
             interruptionDetectedAt?: string | undefined;
@@ -330,6 +331,7 @@ export declare class TaskService {
                 engineInstanceId?: string | undefined;
                 executorIdentity?: string | undefined;
                 livenessVersion?: number | undefined;
+                manualAliveAt?: string | undefined;
                 interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
                 livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
                 interruptionDetectedAt?: string | undefined;
@@ -415,6 +417,7 @@ export declare class TaskService {
                 engineInstanceId?: string | undefined;
                 executorIdentity?: string | undefined;
                 livenessVersion?: number | undefined;
+                manualAliveAt?: string | undefined;
                 interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
                 livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
                 interruptionDetectedAt?: string | undefined;

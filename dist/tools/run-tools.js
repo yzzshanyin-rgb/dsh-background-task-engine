@@ -180,7 +180,7 @@ export function createRunTools(engine) {
             action: {
                 type: 'string',
                 enum: ['started', 'completed', 'failed', 'skipped'],
-                description: 'started 开始；completed 满足 completionCriteria 后才可报告；failed 必须给出 error；skipped 表示本次不执行。',
+                description: 'started 开始；completed 满足 completionCriteria 后才可报告；failed 必须给出 error；skipped 仅适用于可选步骤；必需步骤无法完成时上报 failed 并说明原因。',
             },
             summary: { type: 'string', description: '基于实际结果的简短摘要（最多 2000 字符，超长自动截断）。' },
             error: ERROR_INPUT,

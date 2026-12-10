@@ -4,7 +4,11 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.13] - 2026-12-10
+
+- 缺少运行快照中的必需步骤记录时拒绝标记成功，进度按完整快照计算。必需步骤无法完成时应报告失败。
+- 人工确认执行方仍在运行会续租并清除疑似失联标记。健康扫描按会话分批推进，诊断明确显示人工核验路径。
+- 统一概况、通知、待处理和运行历史的活动运行判定，并对看板写请求限制突发频率。
 
 - 任务管理中心加入概览、可视化创建编辑、复制收藏、标签筛选、批量管理、原生定时配置、可分页历史与脱敏诊断。
 - 编辑保留原步骤 ID、恢复策略和历史快照，部分批量失败逐项显示。看板结果脱敏，按会话展示待处理。

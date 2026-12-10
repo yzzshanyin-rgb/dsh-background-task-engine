@@ -130,7 +130,7 @@ is no worker process, and a `followup` receipt is never treated as completion.
 
 1. `task_run` or `task_run_begin` → `runId` + snapshot + step list.
 2. For each step in `order`: `task_step_report(action:"started")`.
-3. `task_step_report(action:"completed" | "failed" | "skipped")` with a real
+3. `task_step_report(action:"completed" | "failed")` with a real
    summary. `completed` requires the step's `completionCriteria` to be met.
 4. Missing input, a pending approval, or an unmet external condition →
    `task_run_finish(status:"blocked", summary:"…")` naming what is awaited.
@@ -188,11 +188,13 @@ Retention: terminal runs older than `historyRetentionDays` (default 90) are
 pruned with their step rows at startup. Active runs, templates and audit events
 are never pruned.
 
-A stale heartbeat or expired lease prompts review. A plugin reload also keeps
+A stale heartbeat or expired lease prompts review. Confirming that the executor is still running renews the lease and clears the stale flag. The last real heartbeat and the run deadline stay independent. A plugin reload also keeps
 the original worker authorized until a verified host integration confirms
 termination or the user confirms it in the run detail. Interruption revokes the
 credential and retains completed steps. Check external side effects before
 starting a separate recovery run.
+
+Only optional steps can be skipped.
 
 ## Configuration
 

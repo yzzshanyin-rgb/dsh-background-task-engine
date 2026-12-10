@@ -41,6 +41,16 @@ export declare function firstPendingStep(steps: RunStepRecord[]): RunStepRecord 
  * cursor, so a stale cache cannot reorder work.
  */
 export declare function startBlockers(steps: RunStepRecord[], stepId: string): RunStepRecord[];
+type SnapshotStep = Pick<RunStepRecord, 'stepId' | 'required'>;
+export declare function inspectSnapshotSteps(snapshot: readonly SnapshotStep[], stored: readonly RunStepRecord[]): {
+    missing: SnapshotStep[];
+    unsettled: SnapshotStep[];
+    progress: {
+        done: number;
+        total: number;
+        percent: number;
+    };
+};
 /** `{done, total}` over required steps; failed and skipped never count as done. */
 export declare function requiredProgress(steps: RunStepRecord[]): {
     done: number;
@@ -63,6 +73,7 @@ export interface RunHealthInput {
     status: RunStatus;
     startedAt: string;
     lastHeartbeatAt?: string;
+    manualAliveAt?: string;
     leaseExpiresAt?: string;
     staleDetectedAt?: string;
     needsUserConfirmation?: boolean;
@@ -81,3 +92,4 @@ export declare function runHealth(run: RunHealthInput, now: Date, limits: {
     staleMinutes: number;
 }): RunHealthResult;
 export declare const HEALTH_LABELS: Record<RunHealth, string>;
+export {};

@@ -89,6 +89,15 @@ export function startBlockers(steps, stepId) {
     return orderedSteps(steps).filter((step) => step.order < target.order
         && step.status !== 'completed' && step.status !== 'skipped');
 }
+export function inspectSnapshotSteps(snapshot, stored) {
+    const byId = new Map(stored.map(step => [step.stepId, step]));
+    const required = snapshot.filter(step => step.required);
+    const missing = snapshot.filter(step => !byId.has(step.stepId));
+    const unsettled = required.filter(step => byId.get(step.stepId)?.status !== 'completed');
+    const total = required.length;
+    const done = total - unsettled.length;
+    return { missing, unsettled, progress: { done, total, percent: total === 0 ? 100 : Math.floor(done * 100 / total) } };
+}
 /** `{done, total}` over required steps; failed and skipped never count as done. */
 export function requiredProgress(steps) {
     const required = steps.filter((step) => step.required);
@@ -127,11 +136,12 @@ export function runHealth(run, now, limits) {
             needsConfirmation: false,
         };
     }
-    if (run.staleDetectedAt && (!run.lastHeartbeatAt || run.staleDetectedAt >= run.lastHeartbeatAt)) {
+    const lastSignal = run.manualAliveAt && (!run.lastHeartbeatAt || run.manualAliveAt > run.lastHeartbeatAt)
+        ? run.manualAliveAt : run.lastHeartbeatAt;
+    if (run.staleDetectedAt && (!lastSignal || run.staleDetectedAt >= lastSignal)) {
         return { health: 'suspected_stale', reasons: ['健康检查发现执行方无近期活动，等待核验。'],
             resumable: false, needsConfirmation: true };
     }
-    const lastSignal = run.lastHeartbeatAt;
     if (lastSignal !== undefined) {
         const silentMinutes = (now.getTime() - Date.parse(lastSignal)) / MINUTE_MS;
         if (Number.isFinite(silentMinutes) && silentMinutes > limits.staleMinutes) {

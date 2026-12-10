@@ -119,7 +119,7 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 
 1. `task_run` 或 `task_run_begin` → 取得 `runId`、模板快照与步骤列表。
 2. 按 `order` 顺序对每一步调用 `task_step_report(action:"started")`。
-3. 结束时报告 `task_step_report(action:"completed" | "failed" | "skipped")` 并给出真实摘要；
+3. 结束时报告 `task_step_report(action:"completed" | "failed")` 并给出真实摘要。只有可选步骤可以报告 `skipped`；
    `completed` 必须满足该步骤的 `completionCriteria`。
 4. 缺少输入、等待审批或外部条件不满足 → `task_run_finish(status:"blocked", summary:"…")`，并在摘要中写明在等什么。
 5. 全部必需步骤 completed → `task_run_finish(status:"succeeded")`。
@@ -187,6 +187,7 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 
 - 超过 `defaultTimeoutMinutes` 只标记 **超时**，不等于失败；
 - 长时间无心跳或租约过期时显示**疑似失联**。重启和热重载后也保留原执行权，直到可信宿主确认执行方终止，或用户在运行详情明确核验。
+- 在「核验执行状态」选择「仍在运行」会续租并清除疑似失联标记。原心跳时间不变，真实运行总时限仍独立显示。
 - 确认停止后保存中断并撤销插件凭证，保留完成的步骤，未确认结果的执行中步骤标为需核对。使用恢复计划前请核对已产生的外部副作用。
 - 恢复会生成新的 `executionToken`，旧凭证不能再修改新运行（`TASK_RUN_INTERRUPTED`）。
 

@@ -142,7 +142,7 @@ export function boardOverview(engine: TaskEngine, sessionId: string, timeZone: s
     enabledTasks: tasks.filter(task => task.status === 'active').length,
     schedules: tasks.filter(task => task.scheduleRef && task.scheduleRef.state !== 'unlinked').length,
   }
-  return { counts, timeZone, hasActiveRuns: counts.running + counts.queued > 0, boardRefreshSeconds: engine.config.boardRefreshSeconds.get() }
+  return { counts, timeZone, hasActiveRuns: runs.some(run => engine.runService.isLiveRun(run, now)), boardRefreshSeconds: engine.config.boardRefreshSeconds.get() }
 }
 
 export function boardRuns(engine: TaskEngine, sessionId: string, params: URLSearchParams, limit: number, now = new Date()) {
@@ -173,7 +173,7 @@ export function boardRuns(engine: TaskEngine, sessionId: string, params: URLSear
       startedAt: run.startedAt, finishedAt: run.finishedAt ?? null, status: run.status, taskRevision: run.taskRevision,
       triggerType: run.triggerType, resumesRunId: run.resumesRunId ?? null, progress: run.progress })),
     total: rows.length, nextCursor: page.nextCursor ?? null,
-    hasActiveRuns: rows.some(run => run.status === 'running' || (run.status === 'queued' && !engine.runService.isQueueExpired(run, now))),
+    hasActiveRuns: rows.some(run => engine.runService.isLiveRun(run, now)),
     boardRefreshSeconds: engine.config.boardRefreshSeconds.get(),
   }
 }
@@ -246,7 +246,6 @@ export async function boardDiagnostics(engine: TaskEngine, sessionId: string) {
     } : null,
     unsettledScheduleOps: data.unsettledScheduleOps, needsUserScheduleOps: data.needsUserScheduleOps,
     errorCode: data.storageAvailable ? null : engine.startupError?.code ?? null,
-    capabilities: { scheduleAvailable: data.scheduleAvailable, ...engine.executionDispatchIfReady(),
-      executorLivenessAvailable: engine.livenessAdapter !== undefined },
+    capabilities: { scheduleAvailable: data.scheduleAvailable, ...engine.executionCapabilities() },
   }
 }

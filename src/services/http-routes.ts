@@ -35,6 +35,29 @@ interface WebServerLike {
   register(route: { kind: 'exact' | 'prefix'; path: string; handler: (req: any, res: any) => unknown }): () => void
 }
 
+type WriteAdmission = (session: string) => void
+
+/** Limit bursts across all board routes without persisting client selectors. */
+function createWriteAdmission(): WriteAdmission {
+  const sessions = new Map<string, { tokens: number; at: number }>()
+  const capacity = 30
+  const maxSessions = 512
+  return (session) => {
+    const now = performance.now()
+    const previous = sessions.get(session)
+    const tokens = previous ? Math.min(capacity, previous.tokens + (now - previous.at) / 100) : capacity
+    if (tokens < 1 || (!previous && sessions.size >= maxSessions)) {
+      for (const [key, entry] of sessions) {
+        if (now - entry.at >= 3000) sessions.delete(key)
+      }
+      if (tokens < 1 || sessions.size >= maxSessions) {
+        throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。')
+      }
+    }
+    sessions.set(session, { tokens: tokens - 1, at: now })
+  }
+}
+
 /**
  * Decide whether a request may touch plugin data.
  *
@@ -139,6 +162,7 @@ export function registerUiRoutes(
     const server = scoped.webServer
     if (!server || typeof server.register !== 'function') return
     const disposers: Array<() => void> = []
+    const admitWrite = createWriteAdmission()
     const binding = () => (server as WebServerLike & { host?: string }).host
     /** Every handler reaches the engine only through here. */
     const guard = (handler: (req: any, res: any) => Promise<void>) => async (req: any, res: any): Promise<void> => {
@@ -166,18 +190,18 @@ export function registerUiRoutes(
         const { boardCreation: _receipt, ownerSessionId: _owner, ...definition } = task
         return { task: definition, stepLimit: active.config.maxStepsPerTask.get(), scheduleAvailable: active.scheduleAdapter.available }
       }) },
-      { path: `${ROUTE_PREFIX}/task-create`, handler: centerWrite(engine, async (active, session, body) => {
+      { path: `${ROUTE_PREFIX}/task-create`, handler: centerWrite(engine, admitWrite, async (active, session, body) => {
         const { taskId, revision } = await createBoardTask(active, session, body)
         return { taskId, revision }
       }, 640 * 1024) },
-      { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, applyBatch) },
+      { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch) },
       { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
       { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
       { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
       { path: `${ROUTE_PREFIX}/run`, handler: runRoute(engine) },
-      { path: `${ROUTE_PREFIX}/action`, handler: actionRoute(engine) },
+      { path: `${ROUTE_PREFIX}/action`, handler: actionRoute(engine, admitWrite) },
       { path: `${ROUTE_PREFIX}/attention`, handler: attentionRoute(engine) },
-      { path: `${ROUTE_PREFIX}/health-check`, handler: healthCheckRoute(engine) },
+      { path: `${ROUTE_PREFIX}/health-check`, handler: healthCheckRoute(engine, admitWrite) },
       { path: `${ROUTE_PREFIX}/notifications`, handler: notificationsRoute(engine) },
     ]
     for (const route of routes) {
@@ -219,6 +243,7 @@ function centerRead(
 
 function centerWrite(
   engine: () => TaskEngine,
+  admitWrite: WriteAdmission,
   write: (active: TaskEngine, session: string, body: Record<string, unknown>) => Promise<unknown>,
   maxBytes?: number,
 ) {
@@ -226,6 +251,7 @@ function centerWrite(
     if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
     const body = await readBody(req, maxBytes)
     const session = requireSession(typeof body.session === 'string' ? body.session : undefined)
+    admitWrite(session)
     const active = engine()
     await active.waitReady()
     return write(active, session, body)
@@ -249,8 +275,7 @@ function statusRoute(engine: () => TaskEngine, binding: () => string | undefined
         lastRecoveryScanAt: diagnostics.lastRecoveryScanAt ?? null,
         unsettledScheduleOps: diagnostics.unsettledScheduleOps,
         needsUserScheduleOps: diagnostics.needsUserScheduleOps,
-        executionCapabilities: diagnostics.storageAvailable ? { ...active.executionDispatch.capabilities(),
-          executorLivenessAvailable: active.livenessAdapter !== undefined } : null,
+        executionCapabilities: diagnostics.storageAvailable ? active.executionCapabilities() : null,
         // The board routes are served by the host's local web server, which has no
         // per-request authentication: the session below is a data selector, not a
         // verified identity. Saying so in the payload keeps the UI honest.
@@ -453,12 +478,13 @@ function attentionRoute(engine: () => TaskEngine) {
   }
 }
 
-function healthCheckRoute(engine: () => TaskEngine) {
+function healthCheckRoute(engine: () => TaskEngine, admitWrite: WriteAdmission) {
   return async (req: any, res: any): Promise<void> => {
     await handle(res, async () => {
       if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
       const body = await readBody(req)
       const sessionId = requireSession(typeof body.session === 'string' ? body.session : undefined)
+      admitWrite(sessionId)
       const active = engine()
       await active.waitReady()
       return active.runService.scanStale({ startup: false, sessionId })
@@ -475,8 +501,9 @@ function notificationsRoute(engine: () => TaskEngine) {
       const enabled = active.config.enableBoardNotifications.get()
       const now = new Date()
       const limit = clampLimit(q.get('limit'), 20, 50)
+      const ownerRuns = active.repository.listRunsByOwner(session)
       const items: Array<{ id: string; kind: string; at: string; taskId: string; runId: string | null; title: string }>
-        = enabled ? active.repository.listRunsByOwner(session).flatMap((run) => {
+        = enabled ? ownerRuns.flatMap((run) => {
         const queueExpired = active.runService.isQueueExpired(run, now)
         const health = healthOf(active, run, now).health
         const dispatch = active.executionDispatch.requestFor(run)
@@ -504,18 +531,19 @@ function notificationsRoute(engine: () => TaskEngine) {
       items.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
       return { enabled, items: items.slice(0, limit), total: items.length,
         boardRefreshSeconds: active.config.boardRefreshSeconds.get(),
-        hasActiveRuns: active.repository.listActiveRunsByOwner(session).length > 0 }
+        hasActiveRuns: enabled && ownerRuns.some(run => active.runService.isLiveRun(run, now)) }
     })
   }
 }
 
-function actionRoute(engine: () => TaskEngine) {
+function actionRoute(engine: () => TaskEngine, admitWrite: WriteAdmission) {
   return async (req: any, res: any): Promise<void> => {
     await handle(res, async () => {
       if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
       const body = await readBody(req, 640 * 1024)
       const session = requireSession(typeof body.session === 'string' ? body.session : undefined)
       const taskId = requireParam(typeof body.taskId === 'string' ? body.taskId : undefined, 'taskId')
+      admitWrite(session)
       const action = requireParam(typeof body.action === 'string' ? body.action : undefined, 'action')
       const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
       const active = engine()
@@ -657,6 +685,7 @@ function summarizeRun(engine: TaskEngine, run: RunRecord, now: Date) {
     updatedAt: run.updatedAt,
     finishedAt: run.finishedAt ?? null,
     lastHeartbeatAt: run.lastHeartbeatAt ?? null,
+    manualAliveAt: run.manualAliveAt ?? null,
     leaseExpiresAt: run.leaseExpiresAt ?? null,
     staleDetectedAt: run.staleDetectedAt ?? null,
     interruptionReason: run.interruptionReason ?? null,
@@ -786,7 +815,9 @@ async function handle(res: any, work: () => Promise<unknown>): Promise<void> {
     writeJson(res, 200, { success: true, ...(value as Record<string, unknown>) })
   } catch (error) {
     const payload = toErrorPayload(error)
-    const status = payload.code === 'TASK_PERMISSION_DENIED' ? 403 : payload.code.endsWith('NOT_FOUND') ? 404 : 400
+    const status = payload.code === 'TASK_RATE_LIMITED' ? 429
+      : payload.code === 'TASK_PERMISSION_DENIED' ? 403 : payload.code.endsWith('NOT_FOUND') ? 404 : 400
+    if (status === 429) res.setHeader?.('retry-after', '1')
     writeJson(res, status, { success: false, error: payload })
   }
 }
