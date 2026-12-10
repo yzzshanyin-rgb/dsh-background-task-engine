@@ -218,6 +218,20 @@ export declare class TaskService {
             idempotencyKey?: string | undefined;
             currentStepId?: string | undefined;
             claimedAt?: string | undefined;
+            engineInstanceId?: string | undefined;
+            executorIdentity?: string | undefined;
+            livenessVersion?: number | undefined;
+            interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
+            livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
+            interruptionDetectedAt?: string | undefined;
+            interruptionRepairPending?: boolean | undefined;
+            livenessReview?: {
+                decision: "executor_running" | "unconfirmed" | "executor_stopped";
+                requestId: string;
+                expectedGeneration: number;
+                previewVersion: string;
+                at: string;
+            } | undefined;
             boardRequestId?: string | undefined;
             finishedAt?: string | undefined;
             summary?: string | undefined;
@@ -242,7 +256,7 @@ export declare class TaskService {
             requiresExecutionToken?: boolean | undefined;
             executionGeneration?: number | undefined;
             staleDetectedAt?: string | undefined;
-            failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
+            failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
             needsUserConfirmation?: boolean | undefined;
             recoveryConfirmation?: {
                 sourceRunId: string;
@@ -287,6 +301,20 @@ export declare class TaskService {
                 idempotencyKey?: string | undefined;
                 currentStepId?: string | undefined;
                 claimedAt?: string | undefined;
+                engineInstanceId?: string | undefined;
+                executorIdentity?: string | undefined;
+                livenessVersion?: number | undefined;
+                interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
+                livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
+                interruptionDetectedAt?: string | undefined;
+                interruptionRepairPending?: boolean | undefined;
+                livenessReview?: {
+                    decision: "executor_running" | "unconfirmed" | "executor_stopped";
+                    requestId: string;
+                    expectedGeneration: number;
+                    previewVersion: string;
+                    at: string;
+                } | undefined;
                 boardRequestId?: string | undefined;
                 finishedAt?: string | undefined;
                 summary?: string | undefined;
@@ -311,7 +339,7 @@ export declare class TaskService {
                 requiresExecutionToken?: boolean | undefined;
                 executionGeneration?: number | undefined;
                 staleDetectedAt?: string | undefined;
-                failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
+                failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
                 needsUserConfirmation?: boolean | undefined;
                 recoveryConfirmation?: {
                     sourceRunId: string;
@@ -358,6 +386,20 @@ export declare class TaskService {
                 idempotencyKey?: string | undefined;
                 currentStepId?: string | undefined;
                 claimedAt?: string | undefined;
+                engineInstanceId?: string | undefined;
+                executorIdentity?: string | undefined;
+                livenessVersion?: number | undefined;
+                interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
+                livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
+                interruptionDetectedAt?: string | undefined;
+                interruptionRepairPending?: boolean | undefined;
+                livenessReview?: {
+                    decision: "executor_running" | "unconfirmed" | "executor_stopped";
+                    requestId: string;
+                    expectedGeneration: number;
+                    previewVersion: string;
+                    at: string;
+                } | undefined;
                 boardRequestId?: string | undefined;
                 finishedAt?: string | undefined;
                 summary?: string | undefined;
@@ -382,7 +424,7 @@ export declare class TaskService {
                 requiresExecutionToken?: boolean | undefined;
                 executionGeneration?: number | undefined;
                 staleDetectedAt?: string | undefined;
-                failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
+                failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
                 needsUserConfirmation?: boolean | undefined;
                 recoveryConfirmation?: {
                     sourceRunId: string;

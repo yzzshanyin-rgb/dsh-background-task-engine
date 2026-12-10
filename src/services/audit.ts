@@ -16,6 +16,8 @@ export type AuditEventName =
   | 'task.archived'
   | 'task.run.started'
   | 'task.run.claimed'
+  | 'task.run.liveness'
+  | 'task.engine.instance'
   | 'task.run.dispatch'
   | 'task.step.changed'
   | 'task.run.finished'
@@ -32,6 +34,8 @@ export interface AuditEvent {
   sessionId?: string
   source?: string
   detail?: string
+  requestId?: string
+  instanceId?: string
 }
 
 export interface AuditRecord {
@@ -45,6 +49,8 @@ export interface AuditRecord {
   sessionId?: string
   source?: string
   detail?: string
+  requestId?: string
+  instanceId?: string
 }
 
 export class AuditTrail {
@@ -67,6 +73,8 @@ export class AuditTrail {
     if (event.sessionId) record.sessionId = event.sessionId
     if (event.source) record.source = event.source
     if (event.detail) record.detail = event.detail
+    if (event.requestId) record.requestId = event.requestId
+    if (event.instanceId) record.instanceId = event.instanceId
 
     try {
       this.ctx.emit?.(event.name, record)

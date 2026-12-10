@@ -16,7 +16,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import { TaskEngineError } from '../errors.js';
-import type { RunRecord, RunStepRecord, TaskRecord, StepError, FailureCategory, RetryPolicy, RunArtifact } from '../domain/records.js';
+import type { LivenessDecision, RunRecord, RunStepRecord, TaskRecord, StepError, FailureCategory, RetryPolicy, RunArtifact } from '../domain/records.js';
 import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
 import {
   ACTIVE_RUN_STATUSES,
@@ -41,6 +41,7 @@ import { truncateText } from '../utils/text.js';
 import { clampLimit, compareDesc, decodeCursor, encodeCursor, paginate } from '../utils/page.js';
 import type { EngineConfig } from '../config.js';
 import type { AuditTrail } from './audit.js';
+import type { ExecutorLivenessAdapter } from './liveness.js';
 import type { Repository } from '../storage/repository.js';
 
 export const HISTORY_DEFAULT_LIMIT = 20;
@@ -135,6 +136,7 @@ export interface HistoryResult {
 
 export class RunService {
   private readonly lock = new KeyedMutex();
+  private readonly lastScans = new Map<string, number>();
   private readonly conflictedKeys = new Set<string>();
 
   constructor(
@@ -143,6 +145,8 @@ export class RunService {
     private readonly audit: AuditTrail,
     private readonly now: () => Date,
     private readonly ownerLock = new KeyedMutex(),
+    private readonly engineInstanceId?: string,
+    private readonly executorLiveness?: ExecutorLivenessAdapter,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -186,6 +190,7 @@ export class RunService {
 
     // Check and reserve capacity across every task owned by this session.
     return this.ownerLock.runExclusive(input.sessionId, async () => {
+      await this.opportunisticScan(input.sessionId);
       await this.expireQueuedRuns(input.sessionId);
       const currentTask = this.repo.requireOwnedTask(taskId, input.sessionId);
 
@@ -240,6 +245,7 @@ export class RunService {
         totalSteps: steps.length,
         startedAt: at,
         claimedAt: deferred ? undefined : at,
+        ...(deferred ? {} : this.claimIdentity(input.sessionId, currentTask.taskId, runId)),
         boardRequestId: input.board?.requestId,
         updatedAt: at,
         templateSnapshot: {
@@ -279,6 +285,7 @@ export class RunService {
     source?: string;
   }): Promise<{ run: RunRecord; steps: RunStepRecord[]; deduplicated: boolean }> {
     return this.ownerLock.runExclusive(input.sessionId, async () => {
+      await this.opportunisticScan(input.sessionId);
       await this.expireQueuedRuns(input.sessionId);
       return this.lock.runExclusive(`run:${input.runId}`, async () => {
         const current = this.repo.requireOwnedRun(input.runId, input.sessionId);
@@ -306,6 +313,7 @@ export class RunService {
           ...run,
           status: 'running',
           claimedAt: run.status === 'queued' ? at : run.claimedAt,
+          ...(current.status === 'queued' ? this.claimIdentity(input.sessionId, current.taskId, current.runId) : {}),
           currentStepId: firstPendingStep(steps)?.stepId ?? run.currentStepId,
           lastHeartbeatAt: at,
           leaseExpiresAt: this.leaseFrom(at),
@@ -362,6 +370,7 @@ export class RunService {
       const next = await this.repo.mutateRun(current.runId, (run) => ({
         ...run,
         lastHeartbeatAt: at,
+        livenessEvidence: 'heartbeat',
         leaseExpiresAt: this.leaseFrom(at),
         staleDetectedAt: undefined,
       }));
@@ -605,7 +614,7 @@ export class RunService {
 
   recoveryPreview(sessionId: string, runId: string) {
     const source = this.repo.requireOwnedRun(runId, sessionId);
-    if (!RESUMABLE_RUN_STATUSES.includes(source.status)) return undefined;
+    if (!RESUMABLE_RUN_STATUSES.includes(source.status) || source.interruptionRepairPending) return undefined;
     const task = this.repo.getTask(source.taskId);
     if (task?.ownerSessionId !== sessionId) return undefined;
     const plan = this.planRecovery(task, source, this.repo.listSteps(runId));
@@ -613,6 +622,8 @@ export class RunService {
     return {
       canResume: plan.problem === undefined,
       reason: plan.problem?.message ?? null,
+      taskRevision: source.taskRevision,
+      sourceRunId: source.runId,
       needsConfirmation: plan.needsConfirmation,
       carriedSteps: plan.carried.map(stepView),
       pendingSteps: plan.pending.map(stepView),
@@ -623,10 +634,11 @@ export class RunService {
 
   private planRecovery(task: TaskRecord, source: RunRecord, steps: RunStepRecord[], queue = true) {
     const sorted = orderedSteps(steps);
-    const carried = sorted.filter((step) => step.status === 'completed' || step.status === 'skipped');
-    const pending = sorted.filter((step) => step.status !== 'completed' && step.status !== 'skipped');
+    const isCarried = (step: RunStepRecord) => step.status === 'completed' || (step.status === 'skipped' && !step.required);
+    const carried = sorted.filter(isCarried);
+    const pending = sorted.filter(step => !isCarried(step));
     const risky = pending.filter((step) => (step.status === 'failed' || step.status === 'running')
-      && (step.retryPolicy ?? DEFAULT_RETRY_POLICY) !== 'safe_retry');
+      && (step.failureCategory === 'external_side_effect' || (step.retryPolicy ?? DEFAULT_RETRY_POLICY) !== 'safe_retry'));
     const needsConfirmation = risky.length > 0 || source.needsUserConfirmation === true;
     const previewVersion = createHash('sha256').update(JSON.stringify([
       task.taskId, task.revision, task.status, source.runId, source.status, source.updatedAt,
@@ -635,6 +647,7 @@ export class RunService {
     ])).digest('hex');
     let problem: TaskEngineError | undefined;
     try {
+      if (source.interruptionRepairPending) throw new TaskEngineError('TASK_STORAGE_ERROR', '中断记录仍待修复，请先执行健康检查。');
       if (ACTIVE_RUN_STATUSES.includes(source.status)) {
         throw new TaskEngineError('TASK_ALREADY_RUNNING', `运行 ${source.runId} 仍在执行，不能同时启动恢复。`);
       }
@@ -687,7 +700,7 @@ export class RunService {
         const runId = newRunId();
         const generation = (source.executionGeneration ?? 1) + 1;
         const steps = sourceSteps.map((step) => {
-          if (step.status === 'completed' || step.status === 'skipped') {
+          if (plan.carried.includes(step)) {
             return {
               ...step,
               runId,
@@ -717,6 +730,8 @@ export class RunService {
           taskOwnerSessionId: task.ownerSessionId,
           sessionId: input.sessionId,
           status: input.board === undefined ? 'running' : 'queued',
+          claimedAt: input.board === undefined ? at : undefined,
+          ...(input.board === undefined ? this.claimIdentity(input.sessionId, task.taskId, runId) : {}),
           idempotencyKey,
           boardRecoveryPreview: input.board?.previewVersion,
           triggerType: source.triggerType,
@@ -880,10 +895,10 @@ export class RunService {
         const updated = await this.repo.mutateRun(entry.runId, row => ({
           ...row, status: 'interrupted', finishedAt: now.toISOString(), executionToken: undefined,
           lastHeartbeatAt: undefined, failureCategory: 'timeout', needsUserConfirmation: false,
+          interruptionReason: 'claim_expired', interruptionDetectedAt: now.toISOString(), interruptionRepairPending: true,
           error: { code: 'TASK_RUN_INTERRUPTED', message: '排队运行超过认领期限，未开始执行。' },
         }));
-        await this.repo.removeActiveRun(updated.runId);
-        await this.repo.putRunIndex(updated);
+        await this.completeInterruption(updated);
         this.audit.record({ name: 'task.run.finished', taskId: updated.taskId, runId: updated.runId,
           from: 'queued', to: 'interrupted', detail: 'claim-expired' });
         expired += 1;
@@ -892,85 +907,162 @@ export class RunService {
     return expired;
   }
 
-  /**
-   * Find runs whose executor is gone.
-   *
-   * During a live process a missing heartbeat is only a suspicion, so it is
-   * recorded and nothing else. At startup the previous process is provably
-   * gone, which is the one moment the engine may declare the run interrupted —
-   * and even then the steps are marked failed, never re-run.
-   */
-  async scanStale(options: { startup: boolean; sessionId?: string }): Promise<{
-    scanned: number;
-    suspected: number;
-    interrupted: number;
-    scannedAt: string;
-  }> {
-    const staleMinutes = this.config.staleRunAfterMinutes.get();
-    const now = this.now();
-    const at = now.toISOString();
-    let scanned = 0;
-    let suspected = 0;
-    let interrupted = 0;
-
-    interrupted += await this.expireQueuedRuns(options.sessionId);
-    const candidates = options.startup
-      ? (options.sessionId === undefined ? this.repo.listRuns() : this.repo.listRunsByOwner(options.sessionId))
-      : (options.sessionId === undefined ? this.repo.listActiveRuns() : this.repo.listActiveRunsByOwner(options.sessionId))
-        .map(entry => this.repo.getRun(entry.runId));
-    for (const run of candidates) {
-      if (run?.status !== 'running') continue;
-      scanned += 1;
-      const heartbeat = run.lastHeartbeatAt ?? run.updatedAt;
-      const silent = isOlderThanMinutes(heartbeat, staleMinutes, now.getTime());
-      const leaseExpired = run.leaseExpiresAt !== undefined && toMillis(run.leaseExpiresAt) < now.getTime();
-      if (!silent && !leaseExpired) continue;
-
-      if (!options.startup) {
-        if (run.staleDetectedAt === undefined) {
-          await this.repo.mutateRun(run.runId, (row) => ({ ...row, staleDetectedAt: at }));
-          suspected += 1;
-        }
-        continue;
-      }
-
-      const steps = this.repo.listSteps(run.runId);
-      const error: StepError = {
-        code: 'TASK_RUN_INTERRUPTED',
-        message: `运行超过 ${staleMinutes} 分钟没有心跳（最后活动 ${heartbeat}），无法核验原执行是否已终止，已标记为中断。`,
-      };
-      const updated = await this.repo.mutateRun(run.runId, (row) => ({
-        ...row,
-        status: 'interrupted',
-        error,
-        failureCategory: leaseExpired ? 'timeout' : 'unknown',
-        needsUserConfirmation: true,
-        finishedAt: at,
-        staleDetectedAt: row.staleDetectedAt ?? at,
-      }));
-      for (const step of steps) {
-        if (step.status === 'running') {
-          await this.repo.mutateStep(run.runId, step.stepId, (row) => ({
-            ...row,
-            status: 'failed',
-            error,
-            failureCategory: 'unknown',
-            finishedAt: at,
-          })).catch(() => undefined);
-        }
-      }
-      await this.repo.removeActiveRun(run.runId);
-      await this.repo.putRunIndex(updated);
-      this.audit.record({
-        name: 'task.run.finished', taskId: updated.taskId, runId: updated.runId,
-        from: run.status, to: 'interrupted', detail: 'stale-scan',
-      });
-      interrupted += 1;
+  private claimIdentity(sessionId: string, taskId: string, runId: string) {
+    let executorIdentity: string | undefined;
+    try {
+      const identified = this.executorLiveness?.identify({ sessionId, taskId, runId });
+      if (typeof identified === 'string' && identified.length > 0 && identified.length <= 256) executorIdentity = identified;
+    } catch {
+      // Missing or failed identity acquisition leaves termination unverified.
     }
+    return { engineInstanceId: this.engineInstanceId, executorIdentity, livenessEvidence: 'heartbeat' as const };
+  }
 
-    const meta = this.repo.readMetaState() ?? { schemaVersion: 2, appliedMigrations: {} };
-    await this.repo.writeMetaState({ ...meta, lastRecoveryScanAt: at });
-    return { scanned, suspected, interrupted, scannedAt: at };
+  private observation(run: RunRecord) {
+    try {
+      return run.executorIdentity && run.engineInstanceId
+        ? this.executorLiveness?.observe(run.executorIdentity) ?? 'unknown' : 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  livenessPreview(run: RunRecord) {
+    const health = this.healthOf(run);
+    if (run.status !== 'running' || !['suspected_stale', 'timeout'].includes(health.health)) return undefined;
+    const expectedGeneration = run.executionGeneration ?? 0;
+    const previewVersion = createHash('sha256').update(JSON.stringify(
+      [run.runId, expectedGeneration, run.livenessVersion, run.updatedAt, run.lastHeartbeatAt, run.leaseExpiresAt],
+    )).digest('hex');
+    return { expectedGeneration, previewVersion };
+  }
+
+  async verifyLiveness(input: {
+    sessionId: string; taskId: string; runId: string; decision: LivenessDecision;
+    expectedGeneration: number; previewVersion: string; requestId: string; confirmed: boolean;
+  }) {
+    return this.ownerLock.runExclusive(input.sessionId, () =>
+      this.lock.runExclusive(`run:${input.runId}`, async () => {
+        const run = this.repo.requireOwnedRun(input.runId, input.sessionId);
+        if (run.taskId !== input.taskId) throw new TaskEngineError('TASK_RUN_NOT_FOUND', '运行不属于指定任务。');
+        const previous = run.livenessReview;
+        if (previous?.requestId === input.requestId) {
+          if (previous.decision !== input.decision || previous.expectedGeneration !== input.expectedGeneration
+            || previous.previewVersion !== input.previewVersion) {
+            throw new TaskEngineError('TASK_REQUEST_CONFLICT', '此请求已用于另一项核验。');
+          }
+          await this.completeInterruption(run);
+          return { runId: run.runId, status: run.status, requiresRecoveryReview: run.status === 'interrupted' };
+        }
+        const preview = this.livenessPreview(run);
+        if (!preview || preview.previewVersion !== input.previewVersion || preview.expectedGeneration !== input.expectedGeneration
+          || (input.decision === 'executor_stopped' && this.observation(run) === 'alive')) {
+          throw new TaskEngineError('TASK_LIVENESS_CHANGED', '运行状态或活动记录已变化，请刷新后重新核验。');
+        }
+        if (input.decision === 'executor_stopped' && !input.confirmed) {
+          throw new TaskEngineError('TASK_LIVENESS_UNVERIFIED', '请先确认执行方已经停止，并核对外部副作用。');
+        }
+        const review = { decision: input.decision, expectedGeneration: input.expectedGeneration,
+          previewVersion: input.previewVersion, requestId: input.requestId, at: this.nowIso() };
+        const updated = input.decision === 'executor_stopped'
+          ? await this.interrupt(run, 'user_confirmed', review)
+          : await this.repo.mutateRun(run.runId, row => ({ ...row, livenessReview: review }));
+        this.audit.record({ name: 'task.run.liveness', taskId: run.taskId, runId: run.runId, sessionId: input.sessionId,
+          requestId: input.requestId, instanceId: run.engineInstanceId, detail: input.decision });
+        return { runId: run.runId, status: updated.status, requiresRecoveryReview: updated.status === 'interrupted' };
+      }));
+  }
+
+  private async interrupt(run: RunRecord, evidence: 'host_confirmed' | 'user_confirmed', review?: RunRecord['livenessReview']) {
+    const at = this.nowIso();
+    const updated = await this.repo.mutateRun(run.runId, row => ({
+      ...row, status: 'interrupted', finishedAt: at, executionToken: undefined, requiresExecutionToken: true,
+      executionGeneration: (row.executionGeneration ?? 0) + 1, interruptionDetectedAt: at,
+      interruptionReason: evidence === 'host_confirmed' ? 'executor_terminated' : 'user_confirmed', livenessEvidence: evidence,
+      livenessReview: review ?? row.livenessReview, interruptionRepairPending: true, needsUserConfirmation: true,
+      failureCategory: 'unknown', error: { code: 'TASK_RUN_INTERRUPTED', message: '已确认执行方停止，部分步骤可能已产生外部副作用。' },
+    }));
+    this.audit.record({ name: 'task.run.finished', taskId: run.taskId, runId: run.runId, sessionId: run.taskOwnerSessionId,
+      from: run.status, to: updated.status, instanceId: run.engineInstanceId, requestId: review?.requestId, detail: evidence });
+    await this.completeInterruption(updated);
+    return updated;
+  }
+
+  private async completeInterruption(run: RunRecord) {
+    if (run.status !== 'interrupted' || !run.interruptionRepairPending) return;
+    for (const step of this.repo.listSteps(run.runId)) {
+      if (step.status !== 'running') continue;
+      await this.repo.mutateStep(run.runId, step.stepId, row => ({
+        ...row, status: 'failed', error: { code: 'TASK_RUN_INTERRUPTED', message: '停止前的步骤结果未知，恢复前请核对。' },
+        failureCategory: 'external_side_effect', finishedAt: run.finishedAt,
+      }));
+    }
+    await this.repairRunIndexes(run);
+    await this.repo.mutateRun(run.runId, row => ({ ...row, interruptionRepairPending: undefined }));
+  }
+
+  async repairInterruptions(sessionId?: string) {
+    const rows = sessionId === undefined ? this.repo.listRuns() : this.repo.listRunsByOwner(sessionId)
+      .filter(run => run.interruptionRepairPending).slice(0, 50);
+    for (const run of rows) {
+      if (run.interruptionRepairPending) await this.lock.runExclusive(`run:${run.runId}`, async () => {
+        const current = this.repo.getRun(run.runId);
+        if (current) await this.completeInterruption(current);
+      });
+    }
+  }
+
+  private async opportunisticScan(sessionId: string) {
+    const now = this.now().getTime();
+    if (now - (this.lastScans.get(sessionId) ?? -Infinity) < this.config.healthScanIntervalSeconds.get() * 1000) return;
+    if (this.lastScans.size >= 1000 && !this.lastScans.has(sessionId)) this.lastScans.delete(this.lastScans.keys().next().value!);
+    this.lastScans.set(sessionId, now);
+    try {
+      await this.scanStale({ startup: false, sessionId, opportunistic: true });
+    } catch (error) {
+      this.lastScans.delete(sessionId);
+      throw error;
+    }
+  }
+
+  /** Reads health from authoritative rows under the same lock as heartbeat and step writes. */
+  async scanStale(options: { startup: boolean; sessionId?: string; opportunistic?: boolean }) {
+    return this.lock.runExclusive('health-scan', async () => {
+      const now = this.now();
+      const at = now.toISOString();
+      let scanned = 0;
+      let suspected = 0;
+      let interrupted = await this.expireQueuedRuns(options.sessionId);
+      if (!options.startup && !options.opportunistic && options.sessionId !== undefined) await this.repairInterruptions(options.sessionId);
+      const active = options.sessionId === undefined ? this.repo.listActiveRuns() : this.repo.listActiveRunsByOwner(options.sessionId);
+      const candidates = options.startup ? active : active.slice(0, 50);
+      for (const entry of candidates) {
+        await this.lock.runExclusive(`run:${entry.runId}`, async () => {
+          const run = this.repo.getRun(entry.runId);
+          if (!run || (options.sessionId !== undefined && run.taskOwnerSessionId !== options.sessionId)) return;
+          if (run.interruptionRepairPending) await this.completeInterruption(run);
+          if (run.status !== 'running') return;
+          scanned += 1;
+          const evidence = this.observation(run);
+          if (evidence === 'terminated') {
+            await this.interrupt(run, 'host_confirmed');
+            interrupted += 1;
+          } else if (evidence !== 'alive' && run.staleDetectedAt === undefined &&
+            (isOlderThanMinutes(run.lastHeartbeatAt ?? run.updatedAt, this.config.staleRunAfterMinutes.get(), now.getTime())
+              || (run.leaseExpiresAt !== undefined && toMillis(run.leaseExpiresAt) <= now.getTime()))) {
+            await this.repo.mutateRun(run.runId, row => ({ ...row, staleDetectedAt: at, livenessEvidence: 'unverified' }));
+            this.audit.record({ name: 'task.run.liveness', taskId: run.taskId, runId: run.runId,
+              instanceId: run.engineInstanceId, sessionId: run.taskOwnerSessionId, detail: 'suspected' });
+            suspected += 1;
+          }
+        });
+      }
+      if (!options.opportunistic || scanned > 0 || interrupted > 0) {
+        const meta = this.repo.readMetaState() ?? { schemaVersion: 2, appliedMigrations: {} };
+        await this.repo.writeMetaState({ ...meta, lastRecoveryScanAt: at });
+      }
+      return { scanned, suspected, interrupted, scannedAt: at };
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1048,8 +1140,8 @@ export class RunService {
       .filter((run) => run.status === 'interrupted').length;
   }
 
-  healthOf(run: RunRecord) {
-    return runHealth(run, this.now(), {
+  healthOf(run: RunRecord, now = this.now()) {
+    return runHealth(run, now, {
       timeoutMinutes: this.config.defaultTimeoutMinutes.get(),
       staleMinutes: this.config.staleRunAfterMinutes.get(),
     });

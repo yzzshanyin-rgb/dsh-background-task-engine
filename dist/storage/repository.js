@@ -9,7 +9,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { TaskEngineError, invalidArguments } from '../errors.js';
-import { TABLES, activeRunRecordSchema, boardRunRequestSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, scheduleTestSchema, } from '../domain/records.js';
+import { TABLES, activeRunRecordSchema, boardRunRequestSchema, engineInstanceSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, scheduleTestSchema, } from '../domain/records.js';
 import { runTransitionProblem, stepTransitionProblem } from '../domain/state.js';
 const META_KEY = 'global';
 export class Repository {
@@ -21,6 +21,7 @@ export class Repository {
     idempotency;
     activeRuns;
     runIndex;
+    instances;
     boardRuns;
     scheduleTests;
     scheduleOps;
@@ -34,10 +35,33 @@ export class Repository {
         this.idempotency = domain.table(TABLES.idempotency);
         this.activeRuns = domain.table(TABLES.activeRuns);
         this.runIndex = domain.table(TABLES.runIndex);
+        this.instances = domain.table(TABLES.engineInstances);
         this.boardRuns = domain.table(TABLES.boardRuns);
         this.scheduleTests = domain.table(TABLES.scheduleTests);
         this.scheduleOps = domain.table(TABLES.scheduleOps);
         this.meta = domain.table(TABLES.meta);
+    }
+    async saveEngineInstance(record) {
+        const parsed = engineInstanceSchema.parse(record);
+        await this.write(async () => {
+            if (this.instances.get(parsed.instanceId))
+                await this.instances.update(parsed.instanceId, () => parsed);
+            else
+                await this.instances.put(parsed.instanceId, parsed);
+        }, 'TASK_STORAGE_ERROR');
+    }
+    async pruneEngineInstances(retentionDays, keep, limit = 200) {
+        const cutoff = this.now().getTime() - retentionDays * 86_400_000;
+        const referenced = new Set(this.listRuns().map(run => run.engineInstanceId));
+        let deleted = 0;
+        for (const [key, row] of this.instances.entries()) {
+            if (deleted >= limit)
+                break;
+            if (key !== keep && !referenced.has(key) && Date.parse(row.stoppedAt ?? row.startedAt) < cutoff) {
+                await this.write(async () => { await this.instances.delete(key); }, 'TASK_STORAGE_ERROR');
+                deleted += 1;
+            }
+        }
     }
     getBoardRunRequest(sessionId, requestId) {
         return this.boardRuns.get(JSON.stringify([sessionId, requestId]));
@@ -242,7 +266,7 @@ export class Repository {
                     throw new TaskEngineError('TASK_STEP_ORDER_INVALID', `运行状态不能从 ${problem.from} 变为 ${problem.to}。`);
                 }
             }
-            return runRecordSchema.parse({ ...draft, updatedAt: this.now().toISOString() });
+            return runRecordSchema.parse({ ...draft, updatedAt: this.now().toISOString(), livenessVersion: (current.livenessVersion ?? 0) + 1 });
         }, 'run');
     }
     // -------------------------------------------------------------------------

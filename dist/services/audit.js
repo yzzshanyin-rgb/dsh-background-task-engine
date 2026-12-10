@@ -31,6 +31,10 @@ export class AuditTrail {
             record.source = event.source;
         if (event.detail)
             record.detail = event.detail;
+        if (event.requestId)
+            record.requestId = event.requestId;
+        if (event.instanceId)
+            record.instanceId = event.instanceId;
         try {
             this.ctx.emit?.(event.name, record);
         }

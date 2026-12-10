@@ -240,6 +240,32 @@ describe('TOP1 board execution', () => {
 
 })
 
+describe('TOP2 board liveness', () => {
+  it('requires current confirmation, ignores foreign runs, audits the manual decision and scopes the bounded scan', async () => {
+    const { routes, engine, taskId, runId } = await build()
+    try {
+      await engine.repository.mutateRun(runId, run => ({ ...run,
+        lastHeartbeatAt: '2000-01-01T00:00:00.000Z', leaseExpiresAt: '2000-01-01T00:00:00.000Z' }))
+      const check = await call(routes, '/health-check', { method: 'POST', body: { session: SESSION_B } })
+      expect(check.body).toMatchObject({ scanned: 0, interrupted: 0 })
+      const detail = await call(routes, `/run?session=${SESSION_A}&runId=${runId}`)
+      const preview = detail.body.livenessPreview as Record<string, unknown>
+      const request = { action: 'verify-run-liveness', session: SESSION_A, taskId, runId, ...preview,
+        decision: 'executor_stopped', requestId: 'confirm_liveness', confirmed: true }
+      const post = (body = {}) => call(routes, '/action', { method: 'POST', body: { ...request, ...body } })
+      expect((await post({ session: SESSION_B })).status).toBe(404)
+      expect((await post({ confirmed: false })).body).toMatchObject({ error: { code: 'TASK_LIVENESS_UNVERIFIED' } })
+      expect((await post({ requestId: 'manual_unknown', decision: 'unconfirmed' })).body).toMatchObject({ status: 'running' })
+      expect((await post()).body).toMatchObject({ error: { code: 'TASK_LIVENESS_CHANGED' } })
+      const updated = await call(routes, `/run?session=${SESSION_A}&runId=${runId}`)
+      expect((await post({ ...updated.body.livenessPreview as Record<string, unknown> })).body)
+        .toMatchObject({ status: 'interrupted', requiresRecoveryReview: true })
+      expect(JSON.stringify(updated.body)).not.toContain('executionToken')
+      expect(engine.repository.getRun(runId)?.livenessReview?.decision).toBe('executor_stopped')
+    } finally { await engine.dispose() }
+  })
+})
+
 describe('board routes', () => {
   it('shows an expired claim deadline on reads and settles the queue only when a write path runs', async () => {
     const { routes, engine } = await build()
@@ -290,6 +316,7 @@ describe('board routes', () => {
     expect([...routes.keys()].sort()).toEqual([
       `${ROUTE_PREFIX}/action`,
       `${ROUTE_PREFIX}/attention`,
+      `${ROUTE_PREFIX}/health-check`,
       `${ROUTE_PREFIX}/notifications`,
       `${ROUTE_PREFIX}/run`,
       `${ROUTE_PREFIX}/status`,
@@ -525,8 +552,8 @@ describe('board recovery and progress', () => {
     const plan = response.body.resumePreview as { previewVersion: string }
     expect(response.body.resumePreview).toMatchObject({
       canResume: true, needsConfirmation: true,
-      carriedSteps: [{ status: 'completed' }, { status: 'skipped' }],
-      pendingSteps: [{ stepId: third!.stepId, status: 'failed' }],
+      carriedSteps: [{ status: 'completed' }],
+      pendingSteps: [{ stepId: second!.stepId, status: 'skipped' }, { stepId: third!.stepId, status: 'failed' }],
       riskyStepIds: [third!.stepId],
     })
     expect(engine.repository.listRuns()).toHaveLength(1)
@@ -549,7 +576,7 @@ describe('board recovery and progress', () => {
       error: { code: 'TASK_REVISION_CONFLICT' },
     })
     const projection = (await call(routes, `/run?session=${SESSION_A}&runId=${recoveredId}`)).body
-    expect(projection.run).toMatchObject({ awaitingAgent: true, status: 'queued', currentStepId: third!.stepId })
+    expect(projection.run).toMatchObject({ awaitingAgent: true, status: 'queued', currentStepId: second!.stepId })
     expect(JSON.stringify(projection)).not.toContain('executionToken')
     await expect(engine.runService.reportStep({
       sessionId: SESSION_A, runId: recoveredId, stepId: third!.stepId, action: 'started',
@@ -567,7 +594,7 @@ describe('board recovery and progress', () => {
     expect(list.body.items).toMatchObject([{ lastRun: {
       runId: recoveredId, status: 'running', progress: expect.any(Number),
       requiredCompleted: expect.any(Number), requiredTotal: expect.any(Number),
-      currentStepId: third!.stepId, currentStepTitle: third!.title, updatedAt: expect.any(String),
+      currentStepId: second!.stepId, currentStepTitle: second!.title, updatedAt: expect.any(String),
     } }])
     await expect(engine.runService.reportStep({
       sessionId: SESSION_A, runId: recoveredId, stepId: third!.stepId, action: 'started',
@@ -576,6 +603,10 @@ describe('board recovery and progress', () => {
     const agent = { agent: { session: { id: SESSION_A } }, id: SESSION_A }
     const report = tools.find(tool => tool.name === 'task_step_report')!
     const finish = tools.find(tool => tool.name === 'task_run_finish')!
+    for (const action of ['started', 'completed']) {
+      expect(await report.execute({ runId: recoveredId, stepId: second!.stepId, action, executionToken }, agent))
+        .toMatchObject({ success: true })
+    }
     expect(await report.execute({
       runId: recoveredId, stepId: third!.stepId, action: 'started', executionToken,
     }, agent)).toMatchObject({ stepStatus: 'running' })

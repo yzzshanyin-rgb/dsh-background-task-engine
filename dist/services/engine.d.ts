@@ -6,14 +6,15 @@
  *   2. run idempotent migrations from the persisted ledger
  *   3. verify record integrity (runs reference tasks, steps belong to runs)
  *   4. reconcile schedule journals a previous process left open
- *   5. scan for stale runs — at startup a dead run becomes `interrupted`,
- *      while during a session it is only marked as suspected
+ *   5. record this instance and scan activity. Interruption requires verified
+ *      executor termination, including during startup
  *   6. prune terminal runs older than `historyRetentionDays`
  *
  * If step 1 fails the `ready` promise rejects and every tool returns
  * TASK_STORAGE_ERROR — the plugin does not fall back to in-memory storage
  * (PRD 16.3).
  */
+import type { ExecutorLivenessAdapter } from './liveness.js';
 import { type HostContextLike } from '../host.js';
 import { TaskEngineError } from '../errors.js';
 import type { EngineConfig } from '../config.js';
@@ -52,6 +53,10 @@ export declare class TaskEngine {
     private readonly ctx;
     private readonly now;
     private readonly executionAdapter?;
+    readonly livenessAdapter?: ExecutorLivenessAdapter | undefined;
+    readonly instanceId: `${string}-${string}-${string}-${string}-${string}`;
+    private readonly startedAt;
+    private instanceRecorded;
     readonly config: EngineConfig;
     readonly ready: Promise<void>;
     private domain?;
@@ -66,7 +71,7 @@ export declare class TaskEngine {
     private boardFence;
     private disposed;
     private readonly diagnostics;
-    constructor(ctx: HostContextLike, config: EngineConfig, now?: () => string, executionAdapter?: ExecutionDispatchAdapter | undefined);
+    constructor(ctx: HostContextLike, config: EngineConfig, now?: () => string, executionAdapter?: ExecutionDispatchAdapter | undefined, livenessAdapter?: ExecutorLivenessAdapter | undefined);
     private init;
     /** Wait for startup to finish; throws a TaskEngineError when storage is unavailable. */
     waitReady(): Promise<void>;
@@ -171,6 +176,33 @@ export declare const domainSchemas: {
         totalSteps: import("zod").ZodNumber;
         startedAt: import("zod").ZodString;
         claimedAt: import("zod").ZodOptional<import("zod").ZodString>;
+        engineInstanceId: import("zod").ZodOptional<import("zod").ZodString>;
+        executorIdentity: import("zod").ZodOptional<import("zod").ZodString>;
+        livenessVersion: import("zod").ZodOptional<import("zod").ZodNumber>;
+        interruptionReason: import("zod").ZodOptional<import("zod").ZodEnum<{
+            executor_terminated: "executor_terminated";
+            claim_expired: "claim_expired";
+            user_confirmed: "user_confirmed";
+        }>>;
+        livenessEvidence: import("zod").ZodOptional<import("zod").ZodEnum<{
+            user_confirmed: "user_confirmed";
+            heartbeat: "heartbeat";
+            host_confirmed: "host_confirmed";
+            unverified: "unverified";
+        }>>;
+        interruptionDetectedAt: import("zod").ZodOptional<import("zod").ZodString>;
+        interruptionRepairPending: import("zod").ZodOptional<import("zod").ZodBoolean>;
+        livenessReview: import("zod").ZodOptional<import("zod").ZodObject<{
+            decision: import("zod").ZodEnum<{
+                executor_running: "executor_running";
+                unconfirmed: "unconfirmed";
+                executor_stopped: "executor_stopped";
+            }>;
+            requestId: import("zod").ZodString;
+            expectedGeneration: import("zod").ZodNumber;
+            previewVersion: import("zod").ZodString;
+            at: import("zod").ZodString;
+        }, import("zod/v4/core").$strip>>;
         boardRequestId: import("zod").ZodOptional<import("zod").ZodString>;
         updatedAt: import("zod").ZodString;
         finishedAt: import("zod").ZodOptional<import("zod").ZodString>;
@@ -221,13 +253,13 @@ export declare const domainSchemas: {
         executionGeneration: import("zod").ZodOptional<import("zod").ZodNumber>;
         staleDetectedAt: import("zod").ZodOptional<import("zod").ZodString>;
         failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<{
+            unknown: "unknown";
             agent_error: "agent_error";
             tool_error: "tool_error";
             timeout: "timeout";
             permission: "permission";
             missing_input: "missing_input";
             external_side_effect: "external_side_effect";
-            unknown: "unknown";
         }>>;
         needsUserConfirmation: import("zod").ZodOptional<import("zod").ZodBoolean>;
         recoveryConfirmation: import("zod").ZodOptional<import("zod").ZodObject<{
@@ -262,13 +294,13 @@ export declare const domainSchemas: {
         carryOverFromRunId: import("zod").ZodOptional<import("zod").ZodString>;
         updatedAt: import("zod").ZodString;
         failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<{
+            unknown: "unknown";
             agent_error: "agent_error";
             tool_error: "tool_error";
             timeout: "timeout";
             permission: "permission";
             missing_input: "missing_input";
             external_side_effect: "external_side_effect";
-            unknown: "unknown";
         }>>;
         retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<{
             safe_retry: "safe_retry";

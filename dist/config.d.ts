@@ -40,6 +40,7 @@ export interface EngineConfig {
     historyRetentionDays: ConfigRef<number>;
     maxSummaryChars: ConfigRef<number>;
     boardRefreshSeconds: ConfigRef<number>;
+    healthScanIntervalSeconds: ConfigRef<number>;
     autoDispatchEnabled: ConfigRef<boolean>;
     enableBoardNotifications: ConfigRef<boolean>;
 }
@@ -87,6 +88,11 @@ export declare const CONFIG_LIMITS: {
         readonly max: 10000;
         readonly default: 2000;
     };
+    readonly healthScanIntervalSeconds: {
+        readonly min: 15;
+        readonly max: 300;
+        readonly default: 30;
+    };
     readonly boardRefreshSeconds: {
         readonly min: 3;
         readonly max: 60;
@@ -97,7 +103,7 @@ export declare const BOOLEAN_DEFAULTS: {
     autoDispatchEnabled: boolean;
     enableBoardNotifications: boolean;
 };
-export declare const CONFIG_KEYS: ("maxTasksPerOwner" | "maxStepsPerTask" | "maxActiveRunsPerOwner" | "maxParallelRunsPerTask" | "defaultTimeoutMinutes" | "staleRunAfterMinutes" | "historyRetentionDays" | "maxSummaryChars" | "boardRefreshSeconds" | "autoDispatchEnabled" | "enableBoardNotifications")[];
+export declare const CONFIG_KEYS: ("maxTasksPerOwner" | "maxStepsPerTask" | "maxActiveRunsPerOwner" | "maxParallelRunsPerTask" | "defaultTimeoutMinutes" | "staleRunAfterMinutes" | "historyRetentionDays" | "maxSummaryChars" | "boardRefreshSeconds" | "healthScanIntervalSeconds" | "autoDispatchEnabled" | "enableBoardNotifications")[];
 export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     maxTasksPerOwner: Schema<any, any, "volatile">;
     maxStepsPerTask: Schema<any, any, "volatile">;
@@ -107,6 +113,7 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     staleRunAfterMinutes: Schema<any, any, "volatile">;
     historyRetentionDays: Schema<any, any, "volatile">;
     maxSummaryChars: Schema<any, any, "volatile">;
+    healthScanIntervalSeconds: Schema<any, any, "volatile">;
     boardRefreshSeconds: Schema<any, any, "volatile">;
     autoDispatchEnabled: Schema<any, any, "volatile">;
     enableBoardNotifications: Schema<any, any, "volatile">;
@@ -119,6 +126,7 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     staleRunAfterMinutes: Schema<any, any, "volatile">;
     historyRetentionDays: Schema<any, any, "volatile">;
     maxSummaryChars: Schema<any, any, "volatile">;
+    healthScanIntervalSeconds: Schema<any, any, "volatile">;
     boardRefreshSeconds: Schema<any, any, "volatile">;
     autoDispatchEnabled: Schema<any, any, "volatile">;
     enableBoardNotifications: Schema<any, any, "volatile">;

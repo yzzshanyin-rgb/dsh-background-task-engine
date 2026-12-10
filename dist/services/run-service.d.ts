@@ -12,12 +12,13 @@
  *    so a step write that outlived a failed summary write heals on the next
  *    touch instead of leaving a run that can never finish.
  */
-import type { RunRecord, RunStepRecord, StepError, FailureCategory, RunArtifact } from '../domain/records.js';
+import type { LivenessDecision, RunRecord, RunStepRecord, StepError, FailureCategory, RunArtifact } from '../domain/records.js';
 import { runIndexKey } from '../domain/records.js';
 import { orderedSteps, runTransitionProblem } from '../domain/state.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import type { EngineConfig } from '../config.js';
 import type { AuditTrail } from './audit.js';
+import type { ExecutorLivenessAdapter } from './liveness.js';
 import type { Repository } from '../storage/repository.js';
 export declare const HISTORY_DEFAULT_LIMIT = 20;
 export declare const HISTORY_MAX_LIMIT = 50;
@@ -117,9 +118,12 @@ export declare class RunService {
     private readonly audit;
     private readonly now;
     private readonly ownerLock;
+    private readonly engineInstanceId?;
+    private readonly executorLiveness?;
     private readonly lock;
+    private readonly lastScans;
     private readonly conflictedKeys;
-    constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, now: () => Date, ownerLock?: KeyedMutex);
+    constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, now: () => Date, ownerLock?: KeyedMutex, engineInstanceId?: string | undefined, executorLiveness?: ExecutorLivenessAdapter | undefined);
     /**
      * Create (or find) the run for one trigger.
      *
@@ -192,6 +196,8 @@ export declare class RunService {
     recoveryPreview(sessionId: string, runId: string): {
         canResume: boolean;
         reason: string | null;
+        taskRevision: number;
+        sourceRunId: string;
         needsConfirmation: boolean;
         carriedSteps: {
             stepId: string;
@@ -218,17 +224,35 @@ export declare class RunService {
     cancelQueued(sessionId: string, taskId: string, runId: string): Promise<RunRecord>;
     isQueueExpired(run: RunRecord | undefined, now: Date): boolean;
     expireQueuedRuns(sessionId?: string): Promise<number>;
-    /**
-     * Find runs whose executor is gone.
-     *
-     * During a live process a missing heartbeat is only a suspicion, so it is
-     * recorded and nothing else. At startup the previous process is provably
-     * gone, which is the one moment the engine may declare the run interrupted —
-     * and even then the steps are marked failed, never re-run.
-     */
+    private claimIdentity;
+    private observation;
+    livenessPreview(run: RunRecord): {
+        expectedGeneration: number;
+        previewVersion: string;
+    } | undefined;
+    verifyLiveness(input: {
+        sessionId: string;
+        taskId: string;
+        runId: string;
+        decision: LivenessDecision;
+        expectedGeneration: number;
+        previewVersion: string;
+        requestId: string;
+        confirmed: boolean;
+    }): Promise<{
+        runId: string;
+        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+        requiresRecoveryReview: boolean;
+    }>;
+    private interrupt;
+    private completeInterruption;
+    repairInterruptions(sessionId?: string): Promise<void>;
+    private opportunisticScan;
+    /** Reads health from authoritative rows under the same lock as heartbeat and step writes. */
     scanStale(options: {
         startup: boolean;
         sessionId?: string;
+        opportunistic?: boolean;
     }): Promise<{
         scanned: number;
         suspected: number;
@@ -252,7 +276,7 @@ export declare class RunService {
     countActiveRuns(ownerSessionId: string): number;
     countBlockedRuns(ownerSessionId: string): number;
     countInterruptedRuns(ownerSessionId: string): number;
-    healthOf(run: RunRecord): import("../domain/state.js").RunHealthResult;
+    healthOf(run: RunRecord, now?: Date): import("../domain/state.js").RunHealthResult;
     /**
      * Delete expired terminal runs in bounded batches.
      *

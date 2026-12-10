@@ -99,7 +99,7 @@ export function requiredProgress(steps) {
 }
 /** Required steps that still prevent a run from being reported as succeeded. */
 export function unsettledRequiredSteps(steps) {
-    return orderedSteps(steps).filter((step) => step.required && step.status === 'completed' ? false : step.required && step.status !== 'skipped');
+    return orderedSteps(steps).filter((step) => step.required && step.status !== 'completed');
 }
 export function failedSteps(steps) {
     return orderedSteps(steps).filter((step) => step.status === 'failed');
@@ -127,11 +127,6 @@ export function runHealth(run, now, limits) {
             needsConfirmation: false,
         };
     }
-    const ageMinutes = (now.getTime() - Date.parse(run.startedAt)) / MINUTE_MS;
-    if (Number.isFinite(ageMinutes) && ageMinutes > limits.timeoutMinutes) {
-        reasons.push(`已运行 ${Math.round(ageMinutes)} 分钟，超过配置的运行上限 ${limits.timeoutMinutes} 分钟。`);
-        return { health: 'timeout', reasons, resumable: false, needsConfirmation: false };
-    }
     const lastSignal = run.lastHeartbeatAt ?? run.staleDetectedAt;
     if (lastSignal !== undefined) {
         const silentMinutes = (now.getTime() - Date.parse(lastSignal)) / MINUTE_MS;
@@ -142,10 +137,15 @@ export function runHealth(run, now, limits) {
     }
     if (run.leaseExpiresAt !== undefined) {
         const leaseLeft = Date.parse(run.leaseExpiresAt) - now.getTime();
-        if (Number.isFinite(leaseLeft) && leaseLeft < 0) {
+        if (Number.isFinite(leaseLeft) && leaseLeft <= 0) {
             reasons.push('执行租约已过期，需要人工确认后才能恢复。');
             return { health: 'suspected_stale', reasons, resumable: false, needsConfirmation: true };
         }
+    }
+    const ageMinutes = (now.getTime() - Date.parse(run.startedAt)) / MINUTE_MS;
+    if (Number.isFinite(ageMinutes) && ageMinutes > limits.timeoutMinutes) {
+        reasons.push(`已运行 ${Math.round(ageMinutes)} 分钟，超过配置的运行上限 ${limits.timeoutMinutes} 分钟。`);
+        return { health: 'timeout', reasons, resumable: false, needsConfirmation: false };
     }
     if (run.needsUserConfirmation === true) {
         return { health: 'awaiting_confirmation', reasons, resumable: true, needsConfirmation: true };

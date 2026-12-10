@@ -137,6 +137,13 @@ export const runArtifactSchema = z.object({
     }
 });
 export const runArtifactsSchema = z.array(runArtifactSchema).max(5);
+export const livenessDecisions = ['executor_running', 'unconfirmed', 'executor_stopped'];
+export const engineInstanceSchema = z.object({
+    instanceId: idSchema,
+    startedAt: timestampSchema,
+    stoppedAt: timestampSchema.optional(),
+    shutdownType: z.enum(['graceful', 'unknown']),
+});
 export const runRecordSchema = z.object({
     runId: idSchema,
     taskId: idSchema,
@@ -155,6 +162,20 @@ export const runRecordSchema = z.object({
     totalSteps: z.number().int().min(1).max(10),
     startedAt: timestampSchema,
     claimedAt: timestampSchema.optional(),
+    engineInstanceId: idSchema.optional(),
+    executorIdentity: z.string().min(1).max(256).optional(),
+    livenessVersion: z.number().int().min(0).optional(),
+    interruptionReason: z.enum(['executor_terminated', 'claim_expired', 'user_confirmed']).optional(),
+    livenessEvidence: z.enum(['heartbeat', 'host_confirmed', 'user_confirmed', 'unverified']).optional(),
+    interruptionDetectedAt: timestampSchema.optional(),
+    interruptionRepairPending: z.boolean().optional(),
+    livenessReview: z.object({
+        decision: z.enum(livenessDecisions),
+        requestId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/),
+        expectedGeneration: z.number().int().min(0),
+        previewVersion: z.string().regex(/^[a-f0-9]{64}$/),
+        at: timestampSchema,
+    }).optional(),
     boardRequestId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/).optional(),
     updatedAt: timestampSchema,
     finishedAt: timestampSchema.optional(),
@@ -319,6 +340,7 @@ export const TABLES = {
     scheduleOps: 'schedule_ops',
     scheduleTests: 'schedule_tests',
     boardRuns: 'board_run_requests',
+    engineInstances: 'engine_instances',
     meta: 'meta',
 };
 /** `${runId}/${stepId}` — the composite key of the step table. */

@@ -19,5 +19,6 @@
         historyRetentionDays: 90
         maxSummaryChars: 2000
         boardRefreshSeconds: 5
+        healthScanIntervalSeconds: 30
         autoDispatchEnabled: false
         enableBoardNotifications: true

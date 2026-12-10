@@ -66,6 +66,7 @@ describe('domain declaration', () => {
     expect(Object.keys(spec.tables).sort()).toEqual([
       'active_runs',
       'board_run_requests',
+      'engine_instances',
       'idempotency',
       'meta',
       'run_index',
@@ -302,7 +303,7 @@ describe('retention pruning', () => {
 })
 
 describe('startup recovery', () => {
-  it('interrupts a stale run and its running step without creating a new run', async () => {
+  it('interrupts a confirmed terminated run and its running step without creating a new run', async () => {
     const { domain, repo } = makeRepo()
     await repo.insertTask(sampleTask())
     const old = new Date(Date.now() - 5 * 3_600_000).toISOString()
@@ -313,6 +314,7 @@ describe('startup recovery', () => {
       taskOwnerSessionId: 'sess_a',
       sessionId: 'sess_a',
       status: 'running',
+      engineInstanceId: 'old-instance', executorIdentity: 'verified-executor',
       triggerType: 'manual',
       progress: 0,
       requiredTotal: 2,
@@ -329,7 +331,11 @@ describe('startup recovery', () => {
     })
 
     const audit = new AuditTrail({ emit: () => undefined, inject: () => undefined } as never)
-    const service = new RunService(repo, configRefs(), audit, () => new Date())
+    await repo.addActiveRun(repo.getRun('run_stale0000000000001')!)
+    const service = new RunService(repo, configRefs(), audit, () => new Date(), undefined, 'new-instance', {
+      identify: () => undefined,
+      observe: identity => identity === 'verified-executor' ? 'terminated' : 'unknown',
+    })
     const result = await service.scanStale({ startup: true })
     expect(result.interrupted).toBe(1)
     expect(repo.getRun('run_stale0000000000001')!.status).toBe('interrupted')

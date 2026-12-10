@@ -174,7 +174,7 @@ describe('progress and ordering', () => {
     expect(firstPendingStep([step({ stepId: 'stp_a', order: 1, status: 'completed' })])).toBeUndefined()
   })
 
-  it('blocks succeeded while a required step is unfinished but allows skipped ones', () => {
+  it('blocks success while a required step is unfinished, including skipped ones', () => {
     const unfinished = [
       step({ stepId: 'stp_a', order: 1, status: 'completed' }),
       step({ stepId: 'stp_b', order: 2, status: 'pending' }),
@@ -185,7 +185,7 @@ describe('progress and ordering', () => {
       step({ stepId: 'stp_a', order: 1, status: 'completed' }),
       step({ stepId: 'stp_b', order: 2, status: 'skipped' }),
     ]
-    expect(unsettledRequiredSteps(skipped)).toEqual([])
+    expect(unsettledRequiredSteps(skipped).map(row => row.stepId)).toEqual(['stp_b'])
 
     // An optional step never blocks the run.
     const optional = [step({ stepId: 'stp_a', order: 1, status: 'pending', required: false })]

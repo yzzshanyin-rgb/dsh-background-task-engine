@@ -572,7 +572,7 @@ describe('schedule linkage (PRD 14.3)', () => {
 })
 
 describe('recovery semantics (PRD 14.4)', () => {
-  it('marks a stale running run as interrupted on the next startup', async () => {
+  it('keeps a stale running run writable after startup without termination evidence', async () => {
     const harness = createHarness()
     const { task, runId, steps } = await runStarted(harness)
     expectOk(await harness.call('task_step_report', SESSION_A, { runId, executionToken: executionTokenFor(harness, runId), stepId: steps[0]!.stepId, action: 'started' }))
@@ -604,11 +604,11 @@ describe('recovery semantics (PRD 14.4)', () => {
     await engine.ready
 
     const recovered = domain.table<Record<string, unknown>>('task_runs').get(runId)!
-    expect(recovered.status).toBe('interrupted')
-    expect(String((recovered.error as Record<string, unknown>).code)).toBe('TASK_RUN_INTERRUPTED')
+    expect(recovered).toMatchObject({ status: 'running', livenessEvidence: 'unverified' })
     const recoveredStep = domain.table<Record<string, unknown>>('task_run_steps').get(`${runId}/${String(steps[0]!.stepId)}`)!
-    expect(recoveredStep.status).toBe('failed')
-    expect(String((recoveredStep.error as Record<string, unknown>).message)).toContain('无法核验')
+    expect(recoveredStep.status).toBe('running')
+    await expect(engine.runService.heartbeat({ sessionId: SESSION_A, runId,
+      executionToken: recovered.executionToken as string })).resolves.toMatchObject({ accepted: true })
 
     // The scan never creates a replacement run on its own.
     const history = await (async () => {

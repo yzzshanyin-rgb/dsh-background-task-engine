@@ -7,7 +7,7 @@
  * the ledger before the next one runs, and that leave rows untouched when they
  * are already at the target shape.
  */
-import { DOMAIN_NAME, SCHEMA_VERSION, TABLES, globalStateSchema, activeRunRecordSchema, boardRunRequestSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, scheduleTestSchema, stepKey, taskRecordSchema, } from '../domain/records.js';
+import { DOMAIN_NAME, SCHEMA_VERSION, TABLES, globalStateSchema, activeRunRecordSchema, boardRunRequestSchema, engineInstanceSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, scheduleTestSchema, stepKey, taskRecordSchema, } from '../domain/records.js';
 import { isTerminalRun, occupiesSlot } from '../domain/state.js';
 /** The host rejects unit and table names that are not `snake_case`. */
 export const UNIT_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
@@ -36,6 +36,7 @@ export function createDomainSpec() {
             [TABLES.activeRuns]: { valueSchema: activeRunRecordSchema },
             [TABLES.runIndex]: { valueSchema: runIndexRecordSchema },
             [TABLES.scheduleOps]: { valueSchema: scheduleOpRecordSchema },
+            [TABLES.engineInstances]: { valueSchema: engineInstanceSchema },
             [TABLES.boardRuns]: { valueSchema: boardRunRequestSchema },
             [TABLES.scheduleTests]: { valueSchema: scheduleTestSchema },
             [TABLES.meta]: { valueSchema: globalStateSchema },

@@ -184,10 +184,8 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 `task_run_begin` 与 `task_step_report` 都会刷新 `lastHeartbeatAt` 并顺延 `leaseExpiresAt`：
 
 - 超过 `defaultTimeoutMinutes` 只标记 **超时**，不等于失败；
-- 超过 `staleRunAfterMinutes` 无心跳且进程仍在，只标记 **疑似失联**（写 `staleDetectedAt`），
-  不会自动重跑任何步骤；
-- 只有启动扫描能确认原执行已不在（宿主重启）时，才把运行置为 `interrupted` 并标记
-  `needsUserConfirmation=true`——因为无法核验外部副作用是否已经发生；
+- 长时间无心跳或租约过期时显示**疑似失联**。重启和热重载后也保留原执行权，直到可信宿主确认执行方终止，或用户在运行详情明确核验。
+- 确认停止后保存中断并撤销插件凭证，保留完成的步骤，未确认结果的执行中步骤标为需核对。使用恢复计划前请核对已产生的外部副作用。
 - 恢复会生成新的 `executionToken`，旧凭证不能再修改新运行（`TASK_RUN_INTERRUPTED`）。
 
 ## 配置
@@ -211,6 +209,7 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 | `staleRunAfterMinutes` | 30 | 1–1440 | 无心跳多久算失联（心跳间隔的基准），与超时是两个独立阈值 |
 | `historyRetentionDays` | 90 | 1–3650 | 终态运行保留天数 |
 | `maxSummaryChars` | 2000 | 100–10000 | 摘要截断上限 |
+| `healthScanIntervalSeconds` | 30 | 15–300 | 发起或认领时按需健康扫描的最小间隔（秒） |
 | `boardRefreshSeconds` | 5 | 3–60 | 活跃看板刷新间隔，单位秒 |
 | `autoDispatchEnabled` | false | true / false | 在宿主提供已验证适配时允许自动投递 |
 | `enableBoardNotifications` | true | true / false | 启用看板内结果和异常提醒 |

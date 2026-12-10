@@ -100,6 +100,8 @@ window.__ModuleLoader__.load({
         max: 10000,
         fallback: 2000
       },
+      { key: 'healthScanIntervalSeconds', label: '健康扫描间隔（秒）', hint: '发起或认领时按需检查',
+        min: 15, max: 300, fallback: 30, optional: true },
       { key: 'boardRefreshSeconds', label: '看板刷新间隔（秒）', hint: '仅活跃运行自动刷新',
         min: 3, max: 60, fallback: 5, optional: true },
       { key: 'autoDispatchEnabled', label: '自动投递', hint: '需要宿主提供经验证的会话投递能力',
@@ -851,6 +853,57 @@ window.__ModuleLoader__.load({
       return typeof ms === 'number' ? Math.floor(ms / 1000) + ' 秒' : '未知'
     }
 
+    function LivenessReview(props) {
+      var confirmation = React.useState(false)
+      var selected = React.useState('unconfirmed')
+      var busy = React.useState(false)
+      var feedback = React.useState('')
+      var busyRef = React.useRef(false)
+      var request = React.useRef(null)
+      var run = props.run
+      var preview = props.preview
+
+      function submit(event) {
+        event.preventDefault()
+        if (busyRef.current || (selected[0] === 'executor_stopped' && !confirmation[0])) return
+        if (request.current?.decision !== selected[0]) request.current = { decision: selected[0], id: newRecoveryRequestId() }
+        busyRef.current = true
+        busy[1](true)
+        feedback[1]('')
+        requestJson('/action', undefined, {
+          action: 'verify-run-liveness', session: props.session, taskId: run.taskId, runId: run.runId,
+          decision: selected[0], confirmed: confirmation[0], requestId: request.current.id,
+          expectedGeneration: preview.expectedGeneration, previewVersion: preview.previewVersion,
+        }).then(function (result) {
+          props.onResult(result.requiresRecoveryReview ? '已中断。请查看恢复计划并核对步骤副作用。' : '已记录核验结果。')
+        }).catch(function (error) {
+          feedback[1](error.message)
+          if (error.code === 'TASK_LIVENESS_CHANGED') props.onResult(error.message)
+        }).finally(function () { busyRef.current = false; busy[1](false) })
+      }
+
+      return h('form', { onSubmit: submit, 'aria-label': '核验执行状态', className: 'dbte-recovery-plan' },
+        h('h4', null, '核验执行状态'),
+        h('p', null, run.title, ' · ', run.runId, ' · 最后活动 ', timeView(run.lastHeartbeatAt ?? run.updatedAt)),
+        props.step ? h('p', null, '当前步骤：', props.step.title) : null,
+        h('p', null, (run.healthReasons ?? []).join(' ')),
+        h('label', null, '核验结果 ', h('select', { value: selected[0], disabled: busy[0],
+          onChange: function (event) { selected[1](event.target.value); confirmation[1](false) } },
+          h('option', { value: 'unconfirmed' }, '无法确认'),
+          h('option', { value: 'executor_running' }, '仍在运行'),
+          h('option', { value: 'executor_stopped' }, '已确认停止'))),
+        selected[0] === 'executor_stopped' ? h('label', null,
+          h('input', { type: 'checkbox', checked: confirmation[0], disabled: busy[0],
+            onChange: function (event) { confirmation[1](event.target.checked) } }),
+          '我已确认执行方停止，并了解已执行的步骤可能产生副作用。') : null,
+        feedback[0] ? h('p', { role: 'alert' }, feedback[0]) : null,
+        h('div', { className: 'dbte-head' },
+          h('button', { type: 'button', className: 'dbte-btn', onClick: props.onClose }, '返回运行详情'),
+          h('button', { type: 'submit', className: 'dbte-btn',
+            disabled: busy[0] || (selected[0] === 'executor_stopped' && !confirmation[0]) }, '保存核验'))
+      )
+    }
+
     function RunView(props) {
       var session = props.session
       var runId = props.runId
@@ -866,6 +919,8 @@ window.__ModuleLoader__.load({
       var data = snapshot.data
       var reviewing = React.useState(false)
       var reviewingDelivery = React.useState(false)
+      var verifying = React.useState(false)
+      var verificationResult = React.useState('')
       var announcement = useRunAnnouncements(data && [data.run], session + '/' + runId)
       var error = readError(snapshot, loaded[1])
       if (!data) return h('div', null,
@@ -874,6 +929,11 @@ window.__ModuleLoader__.load({
       var run = data.run
       var preview = data.resumePreview
       var step = data.steps.find(function (item) { return item.stepId === run.currentStepId })
+      if (verifying[0] && data.livenessPreview) {
+        return h(LivenessReview, { key: data.livenessPreview.previewVersion, run: run, step: step, session: session,
+          preview: data.livenessPreview, onClose: function () { verifying[1](false) },
+          onResult: function (message) { verificationResult[1](message); verifying[1](false); loaded[1]() } })
+      }
       if (reviewing[0] && preview) {
         return h('div', null, error, h(RecoveryPlan, {
           key: preview.previewVersion,
@@ -890,7 +950,7 @@ window.__ModuleLoader__.load({
         'div',
         null,
         error,
-        h('div', { role: 'status' }, announcement),
+        h('div', { role: 'status' }, verificationResult[0] || announcement),
         h(
           'div',
           { className: 'dbte-head' },
@@ -913,6 +973,9 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        data.livenessPreview ? h('button', { type: 'button', className: 'dbte-btn',
+          onClick: function () { verifying[1](true) } }, '核验执行状态') : null,
+        run.interruptionRepairPending ? h('p', { role: 'status' }, '中断已保存，步骤与索引待修复。') : null,
         props.attention?.canAcknowledge ? h('button', {
           type: 'button', className: 'dbte-btn', disabled: props.busy,
           onClick: function () { props.onAcknowledge(props.attention) },
@@ -1587,7 +1650,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbte-head' },
           h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy, onClick: props.onBack }, '返回'),
           h('h4', null, '恢复计划')),
-        h('p', { className: 'dbte-id' }, '原运行 ' + run.runId),
+        h('p', { className: 'dbte-id' }, '原运行 ' + run.runId + ' · 模板版本 ' + (plan.taskRevision ?? run.taskRevision ?? '未知')),
         h('p', null, run.error?.message || run.summary || run.healthReasons?.[0] || runLabel(run)),
         h('ol', { className: 'dbte-recovery-steps' }, steps.map(function (step) {
           var label = carried.has(step.stepId)

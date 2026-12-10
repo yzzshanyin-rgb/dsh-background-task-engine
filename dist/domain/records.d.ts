@@ -175,6 +175,18 @@ export declare const runArtifactsSchema: z.ZodArray<z.ZodObject<{
     ref: z.ZodString;
 }, z.core.$strip>>;
 export type RunArtifact = z.infer<typeof runArtifactSchema>;
+export declare const livenessDecisions: readonly ["executor_running", "unconfirmed", "executor_stopped"];
+export type LivenessDecision = (typeof livenessDecisions)[number];
+export declare const engineInstanceSchema: z.ZodObject<{
+    instanceId: z.ZodString;
+    startedAt: z.ZodString;
+    stoppedAt: z.ZodOptional<z.ZodString>;
+    shutdownType: z.ZodEnum<{
+        unknown: "unknown";
+        graceful: "graceful";
+    }>;
+}, z.core.$strip>;
+export type EngineInstanceRecord = z.infer<typeof engineInstanceSchema>;
 export declare const runRecordSchema: z.ZodObject<{
     runId: z.ZodString;
     taskId: z.ZodString;
@@ -204,6 +216,33 @@ export declare const runRecordSchema: z.ZodObject<{
     totalSteps: z.ZodNumber;
     startedAt: z.ZodString;
     claimedAt: z.ZodOptional<z.ZodString>;
+    engineInstanceId: z.ZodOptional<z.ZodString>;
+    executorIdentity: z.ZodOptional<z.ZodString>;
+    livenessVersion: z.ZodOptional<z.ZodNumber>;
+    interruptionReason: z.ZodOptional<z.ZodEnum<{
+        executor_terminated: "executor_terminated";
+        claim_expired: "claim_expired";
+        user_confirmed: "user_confirmed";
+    }>>;
+    livenessEvidence: z.ZodOptional<z.ZodEnum<{
+        user_confirmed: "user_confirmed";
+        heartbeat: "heartbeat";
+        host_confirmed: "host_confirmed";
+        unverified: "unverified";
+    }>>;
+    interruptionDetectedAt: z.ZodOptional<z.ZodString>;
+    interruptionRepairPending: z.ZodOptional<z.ZodBoolean>;
+    livenessReview: z.ZodOptional<z.ZodObject<{
+        decision: z.ZodEnum<{
+            executor_running: "executor_running";
+            unconfirmed: "unconfirmed";
+            executor_stopped: "executor_stopped";
+        }>;
+        requestId: z.ZodString;
+        expectedGeneration: z.ZodNumber;
+        previewVersion: z.ZodString;
+        at: z.ZodString;
+    }, z.core.$strip>>;
     boardRequestId: z.ZodOptional<z.ZodString>;
     updatedAt: z.ZodString;
     finishedAt: z.ZodOptional<z.ZodString>;
@@ -254,13 +293,13 @@ export declare const runRecordSchema: z.ZodObject<{
     executionGeneration: z.ZodOptional<z.ZodNumber>;
     staleDetectedAt: z.ZodOptional<z.ZodString>;
     failureCategory: z.ZodOptional<z.ZodEnum<{
+        unknown: "unknown";
         agent_error: "agent_error";
         tool_error: "tool_error";
         timeout: "timeout";
         permission: "permission";
         missing_input: "missing_input";
         external_side_effect: "external_side_effect";
-        unknown: "unknown";
     }>>;
     needsUserConfirmation: z.ZodOptional<z.ZodBoolean>;
     recoveryConfirmation: z.ZodOptional<z.ZodObject<{
@@ -296,13 +335,13 @@ export declare const runStepRecordSchema: z.ZodObject<{
     carryOverFromRunId: z.ZodOptional<z.ZodString>;
     updatedAt: z.ZodString;
     failureCategory: z.ZodOptional<z.ZodEnum<{
+        unknown: "unknown";
         agent_error: "agent_error";
         tool_error: "tool_error";
         timeout: "timeout";
         permission: "permission";
         missing_input: "missing_input";
         external_side_effect: "external_side_effect";
-        unknown: "unknown";
     }>>;
     retryPolicy: z.ZodOptional<z.ZodEnum<{
         safe_retry: "safe_retry";
@@ -440,8 +479,8 @@ export declare const boardRunRequestSchema: z.ZodObject<{
     expectedRevision: z.ZodNumber;
     runId: z.ZodOptional<z.ZodString>;
     dispatchStatus: z.ZodEnum<{
-        pending: "pending";
         unknown: "unknown";
+        pending: "pending";
         accepted: "accepted";
         rejected: "rejected";
         sending: "sending";
@@ -463,6 +502,7 @@ export declare const TABLES: {
     readonly scheduleOps: "schedule_ops";
     readonly scheduleTests: "schedule_tests";
     readonly boardRuns: "board_run_requests";
+    readonly engineInstances: "engine_instances";
     readonly meta: "meta";
 };
 /** `${runId}/${stepId}` — the composite key of the step table. */

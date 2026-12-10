@@ -7,7 +7,7 @@
  */
 import type { HostContextLike, LoggerLike } from '../host.js';
 import type { RunStatus, StepStatus, TaskStatus } from '../domain/records.js';
-export type AuditEventName = 'task.created' | 'task.updated' | 'task.archived' | 'task.run.started' | 'task.run.claimed' | 'task.run.dispatch' | 'task.step.changed' | 'task.run.finished' | 'task.schedule.changed' | 'task.run.resumed';
+export type AuditEventName = 'task.created' | 'task.updated' | 'task.archived' | 'task.run.started' | 'task.run.claimed' | 'task.run.liveness' | 'task.engine.instance' | 'task.run.dispatch' | 'task.step.changed' | 'task.run.finished' | 'task.schedule.changed' | 'task.run.resumed';
 export interface AuditEvent {
     name: AuditEventName;
     taskId?: string;
@@ -18,6 +18,8 @@ export interface AuditEvent {
     sessionId?: string;
     source?: string;
     detail?: string;
+    requestId?: string;
+    instanceId?: string;
 }
 export interface AuditRecord {
     eventName: AuditEventName;
@@ -30,6 +32,8 @@ export interface AuditRecord {
     sessionId?: string;
     source?: string;
     detail?: string;
+    requestId?: string;
+    instanceId?: string;
 }
 export declare class AuditTrail {
     private readonly ctx;

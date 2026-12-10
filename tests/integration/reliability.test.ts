@@ -17,7 +17,7 @@ import { MIGRATIONS } from '../../src/storage/spec.js'
 import { SCHEMA_VERSION, TABLES, idempotencyKeyOf, type IdempotencyRecord, type RunRecord } from '../../src/domain/records.js'
 
 /** An engine wired to a durable fake domain, for tests that need internals. */
-function buildEngine(config: Partial<EngineConfigValues> = {}, stored?: FakeDomain, schedule = new FakeSchedule()): { engine: TaskEngine; domain: FakeDomain } {
+function buildEngine(config: Partial<EngineConfigValues> = {}, stored?: FakeDomain, schedule = new FakeSchedule(), liveness?: ConstructorParameters<typeof TaskEngine>[4]): { engine: TaskEngine; domain: FakeDomain } {
   const facility = new FakeDomainFacility()
   facility.domain = stored
   const engine = new TaskEngine(
@@ -31,6 +31,8 @@ function buildEngine(config: Partial<EngineConfigValues> = {}, stored?: FakeDoma
     },
     configRefs(config),
     () => new Date().toISOString(),
+    undefined,
+    liveness,
   )
   return { engine, domain: facility.domain! }
 }
@@ -205,12 +207,84 @@ describe('execution credentials (PRD §3.2)', () => {
     expect(engine.repository.getRun(started.run.runId)!.staleDetectedAt).toBeTruthy()
 
     const interrupted = await engine.runService.scanStale({ startup: true })
-    expect(interrupted.interrupted).toBe(1)
+    expect(interrupted.interrupted).toBe(0)
     const row = engine.repository.getRun(started.run.runId)!
-    expect(row.status).toBe('interrupted')
-    expect(row.needsUserConfirmation).toBe(true)
-    // Interruption never starts a replacement run by itself.
+    expect(row.status).toBe('running')
+    expect(row.executionToken).toBe(started.run.executionToken)
+    expect(row.staleDetectedAt).toBeTruthy()
+    // Restart and an expired lease do not prove executor termination.
     expect(engine.repository.listRuns()).toHaveLength(1)
+  })
+})
+
+describe('TOP2 executor verification', () => {
+  it('records distinct instances and interrupts only exact, confirmed old executors at startup', async () => {
+    let terminated = false
+    const liveness = {
+      identify: ({ taskId }: { taskId: string }) => taskId,
+      observe: (identity: string) => terminated && identity === dead.taskId ? 'terminated' as const : 'alive' as const,
+    }
+    const { engine, domain } = buildEngine({}, undefined, undefined, liveness)
+    await engine.ready
+    const dead = await engine.taskService.create({ sessionId: SESSION_A, title: '宿主已确认退出', steps: threeSteps() })
+    const alive = await engine.taskService.create({ sessionId: SESSION_A, title: '热重载仍在执行', steps: threeSteps() })
+    const gone = (await engine.runService.start({ sessionId: SESSION_A, taskId: dead.taskId })).run
+    const active = (await engine.runService.start({ sessionId: SESSION_A, taskId: alive.taskId })).run
+    expect(gone).toMatchObject({ engineInstanceId: engine.instanceId, executorIdentity: dead.taskId })
+    await engine.dispose()
+    terminated = true
+    const reopened = buildEngine({}, domain, undefined, liveness).engine
+    await reopened.ready
+    expect(reopened.instanceId).not.toBe(engine.instanceId)
+    expect(reopened.repository.getRun(gone.runId)).toMatchObject({ status: 'interrupted',
+      interruptionReason: 'executor_terminated', livenessEvidence: 'host_confirmed', executionGeneration: 2 })
+    expect(reopened.repository.getRun(active.runId)).toMatchObject({ status: 'running', executionToken: active.executionToken })
+    expect(reopened.repository.listActiveRuns()).toEqual([expect.objectContaining({ runId: active.runId })])
+    expect((await reopened.runService.scanStale({ startup: true })).interrupted).toBe(0)
+    await reopened.dispose()
+  })
+
+  it('rejects a stale confirmation and repairs interruption after a partial write without minting another run', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '人工核验与故障恢复', steps: threeSteps() })
+    const { run, steps } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    const input = { sessionId: SESSION_A, runId: run.runId, executionToken: run.executionToken }
+    await engine.runService.reportStep({ ...input, stepId: steps[0]!.stepId, action: 'started' })
+    await engine.runService.reportStep({ ...input, stepId: steps[0]!.stepId, action: 'completed', summary: '已完成' })
+    await engine.runService.reportStep({ ...input, stepId: steps[1]!.stepId, action: 'started' })
+    const makeStale = async () => {
+      await engine.repository.mutateRun(run.runId, row => ({
+        ...row, lastHeartbeatAt: '2000-01-01T00:00:00.000Z', leaseExpiresAt: '2000-01-01T00:00:00.000Z',
+      }))
+      return engine.runService.livenessPreview(engine.repository.getRun(run.runId)!)!
+    }
+    const preview = await makeStale()
+    const verify = (data: typeof preview, decision = 'executor_stopped' as const) =>
+      engine.runService.verifyLiveness({ ...data, sessionId: SESSION_A, taskId: task.taskId, runId: run.runId,
+        decision, requestId: 'test_termination', confirmed: true })
+    await engine.runService.heartbeat(input)
+    await expect(verify(preview)).rejects.toMatchObject({ code: 'TASK_LIVENESS_CHANGED' })
+    expect(engine.repository.getRun(run.runId)?.status).toBe('running')
+    const latest = await makeStale()
+    vi.spyOn(engine.repository, 'mutateStep').mockRejectedValueOnce(new Error('step write unavailable'))
+    await expect(verify(latest)).rejects.toBeTruthy()
+    expect(engine.repository.getRun(run.runId)).toMatchObject({ status: 'interrupted', interruptionRepairPending: true })
+    expect(engine.repository.getRun(run.runId)?.executionToken).toBeUndefined()
+    await expect(engine.runService.heartbeat(input)).rejects.toMatchObject({ code: 'TASK_RUN_ALREADY_FINISHED' })
+    await engine.dispose()
+    const reopened = buildEngine({}, domain).engine
+    await reopened.ready
+    expect(await reopened.runService.stepsOf(run.runId)).toEqual([
+      expect.objectContaining({ status: 'completed', summary: '已完成' }),
+      expect.objectContaining({ status: 'failed', failureCategory: 'external_side_effect' }),
+      expect.objectContaining({ status: 'pending' }),
+    ])
+    expect(reopened.repository.getRun(run.runId)?.interruptionRepairPending).toBeUndefined()
+    expect(reopened.repository.listActiveRuns()).toHaveLength(0)
+    expect(reopened.repository.listRuns()).toHaveLength(1)
+    expect(reopened.runService.recoveryPreview(SESSION_A, run.runId)).toMatchObject({ needsConfirmation: true })
+    await reopened.dispose()
   })
 })
 

@@ -40,7 +40,7 @@ export declare class ExecutionDispatchService {
         status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
         deduplicated: boolean;
         dispatch: {
-            status: "pending" | "unknown" | "accepted" | "rejected" | "unavailable";
+            status: "unknown" | "pending" | "accepted" | "rejected" | "unavailable";
             awaitingAgent: boolean;
             canRetry: boolean;
             manualPrompt: string | null;
@@ -52,7 +52,7 @@ export declare class ExecutionDispatchService {
         status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
         deduplicated: boolean;
         dispatch: {
-            status: "pending" | "unknown" | "accepted" | "rejected" | "unavailable";
+            status: "unknown" | "pending" | "accepted" | "rejected" | "unavailable";
             awaitingAgent: boolean;
             canRetry: boolean;
             manualPrompt: string | null;
@@ -63,7 +63,7 @@ export declare class ExecutionDispatchService {
         requestId: string;
         taskId: string;
         expectedRevision: number;
-        dispatchStatus: "pending" | "unknown" | "accepted" | "rejected" | "sending" | "unavailable";
+        dispatchStatus: "unknown" | "pending" | "accepted" | "rejected" | "sending" | "unavailable";
         dispatchAttempts: string[];
         createdAt: string;
         updatedAt: string;
@@ -75,14 +75,14 @@ export declare class ExecutionDispatchService {
         requestId: string;
         taskId: string;
         expectedRevision: number;
-        dispatchStatus: "pending" | "unknown" | "accepted" | "rejected" | "sending" | "unavailable";
+        dispatchStatus: "unknown" | "pending" | "accepted" | "rejected" | "sending" | "unavailable";
         dispatchAttempts: string[];
         createdAt: string;
         updatedAt: string;
         runId?: string | undefined;
         hostMessageId?: string | undefined;
     } | undefined): {
-        status: "pending" | "unknown" | "accepted" | "rejected" | "unavailable";
+        status: "unknown" | "pending" | "accepted" | "rejected" | "unavailable";
         awaitingAgent: boolean;
         canRetry: boolean;
         manualPrompt: string | null;

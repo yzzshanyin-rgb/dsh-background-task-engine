@@ -22,7 +22,7 @@ import { TaskEngineError, toErrorPayload } from '../errors.js'
 import { HEALTH_LABELS, runHealth, type RunHealth, type RunHealthResult } from '../domain/state.js'
 import { describeNextRun } from './schedule-adapter.js'
 import type { TaskEngine } from './engine.js'
-import type { RunRecord, RunStepRecord, TaskRecord, TaskStatus } from '../domain/records.js'
+import { livenessDecisions, type LivenessDecision, type RunRecord, type RunStepRecord, type TaskRecord, type TaskStatus } from '../domain/records.js'
 
 export const ROUTE_PREFIX = '/dsh-background-task/api'
 const BOARD_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/
@@ -158,6 +158,7 @@ export function registerUiRoutes(
       { path: `${ROUTE_PREFIX}/run`, handler: runRoute(engine) },
       { path: `${ROUTE_PREFIX}/action`, handler: actionRoute(engine) },
       { path: `${ROUTE_PREFIX}/attention`, handler: attentionRoute(engine) },
+      { path: `${ROUTE_PREFIX}/health-check`, handler: healthCheckRoute(engine) },
       { path: `${ROUTE_PREFIX}/notifications`, handler: notificationsRoute(engine) },
     ]
     for (const route of routes) {
@@ -198,7 +199,8 @@ function statusRoute(engine: () => TaskEngine, binding: () => string | undefined
         lastRecoveryScanAt: diagnostics.lastRecoveryScanAt ?? null,
         unsettledScheduleOps: diagnostics.unsettledScheduleOps,
         needsUserScheduleOps: diagnostics.needsUserScheduleOps,
-        executionCapabilities: diagnostics.storageAvailable ? active.executionDispatch.capabilities() : null,
+        executionCapabilities: diagnostics.storageAvailable ? { ...active.executionDispatch.capabilities(),
+          executorLivenessAvailable: active.livenessAdapter !== undefined } : null,
         // The board routes are served by the host's local web server, which has no
         // per-request authentication: the session below is a data selector, not a
         // verified identity. Saying so in the payload keeps the UI honest.
@@ -344,6 +346,7 @@ function runRoute(engine: () => TaskEngine) {
       const session = requireSession(q.get('session'))
       const runId = requireParam(q.get('runId'), 'runId')
       const active = engine()
+      await active.waitReady()
       const run = active.repository.requireOwnedRun(runId, session)
       const steps = await active.runService.stepsOf(runId)
       return {
@@ -356,6 +359,7 @@ function runRoute(engine: () => TaskEngine) {
         artifacts: run.artifacts ?? [],
         recovery: run.recoveryConfirmation ?? null,
         resumePreview: active.runService.recoveryPreview(session, runId),
+        livenessPreview: active.runService.livenessPreview(run) ?? null,
       }
     })
   }
@@ -369,6 +373,19 @@ function attentionRoute(engine: () => TaskEngine) {
       const active = engine()
       return { ...active.runService.attentionPage(session, clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined),
         boardRefreshSeconds: active.config.boardRefreshSeconds.get() }
+    })
+  }
+}
+
+function healthCheckRoute(engine: () => TaskEngine) {
+  return async (req: any, res: any): Promise<void> => {
+    await handle(res, async () => {
+      if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
+      const body = await readBody(req)
+      const sessionId = requireSession(typeof body.session === 'string' ? body.session : undefined)
+      const active = engine()
+      await active.waitReady()
+      return active.runService.scanStale({ startup: false, sessionId })
     })
   }
 }
@@ -427,6 +444,7 @@ function actionRoute(engine: () => TaskEngine) {
       const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
       const active = engine()
 
+      await active.waitReady()
       if (['pause', 'resume', 'archive'].includes(action) && (!Number.isSafeInteger(expectedRevision) || expectedRevision! < 1)) {
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少有效任务版本，请刷新后重试。')
       }
@@ -460,6 +478,20 @@ function actionRoute(engine: () => TaskEngine) {
         if (body.confirmed !== true) throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先确认继续投递。')
         const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId')
         return active.executionDispatch.retry(session, taskId, runId, requestId)
+      }
+      if (action === 'verify-run-liveness') {
+        const decision = body.decision as LivenessDecision
+        const requestId = typeof body.requestId === 'string' ? body.requestId : ''
+        const previewVersion = typeof body.previewVersion === 'string' ? body.previewVersion : ''
+        const expectedGeneration = typeof body.expectedGeneration === 'number' ? body.expectedGeneration : -1
+        if (!livenessDecisions.includes(decision) || !BOARD_REQUEST_ID.test(requestId)
+          || !/^[a-f0-9]{64}$/.test(previewVersion) || !Number.isSafeInteger(expectedGeneration) || expectedGeneration < 0) {
+          throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '需要有效的核验记录和决定。')
+        }
+        await active.waitReady()
+        return active.runService.verifyLiveness({ sessionId: session, taskId, decision, requestId, previewVersion,
+          runId: requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId'),
+          expectedGeneration, confirmed: body.confirmed === true })
       }
       if (action === 'reconcile-schedule-op') {
         const operationId = typeof body.operationId === 'string' ? body.operationId : ''
@@ -546,6 +578,11 @@ function summarizeRun(engine: TaskEngine, run: RunRecord, now: Date) {
     lastHeartbeatAt: run.lastHeartbeatAt ?? null,
     leaseExpiresAt: run.leaseExpiresAt ?? null,
     staleDetectedAt: run.staleDetectedAt ?? null,
+    interruptionReason: run.interruptionReason ?? null,
+    livenessEvidence: run.livenessEvidence ?? null,
+    interruptionDetectedAt: run.interruptionDetectedAt ?? null,
+    interruptionRepairPending: run.interruptionRepairPending === true,
+    livenessReview: run.livenessReview ? { decision: run.livenessReview.decision, at: run.livenessReview.at } : null,
     summary: run.summary ?? null,
     error: run.error ?? null,
     failureCategory: run.failureCategory ?? null,

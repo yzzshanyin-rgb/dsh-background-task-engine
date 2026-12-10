@@ -6,8 +6,8 @@
  *   2. run idempotent migrations from the persisted ledger
  *   3. verify record integrity (runs reference tasks, steps belong to runs)
  *   4. reconcile schedule journals a previous process left open
- *   5. scan for stale runs — at startup a dead run becomes `interrupted`,
- *      while during a session it is only marked as suspected
+ *   5. record this instance and scan activity. Interruption requires verified
+ *      executor termination, including during startup
  *   6. prune terminal runs older than `historyRetentionDays`
  *
  * If step 1 fails the `ready` promise rejects and every tool returns
@@ -15,6 +15,8 @@
  * (PRD 16.3).
  */
 
+import { randomUUID } from 'node:crypto'
+import type { ExecutorLivenessAdapter } from './liveness.js'
 import { optionalService, type HostContextLike, type DomainLike, type ScheduleServiceLike } from '../host.js'
 import { TaskEngineError } from '../errors.js'
 import type { EngineConfig } from '../config.js'
@@ -62,6 +64,9 @@ export interface EngineDiagnostics {
 }
 
 export class TaskEngine {
+  readonly instanceId = randomUUID()
+  private readonly startedAt: string
+  private instanceRecorded = false
   readonly config: EngineConfig
   readonly ready: Promise<void>
 
@@ -100,7 +105,9 @@ export class TaskEngine {
     config: EngineConfig,
     private readonly now: () => string = nowIso,
     private readonly executionAdapter?: ExecutionDispatchAdapter,
+    readonly livenessAdapter?: ExecutorLivenessAdapter,
   ) {
+    this.startedAt = this.now()
     this.config = config
     this.schedules = new ScheduleAdapter(() => optionalService<ScheduleServiceLike>(ctx, 'schedule'), { warn: (...args: unknown[]) => ctx.logger?.warn?.(...args) })
     this.diagnostics.scheduleAvailable = this.schedules.available
@@ -143,16 +150,18 @@ export class TaskEngine {
       const ownerLock = new KeyedMutex()
       this.ledger = new ScheduleLedger(this.repo, this.schedules!, this.audit, () => new Date(this.now()), ownerLock)
       this.tasks = new TaskService(this.repo, this.config, this.audit, this.schedules!, this.ledger, this.now, ownerLock)
-      this.runs = new RunService(this.repo, this.config, this.audit, () => new Date(this.now()), ownerLock)
+      this.runs = new RunService(this.repo, this.config, this.audit, () => new Date(this.now()), ownerLock, this.instanceId, this.livenessAdapter)
       this.execution = new ExecutionDispatchService(this.repo, this.runs, this.config, this.audit, this.now, this.executionAdapter)
 
       this.diagnostics.migrations = await runMigrations(domain, MIGRATIONS, () => new Date(this.now()), (message) =>
         this.ctx.logger?.info?.(message),
       )
+      this.recheckIntegrity()
       await this.runs.recoverCreations()
+      await this.runs.repairInterruptions()
       await this.repo.recoverScheduleTests(this.config.historyRetentionDays.get())
       await this.repo.pruneBoardRunRequests(this.config.historyRetentionDays.get())
-      this.diagnostics.storageAvailable = true
+
       this.diagnostics.taskCount = this.repo.listTasks().length
       this.diagnostics.runCount = this.repo.listRuns().length
 
@@ -167,6 +176,9 @@ export class TaskEngine {
         )
       }
 
+      await this.repo.saveEngineInstance({ instanceId: this.instanceId, startedAt: this.startedAt, shutdownType: 'unknown' })
+      this.instanceRecorded = true
+      this.audit.record({ name: 'task.engine.instance', instanceId: this.instanceId, to: 'started' })
       const recovery = await this.runs.scanStale({ startup: true })
       this.diagnostics.lastRecoveryScanAt = this.now()
       this.diagnostics.staleRunsInterrupted = recovery.interrupted
@@ -182,8 +194,10 @@ export class TaskEngine {
           `[background-task-engine] prune removed ${pruned.runsDeleted} runs / ${pruned.stepsDeleted} step records`,
         )
       }
+      await this.repo.pruneEngineInstances(this.config.historyRetentionDays.get(), this.instanceId)
       this.recheckIntegrity()
       this.refreshCounters()
+      this.diagnostics.storageAvailable = true
     } catch (error) {
       const taskError =
         error instanceof TaskEngineError ? error : new TaskEngineError('TASK_STORAGE_ERROR', `存储初始化失败：${error instanceof Error ? error.message : String(error)}`)
@@ -270,6 +284,7 @@ export class TaskEngine {
       staleRunsInterrupted: runs.filter(run => run.status === 'interrupted' && run.staleDetectedAt !== undefined).length,
       staleRunsSuspected: runs.filter(run => run.status === 'running' && run.staleDetectedAt !== undefined).length,
       integrity,
+      lastRecoveryScanAt: this.repo.readMetaState()?.lastRecoveryScanAt ?? this.diagnostics.lastRecoveryScanAt,
       scheduleAvailable: this.scheduleAdapter.available,
       integrityStatus: integrity === null ? 'unknown' : integrity.ok ? 'ok' : 'issues',
       taskCount,
@@ -322,6 +337,13 @@ export class TaskEngine {
     if (this.disposed) return
     this.disposed = true
     try {
+      await this.ready.catch(() => undefined)
+      if (this.repo && this.instanceRecorded) {
+        await this.repo.saveEngineInstance({ instanceId: this.instanceId, startedAt: this.startedAt,
+          stoppedAt: this.now(), shutdownType: 'graceful' }).catch(() =>
+          this.ctx.logger?.warn?.('[background-task-engine] 未能保存引擎退出记录'))
+        this.audit?.record({ name: 'task.engine.instance', instanceId: this.instanceId, to: 'stopped' })
+      }
       await this.domain?.close()
     } catch (error) {
       this.ctx.logger?.warn?.(`[background-task-engine] 关闭 StorageDomain 失败：${String(error)}`)

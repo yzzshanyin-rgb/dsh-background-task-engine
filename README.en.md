@@ -182,6 +182,12 @@ Retention: terminal runs older than `historyRetentionDays` (default 90) are
 pruned with their step rows at startup. Active runs, templates and audit events
 are never pruned.
 
+A stale heartbeat or expired lease prompts review. A plugin reload also keeps
+the original worker authorized until a verified host integration confirms
+termination or the user confirms it in the run detail. Interruption revokes the
+credential and retains completed steps. Check external side effects before
+starting a separate recovery run.
+
 ## Configuration
 
 Configuration is edited from the card at **Settings → Plugins → dsh-background-task-engine**;
@@ -203,9 +209,10 @@ values fail the load rather than being clamped.
 | `maxActiveRunsPerOwner` | 3 | 1–20 | separate limits for queued and running work per Session |
 | `maxParallelRunsPerTask` | 1 | 1 | parallel runs of one task (fixed in V1.0) |
 | `defaultTimeoutMinutes` | 60 | 1–1440 | timeout used for identification only |
-| `staleRunAfterMinutes` | 30 | 1–1440 | age at which a startup scan marks a run `interrupted` |
+| `staleRunAfterMinutes` | 30 | 1–1440 | time without a heartbeat before the engine marks a run as suspected |
 | `historyRetentionDays` | 90 | 1–3650 | terminal run retention |
 | `maxSummaryChars` | 2000 | 100–10000 | summary truncation bound |
+| `healthScanIntervalSeconds` | 30 | 15–300 | minimum interval in seconds for opportunistic health checks |
 | `boardRefreshSeconds` | 5 | 3–60 | active board refresh interval in seconds |
 | `autoDispatchEnabled` | false | true / false | permit automatic delivery when a verified host adapter is available |
 | `enableBoardNotifications` | true | true / false | enable in-board result and exception notifications |

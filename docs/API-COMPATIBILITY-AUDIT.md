@@ -254,3 +254,13 @@ automatically, and operation messages carry no execution credential.
 References: [Session Controller](https://github.com/DeepSeek-ai/deepseek-harness/blob/master/packages/api/session-controller/README.md),
 [conversation UI](https://github.com/DeepSeek-ai/deepseek-harness/blob/master/packages/client/ui-conversation/README.md),
 [TOP1 acceptance and measured limits](TOP1-ACCEPTANCE.md).
+
+## 12. PRD 1.3.0 TOP2 executor liveness
+
+TOP2 retains the verified `ctx.storageDomain` and `ctx.tools` integration. No
+public capability in the installed plugin context was verified to identify a
+specific executor and prove its termination across reloads. Production uses
+manual review. A missed heartbeat, a new engine instance and plugin disposal
+preserve execution authority until a verified observation or explicit user
+decision. The internal executor adapter is tested with exact identities, but
+is not enabled in the installed host. See [TOP2 acceptance](TOP2-ACCEPTANCE.md).

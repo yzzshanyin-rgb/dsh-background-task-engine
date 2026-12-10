@@ -14,6 +14,8 @@ import {
   TABLES,
   activeRunRecordSchema,
   boardRunRequestSchema,
+  engineInstanceSchema,
+  type EngineInstanceRecord,
   idempotencyKeyOf,
   idempotencyRecordSchema,
   runIndexKey,
@@ -51,6 +53,7 @@ export class Repository {
   readonly idempotency: KvTableLike<IdempotencyRecord>;
   readonly activeRuns: KvTableLike<ActiveRunRecord>;
   readonly runIndex: KvTableLike<RunIndexRecord>;
+  private readonly instances: KvTableLike<EngineInstanceRecord>;
   private readonly boardRuns: KvTableLike<BoardRunRequest>;
   readonly scheduleTests: KvTableLike<ScheduleTest>;
   readonly scheduleOps: KvTableLike<ScheduleOpRecord>;
@@ -66,10 +69,32 @@ export class Repository {
     this.idempotency = domain.table<IdempotencyRecord>(TABLES.idempotency);
     this.activeRuns = domain.table<ActiveRunRecord>(TABLES.activeRuns);
     this.runIndex = domain.table<RunIndexRecord>(TABLES.runIndex);
+    this.instances = domain.table<EngineInstanceRecord>(TABLES.engineInstances);
     this.boardRuns = domain.table<BoardRunRequest>(TABLES.boardRuns);
     this.scheduleTests = domain.table<ScheduleTest>(TABLES.scheduleTests);
     this.scheduleOps = domain.table<ScheduleOpRecord>(TABLES.scheduleOps);
     this.meta = domain.table<GlobalState>(TABLES.meta);
+  }
+
+  async saveEngineInstance(record: EngineInstanceRecord): Promise<void> {
+    const parsed = engineInstanceSchema.parse(record);
+    await this.write(async () => {
+      if (this.instances.get(parsed.instanceId)) await this.instances.update(parsed.instanceId, () => parsed);
+      else await this.instances.put(parsed.instanceId, parsed);
+    }, 'TASK_STORAGE_ERROR');
+  }
+
+  async pruneEngineInstances(retentionDays: number, keep: string, limit = 200): Promise<void> {
+    const cutoff = this.now().getTime() - retentionDays * 86_400_000;
+    const referenced = new Set(this.listRuns().map(run => run.engineInstanceId));
+    let deleted = 0;
+    for (const [key, row] of this.instances.entries()) {
+      if (deleted >= limit) break;
+      if (key !== keep && !referenced.has(key) && Date.parse(row.stoppedAt ?? row.startedAt) < cutoff) {
+        await this.write(async () => { await this.instances.delete(key); }, 'TASK_STORAGE_ERROR');
+        deleted += 1;
+      }
+    }
   }
 
   getBoardRunRequest(sessionId: string, requestId: string): BoardRunRequest | undefined {
@@ -306,7 +331,7 @@ export class Repository {
             );
           }
         }
-        return runRecordSchema.parse({ ...draft, updatedAt: this.now().toISOString() });
+        return runRecordSchema.parse({ ...draft, updatedAt: this.now().toISOString(), livenessVersion: (current.livenessVersion ?? 0) + 1 });
       },
       'run',
     );

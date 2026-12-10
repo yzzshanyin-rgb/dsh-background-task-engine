@@ -43,6 +43,7 @@ export interface EngineConfig {
   historyRetentionDays: ConfigRef<number>
   maxSummaryChars: ConfigRef<number>
   boardRefreshSeconds: ConfigRef<number>
+  healthScanIntervalSeconds: ConfigRef<number>
   autoDispatchEnabled: ConfigRef<boolean>
   enableBoardNotifications: ConfigRef<boolean>
 }
@@ -58,6 +59,7 @@ export const CONFIG_LIMITS = {
   staleRunAfterMinutes: { min: 1, max: 1440, default: 30 },
   historyRetentionDays: { min: 1, max: 3650, default: 90 },
   maxSummaryChars: { min: 100, max: 10000, default: 2000 },
+  healthScanIntervalSeconds: { min: 15, max: 300, default: 30 },
   boardRefreshSeconds: { min: 3, max: 60, default: 5 },
 } as const
 
@@ -134,6 +136,9 @@ export const Config = Schema.object({
       .default(CONFIG_LIMITS.maxSummaryChars.default)
       .description('运行/步骤摘要最大字符数（默认 2000），超长截断。'),
   ),
+  healthScanIntervalSeconds: editable(Schema.number().min(CONFIG_LIMITS.healthScanIntervalSeconds.min)
+    .max(CONFIG_LIMITS.healthScanIntervalSeconds.max).default(CONFIG_LIMITS.healthScanIntervalSeconds.default)
+    .description('机会式健康扫描的最小间隔（秒）。')),
   boardRefreshSeconds: editable(Schema.number().min(CONFIG_LIMITS.boardRefreshSeconds.min)
     .max(CONFIG_LIMITS.boardRefreshSeconds.max).default(CONFIG_LIMITS.boardRefreshSeconds.default)
     .description('任务看板活跃刷新间隔（秒）。')),
@@ -153,6 +158,7 @@ export const DEFAULT_CONFIG: EngineConfigValues = {
   historyRetentionDays: CONFIG_LIMITS.historyRetentionDays.default,
   maxSummaryChars: CONFIG_LIMITS.maxSummaryChars.default,
   boardRefreshSeconds: CONFIG_LIMITS.boardRefreshSeconds.default,
+  healthScanIntervalSeconds: CONFIG_LIMITS.healthScanIntervalSeconds.default,
   ...BOOLEAN_DEFAULTS,
 }
 
