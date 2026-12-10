@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ROUTE_PREFIX, registerUiRoutes } from '../../src/services/http-routes.js'
 import type { ExecutionDispatchAdapter } from '../../src/services/execution-dispatch.js'
+import { boardOverview } from '../../src/services/board-center.js'
 import { TaskEngine } from '../../src/services/engine.js'
 import { createRunTools } from '../../src/tools/run-tools.js'
 import { FakeDomainFacility, FakeSchedule } from '../helpers/fakes.js'
@@ -266,6 +267,123 @@ describe('TOP2 board liveness', () => {
   })
 })
 
+describe('TOP3 task center', () => {
+  it('FR-303/304/305 creates idempotently, preserves steps and snapshots, and reports partial batch results', async () => {
+    const { routes, engine, taskId: runningTask } = await build()
+    try {
+      const post = (path: string, body: Record<string, unknown>) => call(routes, path, {
+        method: 'POST', body: { session: SESSION_A, ...body },
+      })
+      const draft = { requestId: 'board_create_01', title: '示例任务中心', description: '目标任务', tags: [' 工作 ', '工作', '外部'],
+        steps: [{ title: '外部核验', instruction: '执行一次', retryPolicy: 'manual_only' }] }
+      const created = await Promise.all(Array.from({ length: 10 }, () => post('/task-create', draft)))
+      expect(created.every(response => response.status === 200)).toBe(true)
+      const taskId = String(created[0]!.body.taskId)
+      expect(new Set(created.map(response => response.body.taskId))).toEqual(new Set([taskId]))
+      expect((await post('/task-create', { ...draft, title: '另一任务' })).body)
+        .toMatchObject({ error: { code: 'TASK_REQUEST_CONFLICT' } })
+      expect((await post('/task-create', { ...draft, requestId: 'board_invalid_1', steps: [] })).status).toBe(400)
+      const edit = (session: string) => call(routes, `/task-edit?session=${session}&taskId=${taskId}`)
+      expect((await edit(SESSION_B)).status).toBe(404)
+      const current = (await edit(SESSION_A)).body.task as Record<string, any>
+      expect(current.tags).toEqual(['工作','外部'])
+      expect(current.steps[0]).toMatchObject({ instruction: '执行一次', retryPolicy: 'manual_only' })
+      const run = await engine.runService.start({ sessionId: SESSION_A, taskId })
+      const update = { action: 'update-task', taskId, expectedRevision: 1,
+        steps: [{ stepId: current.steps[0].stepId, title: '换标题', instruction: '执行一次' }] }
+      expect((await post('/action', update)).body).toMatchObject({ revision: 2 })
+      expect((await post('/action', update)).body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
+      expect((await edit(SESSION_A)).body.task).toMatchObject({ steps: [
+        { stepId: current.steps[0].stepId, retryPolicy: 'manual_only', title: '换标题' },
+      ] })
+      expect(engine.repository.getRun(run.run.runId)?.templateSnapshot.steps[0]?.title).toBe('外部核验')
+      const copied = await post('/action', { action: 'copy-task', taskId, requestId: 'board_copy_01' })
+      const copyId = String(copied.body.taskId)
+      expect(engine.repository.getTask(copyId)).toMatchObject({ tags: ['工作','外部'], steps: [{ retryPolicy: 'manual_only' }] })
+      expect(engine.repository.getTask(copyId)?.scheduleRef).toBeUndefined()
+      expect(engine.repository.listRunsByTask(copyId)).toEqual([])
+      const batch = await post('/batch-action', { action: 'archive', confirmed: true,
+        items: [{ taskId: copyId, expectedRevision: 1 }, { taskId: runningTask, expectedRevision: 1 }] })
+      expect(batch.body).toMatchObject({ items: [{ taskId: copyId, success: true },
+        { taskId: runningTask, success: false, error: { code: 'TASK_ALREADY_RUNNING' } }] })
+    } finally { await engine.dispose() }
+  })
+
+  it('FR-301/302/307 combines filters, sorts favorites first, pages history, and computes the day in the requested zone', async () => {
+    const { routes, engine, runId, taskId } = await build()
+    try {
+      const one = await engine.taskService.create({ sessionId: SESSION_A, title: 'Alpha example', tags: ['工作'], steps: THREE_STEPS })
+      const two = await engine.taskService.create({ sessionId: SESSION_A, title: 'Beta example', tags: ['工作'], steps: THREE_STEPS })
+      await engine.taskService.update({ sessionId: SESSION_A, taskId: two.taskId, expectedRevision: 1, favorite: true })
+      const base = `/tasks?session=${SESSION_A}&query=example&tag=${encodeURIComponent('工作')}&limit=1`
+      const page1 = (await call(routes, base)).body
+      expect(page1.items).toMatchObject([{ taskId: two.taskId, favorite: true }])
+      expect((await call(routes, base + '&cursor=' + page1.nextCursor)).body.items).toMatchObject([{ taskId: one.taskId }])
+      expect((await call(routes, base + '&sort=name')).body.items).toMatchObject([{ taskId: one.taskId }])
+      const history = await call(routes, `/runs?session=${SESSION_A}&taskId=${taskId}&status=running&trigger=manual`)
+      expect(history.body).toMatchObject({ total: 1, items: [{ runId }] })
+      const overview = await call(routes, `/overview?session=${SESSION_A}&timeZone=Pacific%2FKiritimati`)
+      expect(overview.body).toMatchObject({ timeZone: 'Pacific/Kiritimati', counts: { running: 1, enabledTasks: 3 } })
+      expect((await call(routes, `/overview?session=${SESSION_B}&timeZone=Pacific%2FKiritimati`)).body)
+        .toMatchObject({ counts: { running: 0, enabledTasks: 0 } })
+      expect(JSON.stringify(history.body)).not.toContain('executionToken')
+    } finally { await engine.dispose() }
+  })
+
+  it('FR-301 counts completion dates by the requested calendar day across a UTC boundary', async () => {
+    const { engine, runId } = await build()
+    try {
+      await engine.repository.mutateRun(runId, row => ({ ...row, status: 'failed', finishedAt: '2026-12-10T00:30:00.000Z' }))
+      const now = new Date('2026-12-10T08:30:00.000Z')
+      expect(boardOverview(engine, SESSION_A, 'UTC', now).counts.failed).toBe(1)
+      expect(boardOverview(engine, SESSION_A, 'America/Los_Angeles', now).counts.failed).toBe(0)
+    } finally { await engine.dispose() }
+  })
+
+  it('FR-307 keeps saved history while redacting the raw execution credential from board results', async () => {
+    const { routes, engine, taskId, runId } = await build()
+    try {
+      const token = engine.repository.getRun(runId)?.executionToken
+      await engine.runService.finish({ sessionId: SESSION_A, runId, executionToken: token, status: 'failed',
+        summary: inputSummary(token), error: { code: 'TEST', message: inputSummary(token) } })
+      const result = await call(routes, `/run?session=${SESSION_A}&runId=${runId}`)
+      const view = result.body.run as Record<string, unknown>
+      expect(view.summary).toContain('[redacted]')
+      expect(JSON.stringify(result.body)).not.toContain(token)
+      expect(engine.repository.getRun(runId)?.summary).toContain(token)
+      expect(view.taskId).toBe(taskId)
+    } finally { await engine.dispose() }
+
+    function inputSummary(value?: string) { return '用于验证脱敏 ' + value }
+  })
+
+  it('FR-306/308/309 validates native scheduling before any write and scopes pending items and diagnostics', async () => {
+    const host = new FakeSchedule()
+    const { routes, engine } = await build(host)
+    try {
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '看板定时与诊断', steps: THREE_STEPS })
+      const post = (body: Record<string, unknown>) => call(routes, '/action', { method: 'POST', body: {
+        session: SESSION_A, action: 'configure-schedule', operation: 'create', taskId: task.taskId, expectedRevision: 1, ...body,
+      } })
+      expect((await post({ timing: { kind: 'cron', expression: '99 99 * * *', timeZone: 'Asia/Shanghai' } })).status).toBe(400)
+      expect((await post({ timing: { kind: 'rrule', rrule: 'DTSTART:20261228T010000Z\nRRULE:FREQ=BOGUS' } })).status).toBe(400)
+      expect(host.calls.filter(x => x.op === 'create')).toHaveLength(0)
+      const timing = { kind: 'daily', hour: 9, minute: 30, timeZone: 'Asia/Shanghai' }
+      expect((await post({ timing })).body).toMatchObject({ revision: 2, scheduleId: expect.any(String) })
+      expect((await post({ timing })).body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
+      const detail = await call(routes, `/task?session=${SESSION_A}&taskId=${task.taskId}`)
+      expect(detail.body.schedule).toMatchObject({ nextRunAt: expect.any(String), state: 'active' })
+      await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })
+      const pending = await call(routes, `/attention?session=${SESSION_A}&scope=all`)
+      expect(pending.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ taskId: task.taskId, reason: 'queued' })]))
+      const diagnostics = await call(routes, `/diagnostics?session=${SESSION_B}`)
+      expect(diagnostics.body).toMatchObject({ pluginVersion: '1.2.12', schemaVersion: 2, taskCount: 0, runCount: 0,
+        capabilities: { scheduleAvailable: true, executorLivenessAvailable: false } })
+      expect(JSON.stringify(diagnostics.body)).not.toContain(task.taskId)
+    } finally { await engine.dispose() }
+  })
+})
+
 describe('board routes', () => {
   it('shows an expired claim deadline on reads and settles the queue only when a write path runs', async () => {
     const { routes, engine } = await build()
@@ -316,11 +434,17 @@ describe('board routes', () => {
     expect([...routes.keys()].sort()).toEqual([
       `${ROUTE_PREFIX}/action`,
       `${ROUTE_PREFIX}/attention`,
+      `${ROUTE_PREFIX}/batch-action`,
+      `${ROUTE_PREFIX}/diagnostics`,
       `${ROUTE_PREFIX}/health-check`,
       `${ROUTE_PREFIX}/notifications`,
+      `${ROUTE_PREFIX}/overview`,
       `${ROUTE_PREFIX}/run`,
+      `${ROUTE_PREFIX}/runs`,
       `${ROUTE_PREFIX}/status`,
       `${ROUTE_PREFIX}/task`,
+      `${ROUTE_PREFIX}/task-create`,
+      `${ROUTE_PREFIX}/task-edit`,
       `${ROUTE_PREFIX}/tasks`,
     ])
     await engine.dispose()

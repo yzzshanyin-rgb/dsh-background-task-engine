@@ -133,15 +133,40 @@ export function describeNextOccurrence(timeZone, rrule, now = new Date()) {
     if (!isValidTimeZone(zone) || [year, month, day, hour, minute].some((value) => !Number.isFinite(value))) {
         return undefined;
     }
-    let instant = zonedWallClockToInstant(zone, { year, month, day, hour, minute });
-    const weekly = /FREQ=WEEKLY/.test(rrule);
-    if (instant.getTime() < now.getTime()) {
-        const stepDays = weekly ? 7 : 1;
-        while (instant.getTime() < now.getTime()) {
-            const moved = new Date(instant.getTime() + stepDays * 86_400_000);
-            const parts = zonedParts(zone, moved);
-            instant = zonedWallClockToInstant(zone, { ...parts, hour, minute });
-        }
+    const rule = /^RRULE:(.+)$/m.exec(rrule)?.[1]?.trim();
+    if (!rule)
+        return undefined;
+    const fields = new Map(rule.split(';').map(part => part.split('=', 2)));
+    const weekly = fields.get('FREQ') === 'WEEKLY';
+    if (!weekly && fields.get('FREQ') !== 'DAILY')
+        return undefined;
+    if ([...fields.keys()].some(key => !['FREQ', 'INTERVAL', 'BYDAY'].includes(key)))
+        return undefined;
+    const anchor = new Date(Date.UTC(year, month - 1, day));
+    const byDay = fields.get('BYDAY');
+    if (byDay && (!weekly || byDay !== DAY_CODES[anchor.getUTCDay()]))
+        return undefined;
+    const interval = Number(fields.get('INTERVAL') ?? 1);
+    if (!Number.isSafeInteger(interval) || interval < 1 || interval > 366)
+        return undefined;
+    const stepDays = interval * (weekly ? 7 : 1);
+    const nowLocal = zonedParts(zone, now);
+    const today = Date.UTC(nowLocal.year, nowLocal.month - 1, nowLocal.day);
+    const stepMs = stepDays * 86_400_000;
+    const elapsed = Math.max(0, Math.floor((today - anchor.getTime()) / stepMs));
+    function atOffset(step) {
+        const date = new Date(anchor.getTime() + step * stepMs);
+        return zonedWallClockToInstant(zone, { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1,
+            day: date.getUTCDate(), hour, minute });
+    }
+    let instant;
+    try {
+        instant = atOffset(elapsed);
+        if (instant.getTime() < now.getTime())
+            instant = atOffset(elapsed + 1);
+    }
+    catch {
+        return undefined;
     }
     return `${instant.toISOString()}（${zone} 当地时间 ${pad(hour)}:${pad(minute)}）`;
 }

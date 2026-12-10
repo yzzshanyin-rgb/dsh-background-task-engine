@@ -105,6 +105,7 @@ export function sanitizeMessage(input: string, maxLength = 800): string {
     /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|execution[_-]?token|token|secret|password|authorization|bearer)\b(\s*[:=]\s*|\s+)("[^"\n]*"|'[^'\n]*'|\S+)/gi,
     (_m, key: string) => `${key}: [redacted]`,
   )
+  text = text.replace(/\bexec_[A-Za-z0-9_-]+_\d+_[a-f0-9]{32}\b/gi, '[redacted]')
   // Redact absolute POSIX paths (home dirs, app bundles, node_modules).
   text = text.replace(/\/(?:Users|home|Applications|private|var|opt|usr|tmp|srv|root|System|nix|mnt|etc|run|Volumes)\/[^\s"'`)]*/g, '<path>')
   text = text.replace(/\b[A-Za-z]:\\[^\s"'`)]*/g, '<path>')

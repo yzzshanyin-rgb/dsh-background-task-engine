@@ -234,7 +234,7 @@ interface Harness {
 function mountClient(
   form: FakeForm,
   served: string[],
-  options: { fetchImpl?: (url: string, init?: unknown) => Promise<unknown>; session?: string; clipboard?: (text: string) => Promise<void>; sessionStorage?: Map<string, string> } = {},
+  options: { language?: string; confirm?: (message: string) => boolean; fetchImpl?: (url: string, init?: unknown) => Promise<unknown>; session?: string; clipboard?: (text: string) => Promise<void>; sessionStorage?: Map<string, string> } = {},
 ): Harness {
   const source = readFileSync(CLIENT_ENTRY, 'utf8')
   const { React, render } = createReact()
@@ -244,6 +244,7 @@ function mountClient(
   if (options.session !== undefined) storage.set('dsh-background-task-engine:session', options.session)
   const windowStub = {
     crypto: globalThis.crypto,
+    confirm: options.confirm ?? (() => true),
     sessionStorage: options.sessionStorage ? {
       getItem: (key: string) => options.sessionStorage?.get(key) ?? null,
       setItem: (key: string, value: string) => options.sessionStorage?.set(key, value),
@@ -255,7 +256,7 @@ function mountClient(
       },
     },
     location: { search: '', hash: '' },
-    navigator: { clipboard: options.clipboard ? { writeText: options.clipboard } : undefined },
+    navigator: { language: options.language, clipboard: options.clipboard ? { writeText: options.clipboard } : undefined },
     localStorage: {
       getItem: (key: string) => (storage.has(key) ? storage.get(key)! : null),
       setItem: (key: string, value: string) => storage.set(key, value),
@@ -594,7 +595,7 @@ function fakePopover() {
 
 function toggleBoard(tree: TreeNode | null, open: boolean): void {
   const chip = findAll(tree, (node) => node.props.className === 'dbte-chip')[0]!
-  const panel = findAll(tree, (node) => node.props.popover === 'auto')[0]!
+  const panel = findAll(tree, (node) => typeof node.props.popover === 'string')[0]!
   expect(chip.props.popoverTarget).toBe(panel.props.id)
   const ref = panel.props.ref as { current: ReturnType<typeof fakePopover> }
   ref.current.toggle(open)
@@ -851,7 +852,7 @@ describe('task board', () => {
     expect(close).toHaveLength(1)
     expect(close[0]!.props['aria-label']).toBe('收起任务看板')
 
-    const panel = findAll(opened, (node) => node.props.popover === 'auto')[0]!
+    const panel = findAll(opened, (node) => typeof node.props.popover === 'string')[0]!
     const ref = panel.props.ref as { current: ReturnType<typeof fakePopover> }
     ;(close[0]!.props.onClick as () => void)()
     expect(ref.current.matches()).toBe(false)
@@ -897,6 +898,76 @@ describe('task board', () => {
     // It must not be rendered as a standing wall of text next to the list.
     const body = findAll(opened, (node) => node.props.className === 'dbte-board-body')[0]!
     expect(descendantOf(footer[0]!, body)).toBe(false)
+  })
+})
+
+describe('TOP3 task center client', () => {
+  it('retains an edited draft when the server rejects its revision and asks before discarding it', async () => {
+    const logged: Array<Record<string, unknown>> = []
+    const confirm = vi.fn(() => false)
+    const task = { taskId: 'tsk_edit_center', title: '初始名称', revision: 1, status: 'active',
+      steps: [{ stepId: 'step_center', title: '步骤一', required: true, instruction: '核对模板' }] }
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001', confirm,
+      fetchImpl: async (url, init) => {
+        if (url.includes('/task-edit?')) return jsonResponse({ task, stepLimit: 10 })
+        if (url.includes('/task?')) return jsonResponse({ task, schedule: null, runs: [] })
+        if (url.endsWith('/action')) {
+          logged.push(JSON.parse((init as { body: string }).body))
+          return jsonResponse({ error: { code: 'TASK_REVISION_CONFLICT', message: '版本冲突' } }, 400)
+        }
+        return jsonResponse({ items: [{ ...BOARD_FIXTURE.items[0], taskId: task.taskId, title: task.title }] })
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    const named = (tree: TreeNode | null, label: string) =>
+      findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]!
+    const click = (node: TreeNode) => (node.props.onClick as () => void)()
+    toggleBoard(await render(), true)
+    click(findAll(await render(), node => node.props['data-task-id'] === task.taskId)[0]!)
+    click(named(await render(), '编辑'))
+    const input = findAll(await render(), node => node.type === 'input' && node.props.value === task.title)[0]!
+    ;(input.props.onChange as (event: unknown) => void)({ target: { value: '保留的新名称' } })
+    const form = findAll(await render(), node => node.type === 'form' && node.props['aria-label'] === '编辑任务')[0]!
+    await (form.props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault() {} })
+    const failed = await render()
+    expect(textOf(failed)).toContain('版本冲突')
+    expect(findAll(failed, node => node.props.value === '保留的新名称')).toHaveLength(1)
+    expect(logged[0]).toMatchObject({ action: 'update-task', expectedRevision: 1, title: '保留的新名称',
+      steps: [{ stepId: 'step_center', instruction: '核对模板' }] })
+    click(named(failed, '返回'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(findAll(await render(), node => node.props.value === '保留的新名称')).toHaveLength(1)
+  })
+
+  it('renders English overview and opens history filtered to today in the same time zone', async () => {
+    const urls: string[] = []
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001', language: 'en-US',
+      fetchImpl: async (url) => {
+        urls.push(url)
+        if (url.includes('/overview?')) return jsonResponse({ counts: {
+          attention: 0, running: 0, queued: 0, succeeded: 2, failed: 0, enabledTasks: 1, schedules: 0,
+        } })
+        return jsonResponse({ items: [] })
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    const click = (tree: TreeNode | null, label: string) => {
+      const node = findAll(tree, candidate => candidate.type === 'button' && textOf(candidate) === label)[0]!
+      ;(node.props.onClick as () => void)()
+    }
+    toggleBoard(await render(), true)
+    click(await render(), 'Overview')
+    click(await render(), 'Succeeded today · 2')
+    expect(textOf(await render())).toContain('No matching runs.')
+    const overview = new URL(urls.find(url => url.includes('/overview?'))!, 'http://localhost')
+    const history = new URL(urls.find(url => url.includes('/runs?'))!, 'http://localhost')
+    expect(history.searchParams.get('timeZone')).toBe(overview.searchParams.get('timeZone'))
+    expect(history.searchParams.get('day')).toBe('today')
+    expect(history.searchParams.get('status')).toBe('succeeded')
   })
 })
 

@@ -14,19 +14,27 @@ import type { AuditTrail } from './audit.js';
 import { type ScheduleAdapter, type TimingInput } from './schedule-adapter.js';
 import type { ScheduleLedger } from './schedule-ledger.js';
 import type { ScheduleOpRecord } from '../domain/records.js';
-declare const stepInputSchema: z.ZodObject<{
+export declare const taskStepInputSchema: z.ZodObject<{
+    stepId: z.ZodOptional<z.ZodString>;
+    retryPolicy: z.ZodOptional<z.ZodEnum<{
+        safe_retry: "safe_retry";
+        verify_before_retry: "verify_before_retry";
+        manual_only: "manual_only";
+    }>>;
     title: z.ZodString;
     instruction: z.ZodString;
     completionCriteria: z.ZodOptional<z.ZodString>;
     required: z.ZodOptional<z.ZodBoolean>;
 }, z.core.$strip>;
-export type StepInput = z.infer<typeof stepInputSchema>;
+export type StepInput = z.infer<typeof taskStepInputSchema>;
 export interface CreateTaskInput {
     sessionId: string;
     title?: string;
     description?: string;
     steps?: StepInput[];
     copyFromTaskId?: string;
+    requestId?: string;
+    tags?: string[];
 }
 export interface UpdateTaskInput {
     sessionId: string;
@@ -36,6 +44,9 @@ export interface UpdateTaskInput {
     description?: string;
     steps?: StepInput[];
     status?: 'active' | 'paused';
+    tags?: string[];
+    favorite?: boolean;
+    expectedStatus?: TaskStatus;
 }
 export interface ListTasksInput {
     sessionId: string;
@@ -43,6 +54,11 @@ export interface ListTasksInput {
     query?: string;
     limit?: number;
     cursor?: string;
+    favorite?: boolean;
+    tag?: string;
+    schedule?: 'any' | 'none' | 'active' | 'paused';
+    runStatus?: string;
+    sort?: 'updated' | 'created' | 'last-run' | 'name' | 'next';
 }
 export interface TaskSummaryRow {
     taskId: string;
@@ -50,6 +66,10 @@ export interface TaskSummaryRow {
     status: TaskStatus;
     revision: number;
     stepCount: number;
+    description?: string;
+    favorite: boolean;
+    tags: string[];
+    createdAt: string;
     updatedAt: string;
     schedule: {
         scheduleId: string;
@@ -68,6 +88,7 @@ export interface TaskSummaryRow {
         latestSuccess: RunRecord | null;
     };
 }
+export declare function normalizeTaskTags(input: string[]): string[];
 export declare class TaskService {
     private readonly repo;
     private readonly config;
@@ -100,9 +121,11 @@ export declare class TaskService {
         expectedRevision: number;
     }): Promise<TaskRecord>;
     private archiveTask;
+    private checkScheduleRevision;
     scheduleCreate(input: {
         sessionId: string;
         taskId: string;
+        expectedRevision?: number;
         timing: TimingInput;
     }): Promise<TaskRecord & {
         scheduleId: string;
@@ -111,12 +134,14 @@ export declare class TaskService {
     scheduleUpdate(input: {
         sessionId: string;
         taskId: string;
+        expectedRevision?: number;
         timing: TimingInput;
     }): Promise<TaskRecord>;
     private updateSchedule;
     scheduleSetActive(input: {
         sessionId: string;
         taskId: string;
+        expectedRevision?: number;
         active: boolean;
     }): Promise<{
         task: TaskRecord;
@@ -126,6 +151,7 @@ export declare class TaskService {
     scheduleDelete(input: {
         sessionId: string;
         taskId: string;
+        expectedRevision?: number;
     }): Promise<{
         task: TaskRecord;
         alreadyGone: boolean;
@@ -471,4 +497,3 @@ export declare class TaskService {
         deliveredAt?: string;
     }>;
 }
-export {};

@@ -1,0 +1,198 @@
+import type { TaskEngine } from './engine.js';
+export declare function createBoardTask(engine: TaskEngine, sessionId: string, body: unknown): Promise<{
+    taskId: string;
+    title: string;
+    status: "active" | "paused" | "archived";
+    revision: number;
+    ownerSessionId: string;
+    steps: {
+        stepId: string;
+        title: string;
+        instruction: string;
+        order: number;
+        required: boolean;
+        completionCriteria?: string | undefined;
+        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
+    }[];
+    createdAt: string;
+    updatedAt: string;
+    schemaVersion: number;
+    description?: string | undefined;
+    favorite?: boolean | undefined;
+    tags?: string[] | undefined;
+    boardCreation?: {
+        requestId: string;
+        fingerprint: string;
+    } | undefined;
+    scheduleRef?: {
+        scheduleId: string;
+        timingKind: string;
+        timing: Record<string, unknown>;
+        state: "active" | "paused" | "unlinked";
+        title: string;
+        createdAt: string;
+        updatedAt: string;
+        lastError?: string | undefined;
+        nextRunAt?: string | undefined;
+        timeZone?: string | undefined;
+    } | undefined;
+}>;
+export declare function editBoardTask(engine: TaskEngine, sessionId: string, taskId: string, action: 'update-task' | 'copy-task' | 'set-tags' | 'set-favorite', body: Record<string, unknown>): Promise<{
+    taskId: string;
+    title: string;
+    status: "active" | "paused" | "archived";
+    revision: number;
+    ownerSessionId: string;
+    steps: {
+        stepId: string;
+        title: string;
+        instruction: string;
+        order: number;
+        required: boolean;
+        completionCriteria?: string | undefined;
+        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
+    }[];
+    createdAt: string;
+    updatedAt: string;
+    schemaVersion: number;
+    description?: string | undefined;
+    favorite?: boolean | undefined;
+    tags?: string[] | undefined;
+    boardCreation?: {
+        requestId: string;
+        fingerprint: string;
+    } | undefined;
+    scheduleRef?: {
+        scheduleId: string;
+        timingKind: string;
+        timing: Record<string, unknown>;
+        state: "active" | "paused" | "unlinked";
+        title: string;
+        createdAt: string;
+        updatedAt: string;
+        lastError?: string | undefined;
+        nextRunAt?: string | undefined;
+        timeZone?: string | undefined;
+    } | undefined;
+}>;
+export declare function applyBatch(engine: TaskEngine, sessionId: string, value: unknown): Promise<{
+    items: ({
+        taskId: string;
+        success: boolean;
+        revision: number;
+        status: "active" | "paused" | "archived";
+        error?: undefined;
+    } | {
+        taskId: string;
+        success: boolean;
+        error: import("../errors.js").TaskErrorPayload;
+        revision?: undefined;
+        status?: undefined;
+    })[];
+}>;
+export declare function configureBoardSchedule(engine: TaskEngine, sessionId: string, taskId: string, body: Record<string, unknown>): Promise<{
+    taskId: string;
+    revision: number;
+    scheduleId: string | null;
+    nextRunAt?: undefined;
+} | {
+    nextRunAt: string | null;
+    taskId?: undefined;
+    revision?: undefined;
+    scheduleId?: undefined;
+}>;
+export declare function boardOverview(engine: TaskEngine, sessionId: string, timeZone: string, now?: Date): {
+    counts: {
+        running: number;
+        queued: number;
+        attention: number;
+        succeeded: number;
+        failed: number;
+        enabledTasks: number;
+        schedules: number;
+    };
+    timeZone: string;
+    hasActiveRuns: boolean;
+    boardRefreshSeconds: number;
+};
+export declare function boardRuns(engine: TaskEngine, sessionId: string, params: URLSearchParams, limit: number, now?: Date): {
+    items: {
+        runId: string;
+        taskId: string;
+        title: string;
+        startedAt: string;
+        finishedAt: string | null;
+        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+        taskRevision: number;
+        triggerType: "manual" | "schedule";
+        resumesRunId: string | null;
+        progress: number;
+    }[];
+    total: number;
+    nextCursor: string | null;
+    hasActiveRuns: boolean;
+    boardRefreshSeconds: number;
+};
+export declare function boardAttention(engine: TaskEngine, sessionId: string, limit: number, cursor?: string): {
+    items: {
+        itemId: string;
+        runId: string | null;
+        taskId: string | null;
+        title: string;
+        reason: string;
+        status: string;
+        enteredAt: string;
+        detail: string | null;
+        recoveryRunId?: string | null;
+        primaryAction: string;
+        canAcknowledge?: boolean;
+    }[];
+    total: number;
+    nextCursor: string | null;
+    hasActiveRuns: boolean;
+    boardRefreshSeconds: number;
+};
+export declare function boardDiagnostics(engine: TaskEngine, sessionId: string): Promise<{
+    pluginVersion: string;
+    hostVersion: null;
+    schemaVersion: number;
+    instanceId: `${string}-${string}-${string}-${string}-${string}`;
+    storageAvailable: boolean;
+    taskCount: number;
+    runCount: number;
+    activeRunCount: number;
+    suspectedRunCount: number;
+    lastRecoveryScanAt: string | null;
+    lastPruneAt: string | null;
+    integrityStatus: import("./engine.js").IntegrityStatus;
+    integrity: {
+        totalIssues: number;
+        issues: {
+            detail: string;
+            kind: "orphan-step" | "missing-task" | "missing-snapshot-step" | "index-drift" | "active-slot-drift" | "idempotency-drift" | "progress-drift" | "expired-reservation";
+            severity: "auto-fixable" | "manual";
+            runId?: string;
+            stepId?: string;
+            taskId?: string;
+        }[];
+        ok: boolean;
+        runCount: number;
+        stepCount: number;
+        taskCount: number;
+    } | null;
+    unsettledScheduleOps: number;
+    needsUserScheduleOps: number;
+    errorCode: import("../errors.js").TaskErrorCode | null;
+    capabilities: {
+        executorLivenessAvailable: boolean;
+        autoDispatchAvailable: boolean;
+        composerAvailable: boolean;
+        reason: string | undefined;
+        scheduleAvailable: boolean;
+    } | {
+        executorLivenessAvailable: boolean;
+        autoDispatchAvailable: false;
+        composerAvailable: false;
+        scheduleAvailable: boolean;
+    };
+}>;

@@ -297,6 +297,14 @@ export class TaskEngine {
     }
   }
 
+  executionDispatchIfReady() {
+    return this.execution?.capabilities() ?? { autoDispatchAvailable: false, composerAvailable: false }
+  }
+
+  integrityForSession(sessionId: string) {
+    return this.scopeIntegrity(this.diagnostics.integrity, sessionId)
+  }
+
   /** Re-verify integrity on demand (used by the status tool and the UI). */
   recheckIntegrity(sessionId?: string): IntegrityReport | null {
     if (!this.domain) return null

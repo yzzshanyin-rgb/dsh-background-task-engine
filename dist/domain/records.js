@@ -91,6 +91,12 @@ export const taskRecordSchema = z.object({
     taskId: idSchema,
     title: z.string().min(2).max(80),
     description: z.string().max(2000).optional(),
+    favorite: z.boolean().optional(),
+    tags: z.array(z.string().min(1).max(20)).max(10).optional(),
+    boardCreation: z.object({
+        requestId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/),
+        fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    }).optional(),
     status: z.enum(TASK_STATUSES),
     revision: z.number().int().min(1),
     ownerSessionId: z.string().min(1).max(128),

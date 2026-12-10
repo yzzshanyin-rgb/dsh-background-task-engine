@@ -113,6 +113,12 @@ refresh fails, the board retains and marks the previous data and backs off to
 when available. The notification view links to the relevant run or task, and
 reading a notification preserves any outstanding recovery action.
 
+The task center includes an overview, tasks, schedules, run history, pending
+work and diagnostics. Create or edit linear templates, copy them, favorite
+them and filter by tag. Bulk changes list a result for each task. A revision
+conflict preserves the form, and a schedule failure preserves the saved task
+for reconciliation.
+
 The local board currently supports copying the execution instruction. Enabling
 automatic delivery also requires a verified host adapter that binds each
 request to its authorized session. See the [TOP1 acceptance record](docs/TOP1-ACCEPTANCE.md).

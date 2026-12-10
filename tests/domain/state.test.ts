@@ -297,3 +297,13 @@ describe('run health', () => {
     )
   })
 })
+
+it('keeps unverified legacy activity visibly suspected until a newer heartbeat arrives', () => {
+  const now = new Date('2026-12-10T00:00:00.000Z')
+  const limits = { timeoutMinutes: 60, staleMinutes: 30 }
+  const row = { status: 'running' as const, startedAt: '2026-12-09T23:25:00.000Z',
+    staleDetectedAt: now.toISOString() }
+  expect(runHealth(row, now, limits).health).toBe('suspected_stale')
+  const then = new Date(now.getTime() + 1)
+  expect(runHealth({ ...row, lastHeartbeatAt: then.toISOString() }, then, limits).health).toBe('normal')
+})

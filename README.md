@@ -107,6 +107,8 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 
 本机看板路由缺少可验证的逐请求宿主会话授权，当前使用复制指令路径。开启自动投递配置仍需宿主提供经过验证的投递适配；详情见 [TOP1 验收记录](docs/TOP1-ACCEPTANCE.md)。
 
+任务管理中心还提供「概览」「定时计划」「运行历史」「待处理」和「引擎诊断」。在任务列表可新建、搜索、按标签筛选或收藏；在详情可编辑、复制和管理定时。保存查验任务版本，遇到版本冲突会保留表单输入。批量操作逐项返回结果。定时保存失败时，已创建的任务仍可在详情和定时台账中查看。
+
 看板数据来自插件自己的宿主路由 `/dsh-background-task/api/*`，按当前会话过滤；插件不提供会话枚举接口，
 也不会用别的会话去查数据。会话取自插槽参数/启动清单/地址栏，都取不到时会请你粘贴一次 Session ID。
 
@@ -337,7 +339,7 @@ V1.2.3 的清理是**插件启动时执行的分批清理**（每批 200 条，�
 | `TASK_SCHEDULE_UNAVAILABLE` | 未挂载 `ctx.schedule` | 定时是可选能力，手动执行不受影响 |
 | 插件行未激活：*cannot get property "…" without inject* | 以属性方式读取了可选服务 | 可选服务应通过 `ctx.get` 解析 |
 | `TASK_REVISION_CONFLICT` | 两次修改竞争 | 先 `task_get`，再用最新 `revision` 重试 |
-| 重启后运行变成 `interrupted` | 宿主中途停止，且不会自动重启 | 若某步骤可能有副作用，带 `confirmation` 调用 `task_resume` |
+| 重启后运行变成 `interrupted` | 宿主中途停止，且不会自动重启 | 在原运行核验是否停止，再查看恢复计划并核对副作用 |
 | 安装被拒：*dsh.bundle.patch must be a file path* | 清单用了扁平写法 | 改用 `"dsh": { "bundle": { "patch": "./cordis.patch.yml" } }` |
 | 运行被标记「疑似失联」但进程还在 | 长步骤没有上报心跳 | 在步骤之间调用 `task_run_heartbeat`，或把 `staleRunAfterMinutes` 调大 |
 | 定时任务在跨日时早/晚一天触发 | 旧版本用 UTC 日期拼墙上时间 | 1.2.0 已改为按目标时区的本地日期生成 DTSTART；确认 `timeZone` 是合法 IANA 名 |

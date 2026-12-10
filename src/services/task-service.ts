@@ -6,11 +6,13 @@
  * entry point takes the caller SessionId and verifies ownership first.
  */
 
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { sanitizeMessage, TaskEngineError } from '../errors.js'
 import type { EngineConfig } from '../config.js'
 import {
   SCHEMA_VERSION,
+  RETRY_POLICIES,
   type RunRecord,
   type ScheduleRef,
   type ScheduleTest,
@@ -29,14 +31,16 @@ import { describeNextRun, describeTiming, toHostTiming, type ScheduleAdapter, ty
 import type { ScheduleLedger } from './schedule-ledger.js'
 import type { ScheduleOpRecord } from '../domain/records.js'
 
-const stepInputSchema = z.object({
+export const taskStepInputSchema = z.object({
+  stepId: z.string().min(4).max(64).optional(),
+  retryPolicy: z.enum(RETRY_POLICIES).optional(),
   title: z.string().trim().min(1, '步骤标题不能为空').max(120),
   instruction: z.string().trim().min(1, '步骤 instruction 不能为空').max(8000),
-  completionCriteria: z.string().trim().max(2000).optional(),
+  completionCriteria: z.string().trim().max(4000).optional(),
   required: z.boolean().optional(),
 })
 
-export type StepInput = z.infer<typeof stepInputSchema>
+export type StepInput = z.infer<typeof taskStepInputSchema>
 
 export interface CreateTaskInput {
   sessionId: string
@@ -44,6 +48,8 @@ export interface CreateTaskInput {
   description?: string
   steps?: StepInput[]
   copyFromTaskId?: string
+  requestId?: string
+  tags?: string[]
 }
 
 export interface UpdateTaskInput {
@@ -54,6 +60,9 @@ export interface UpdateTaskInput {
   description?: string
   steps?: StepInput[]
   status?: 'active' | 'paused'
+  tags?: string[]
+  favorite?: boolean
+  expectedStatus?: TaskStatus
 }
 
 export interface ListTasksInput {
@@ -62,6 +71,11 @@ export interface ListTasksInput {
   query?: string
   limit?: number
   cursor?: string
+  favorite?: boolean
+  tag?: string
+  schedule?: 'any' | 'none' | 'active' | 'paused'
+  runStatus?: string
+  sort?: 'updated' | 'created' | 'last-run' | 'name' | 'next'
 }
 
 export interface TaskSummaryRow {
@@ -70,10 +84,27 @@ export interface TaskSummaryRow {
   status: TaskStatus
   revision: number
   stepCount: number
+  description?: string
+  favorite: boolean
+  tags: string[]
+  createdAt: string
   updatedAt: string
   schedule: { scheduleId: string; state: ScheduleRef['state']; timing: string } | null
   lastRun: { runId: string; status: string; startedAt: string } | null
   board?: { ref: ScheduleRef | undefined; lastRun: RunRecord | null; latestScheduled: RunRecord | null; latestSuccess: RunRecord | null }
+}
+
+export function normalizeTaskTags(input: string[]): string[] {
+  const tags = new Map<string, string>()
+  for (const value of input) {
+    const tag = value.trim()
+    if (!tag) continue
+    if (tag.length > 20) throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '标签最多 20 个字符。')
+    const key = tag.toLowerCase()
+    if (!tags.has(key)) tags.set(key, tag)
+  }
+  if (tags.size > 10) throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '每个任务最多 10 个标签。')
+  return [...tags.values()]
 }
 
 export class TaskService {
@@ -95,6 +126,22 @@ export class TaskService {
 
   private async createTask(input: CreateTaskInput): Promise<TaskRecord> {
     const owner = input.sessionId
+    const tags = input.tags === undefined ? undefined : normalizeTaskTags(input.tags)
+    const request = input.requestId ? {
+      requestId: input.requestId,
+      fingerprint: createHash('sha256').update(JSON.stringify([
+        input.title, input.description, input.steps, input.copyFromTaskId, tags,
+      ])).digest('hex'),
+    } : undefined
+    if (request) {
+      const existing = this.repo.listTasksByOwner(owner).find(task => task.boardCreation?.requestId === request.requestId)
+      if (existing) {
+        if (existing.boardCreation?.fingerprint !== request.fingerprint) {
+          throw new TaskEngineError('TASK_REQUEST_CONFLICT', '此请求已用于另一份任务。')
+        }
+        return existing
+      }
+    }
     let source: TaskRecord | undefined
     if (input.copyFromTaskId) {
       source = this.repo.requireOwnedTask(input.copyFromTaskId, owner)
@@ -104,9 +151,9 @@ export class TaskService {
     if (!rawSteps || rawSteps.length === 0) {
       throw new TaskEngineError('TASK_INVALID_STEPS', '任务至少需要 1 个步骤')
     }
-    const steps = this.normaliseSteps(rawSteps)
+    const steps = this.normaliseSteps(rawSteps, undefined, rawSteps === source?.steps)
 
-    const title = (input.title ?? (source ? `${source.title} (副本)` : '')).trim()
+    const title = (input.title ?? (source ? `${source.title.slice(0, 75)} (副本)` : '')).trim()
     if (title.length < 2 || title.length > 80) {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '任务标题长度必须为 2–80 个字符')
     }
@@ -131,6 +178,8 @@ export class TaskService {
       createdAt: stamp,
       updatedAt: stamp,
       schemaVersion: SCHEMA_VERSION,
+      tags: tags ?? source?.tags,
+      boardCreation: request,
     }
     if (description) record.description = description
 
@@ -146,7 +195,7 @@ export class TaskService {
     return stored
   }
 
-  private normaliseSteps(rawSteps: StepInput[]): StepDefinition[] {
+  private normaliseSteps(rawSteps: StepInput[], existing?: StepDefinition[], copying = false): StepDefinition[] {
     if (!Array.isArray(rawSteps)) {
       throw new TaskEngineError('TASK_INVALID_STEPS', 'steps 必须是数组')
     }
@@ -158,7 +207,7 @@ export class TaskService {
     }
     const parsed: StepInput[] = []
     for (const [index, candidate] of rawSteps.entries()) {
-      const result = stepInputSchema.safeParse(candidate)
+      const result = taskStepInputSchema.safeParse(candidate)
       if (!result.success) {
         const issue = result.error.issues[0]
         throw new TaskEngineError(
@@ -170,17 +219,31 @@ export class TaskService {
     }
     const seen = new Set<string>()
     const steps: StepDefinition[] = parsed.map((step, index) => {
-      let stepId = newStepId()
+      const prior = existing && (step.stepId !== undefined
+        ? existing.find(candidate => candidate.stepId === step.stepId)
+        : existing.find(candidate => !seen.has(candidate.stepId) && candidate.title === step.title
+          && candidate.instruction === step.instruction && candidate.required === (step.required !== false)
+          && (candidate.completionCriteria ?? '') === (step.completionCriteria ?? '')))
+      if (existing && step.stepId !== undefined && (!prior || seen.has(step.stepId))) {
+        throw new TaskEngineError('TASK_INVALID_STEPS', '步骤 ID 无效、重复或不属于此任务。')
+      }
+      if (!copying && (step.completionCriteria?.length ?? 0) > 2000 && prior?.completionCriteria !== step.completionCriteria) {
+        throw new TaskEngineError('TASK_INVALID_STEPS', '新增或修改的完成条件最多 2,000 个字符。')
+      }
+      let stepId = prior?.stepId ?? newStepId()
       while (seen.has(stepId)) stepId = newStepId()
       seen.add(stepId)
       const definition: StepDefinition = {
+        ...prior,
         stepId,
         title: step.title,
         instruction: step.instruction,
         order: index + 1,
-        required: step.required !== false,
+        required: step.required ?? prior?.required ?? true,
+        retryPolicy: prior?.retryPolicy ?? step.retryPolicy,
       }
       if (step.completionCriteria) definition.completionCriteria = step.completionCriteria
+      else if (step.completionCriteria === '' || !prior) delete definition.completionCriteria
       return definition
     })
     if (steps.length === 0) {
@@ -203,20 +266,55 @@ export class TaskService {
         return (
           task.title.toLowerCase().includes(query) ||
           (task.description ?? '').toLowerCase().includes(query) ||
+          task.tags?.some(tag => tag.toLowerCase().includes(query)) ||
           task.taskId === input.query?.trim()
         )
       })
-      .sort((a, b) => compareDesc(a.updatedAt, a.taskId, b.updatedAt, b.taskId))
+      .filter(task => !board || (
+        (input.favorite === undefined || Boolean(task.favorite) === input.favorite)
+        && (!input.tag || task.tags?.some(tag => tag.toLowerCase() === input.tag?.toLowerCase()))
+        && (!input.schedule || (input.schedule === 'any' ? !!task.scheduleRef
+          : input.schedule === 'none' ? !task.scheduleRef : task.scheduleRef?.state === input.schedule))
+      ))
 
-    const page = paginate(filtered, {
-      limit: input.limit ?? 20,
-      cursor: decodeCursor(input.cursor),
-      tsOf: (task) => task.updatedAt,
-      idOf: (task) => task.taskId,
-    })
+    const needRunsForSort = board && (input.runStatus !== undefined || input.sort === 'last-run')
+    const candidateRuns = needRunsForSort ? this.latestBoardRuns(owner, filtered.map(task => ({
+      taskId: task.taskId, scheduleId: task.scheduleRef?.scheduleId,
+    }))) : undefined
+    const rows = input.runStatus && candidateRuns ? filtered.filter(task => {
+      const run = candidateRuns.get(task.taskId)?.lastRun
+      return input.runStatus === 'none' ? !run : run?.status === input.runStatus
+    }) : filtered
+    const now = new Date(this.now())
+    const sort = board ? input.sort ?? 'updated' : 'updated'
+    const ascending = sort === 'name' || sort === 'next'
+    const key = (task: TaskRecord) => {
+      switch (sort) {
+        case 'name': return task.title.normalize('NFKC').toLowerCase()
+        case 'created': return task.createdAt
+        case 'last-run': return candidateRuns?.get(task.taskId)?.lastRun?.startedAt ?? ''
+        case 'next': {
+          const ref = task.scheduleRef
+          const at = ref?.state === 'active' ? describeNextRun(ref.timing as never, now, ref.nextRunAt) : undefined
+          return at && Date.parse(at) > now.getTime() ? at : '~'
+        }
+        default: return board ? (task.favorite ? '1/' : '0/') + task.updatedAt : task.updatedAt
+      }
+    }
+    // Calculate potentially expensive calendar estimates once per task.
+    const keys = sort === 'next' ? new Map(rows.map(task => [task.taskId, key(task)])) : undefined
+    const keyOf = (task: TaskRecord) => keys?.get(task.taskId) ?? key(task)
+    const compare = ascending
+      ? (a: string, aId: string, b: string, bId: string) => a === b ? compareDesc(a, aId, b, bId) : compareDesc(b, aId, a, bId)
+      : compareDesc
+    rows.sort((a, b) => board ? compare(keyOf(a), a.taskId, keyOf(b), b.taskId)
+      : compareDesc(a.updatedAt, a.taskId, b.updatedAt, b.taskId))
+    const page = paginate(rows, { limit: input.limit ?? 20, cursor: decodeCursor(input.cursor),
+      tsOf: board ? keyOf : task => task.updatedAt, idOf: task => task.taskId, compare: ascending ? compare : undefined })
 
-    const results = this.latestBoardRuns(owner, page.items.map(task => ({ taskId: task.taskId,
-      scheduleId: board ? task.scheduleRef?.scheduleId : undefined })), board)
+    const results = candidateRuns ?? this.latestBoardRuns(owner, page.items.map(task => ({
+      taskId: task.taskId, scheduleId: board ? task.scheduleRef?.scheduleId : undefined,
+    })), board)
     const items = page.items.map(task => {
       const result = results.get(task.taskId)
       const summary = this.toSummaryRow(task, result?.lastRun ?? undefined)
@@ -234,6 +332,10 @@ export class TaskService {
       status: task.status,
       revision: task.revision,
       stepCount: task.steps.length,
+      description: task.description,
+      favorite: task.favorite ?? false,
+      tags: task.tags ?? [],
+      createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       schedule: task.scheduleRef
         ? {
@@ -278,8 +380,13 @@ export class TaskService {
       )
     }
 
+    if (input.expectedStatus && task.status !== input.expectedStatus) {
+      throw new TaskEngineError('TASK_REVISION_CONFLICT', '任务当前状态不支持该操作。')
+    }
+
     let steps: StepDefinition[] | undefined
-    if (input.steps) steps = this.normaliseSteps(input.steps)
+    if (input.steps) steps = this.normaliseSteps(input.steps, task.steps)
+    const tags = input.tags === undefined ? undefined : normalizeTaskTags(input.tags)
     const title = input.title?.trim()
     if (title !== undefined && (title.length < 2 || title.length > 80)) {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '任务标题长度必须为 2–80 个字符')
@@ -302,6 +409,8 @@ export class TaskService {
         else delete next.description
       }
       if (steps) next.steps = steps
+      if (tags !== undefined) next.tags = tags
+      if (input.favorite !== undefined) next.favorite = input.favorite
       if (status) next.status = status
       if (changeSchedule) next.scheduleRef = { ...ref, state: status, updatedAt: this.now() }
       return next
@@ -323,7 +432,8 @@ export class TaskService {
       to: String(updated.revision),
       sessionId: input.sessionId,
       source: 'task_update',
-      detail: [title !== undefined ? 'title' : '', steps ? 'steps' : '', input.status ? `status=${input.status}` : '']
+      detail: [title !== undefined ? 'title' : '', steps ? 'steps' : '', tags !== undefined ? 'tags' : '',
+        input.favorite !== undefined ? 'favorite' : '', input.status ? `status=${input.status}` : '']
         .filter(Boolean)
         .join(','),
     })
@@ -399,9 +509,21 @@ export class TaskService {
 
   // ------------------------------------------------------- schedule linkage
 
+  private checkScheduleRevision(input: { taskId: string; sessionId: string; expectedRevision?: number }) {
+    const task = this.repo.requireOwnedTask(input.taskId, input.sessionId)
+    if (input.expectedRevision !== undefined && task.revision !== input.expectedRevision) {
+      throw new TaskEngineError('TASK_REVISION_CONFLICT', '定时操作的任务版本已变化，请刷新后重试。')
+    }
+    if (input.expectedRevision !== undefined && task.status === 'archived') {
+      throw new TaskEngineError('TASK_PERMISSION_DENIED', '任务已归档，不能修改定时规则。')
+    }
+    return task
+  }
+
   async scheduleCreate(input: {
     sessionId: string
     taskId: string
+    expectedRevision?: number
     timing: TimingInput
   }): Promise<TaskRecord & { scheduleId: string }> {
     return this.ownerLock.runExclusive(input.sessionId, () => this.createSchedule(input))
@@ -410,9 +532,10 @@ export class TaskService {
   private async createSchedule(input: {
     sessionId: string
     taskId: string
+    expectedRevision?: number
     timing: TimingInput
   }): Promise<TaskRecord & { scheduleId: string }> {
-    const task = this.repo.requireOwnedTask(input.taskId, input.sessionId)
+    const task = this.checkScheduleRevision(input)
     if (task.status === 'archived') {
       throw new TaskEngineError('TASK_PERMISSION_DENIED', '任务已归档，不能创建定时规则')
     }
@@ -472,6 +595,7 @@ export class TaskService {
   async scheduleUpdate(input: {
     sessionId: string
     taskId: string
+    expectedRevision?: number
     timing: TimingInput
   }): Promise<TaskRecord> {
     return this.ownerLock.runExclusive(input.sessionId, () => this.updateSchedule(input))
@@ -480,9 +604,10 @@ export class TaskService {
   private async updateSchedule(input: {
     sessionId: string
     taskId: string
+    expectedRevision?: number
     timing: TimingInput
   }): Promise<TaskRecord> {
-    const task = this.repo.requireOwnedTask(input.taskId, input.sessionId)
+    const task = this.checkScheduleRevision(input)
     const ref = task.scheduleRef
     if (!ref) throw new TaskEngineError('TASK_SCHEDULE_FAILED', '任务尚未关联定时规则，请先 action="create"')
     if (task.status === 'archived') throw new TaskEngineError('TASK_PERMISSION_DENIED', '任务已归档，不能修改定时规则')
@@ -529,6 +654,7 @@ export class TaskService {
   async scheduleSetActive(input: {
     sessionId: string
     taskId: string
+    expectedRevision?: number
     active: boolean
   }): Promise<{ task: TaskRecord; changed: boolean }> {
     return this.ownerLock.runExclusive(input.sessionId, () => this.setScheduleActive(input))
@@ -537,9 +663,10 @@ export class TaskService {
   private async setScheduleActive(input: {
     sessionId: string
     taskId: string
+    expectedRevision?: number
     active: boolean
   }): Promise<{ task: TaskRecord; changed: boolean }> {
-    const task = this.repo.requireOwnedTask(input.taskId, input.sessionId)
+    const task = this.checkScheduleRevision(input)
     const ref = task.scheduleRef
     if (!ref) throw new TaskEngineError('TASK_SCHEDULE_FAILED', '任务尚未关联定时规则')
     const targetState = input.active ? 'active' : 'paused'
@@ -571,12 +698,12 @@ export class TaskService {
     return { task: updated, changed: true }
   }
 
-  async scheduleDelete(input: { sessionId: string; taskId: string }): Promise<{ task: TaskRecord; alreadyGone: boolean }> {
+  async scheduleDelete(input: { sessionId: string; taskId: string; expectedRevision?: number }): Promise<{ task: TaskRecord; alreadyGone: boolean }> {
     return this.ownerLock.runExclusive(input.sessionId, () => this.deleteSchedule(input))
   }
 
-  private async deleteSchedule(input: { sessionId: string; taskId: string }): Promise<{ task: TaskRecord; alreadyGone: boolean }> {
-    const task = this.repo.requireOwnedTask(input.taskId, input.sessionId)
+  private async deleteSchedule(input: { sessionId: string; taskId: string; expectedRevision?: number }): Promise<{ task: TaskRecord; alreadyGone: boolean }> {
+    const task = this.checkScheduleRevision(input)
     const ref = task.scheduleRef
     if (!ref) throw new TaskEngineError('TASK_SCHEDULE_FAILED', '任务没有关联的定时规则')
     const { result } = await this.ledger.run(

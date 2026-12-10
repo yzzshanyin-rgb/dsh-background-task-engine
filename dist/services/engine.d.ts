@@ -93,6 +93,16 @@ export declare class TaskEngine {
      * cached snapshot — so a report can be trusted as "what the store says now".
      */
     diagnosticsFor(sessionId: string): Promise<EngineDiagnostics>;
+    executionDispatchIfReady(): {
+        autoDispatchAvailable: boolean;
+        composerAvailable: boolean;
+        executorLivenessAvailable: boolean;
+        reason: string | undefined;
+    } | {
+        autoDispatchAvailable: false;
+        composerAvailable: false;
+    };
+    integrityForSession(sessionId: string): IntegrityReport | null;
     /** Re-verify integrity on demand (used by the status tool and the UI). */
     recheckIntegrity(sessionId?: string): IntegrityReport | null;
     private scopeIntegrity;
@@ -107,6 +117,12 @@ export declare const domainSchemas: {
         taskId: import("zod").ZodString;
         title: import("zod").ZodString;
         description: import("zod").ZodOptional<import("zod").ZodString>;
+        favorite: import("zod").ZodOptional<import("zod").ZodBoolean>;
+        tags: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodString>>;
+        boardCreation: import("zod").ZodOptional<import("zod").ZodObject<{
+            requestId: import("zod").ZodString;
+            fingerprint: import("zod").ZodString;
+        }, import("zod/v4/core").$strip>>;
         status: import("zod").ZodEnum<{
             active: "active";
             paused: "paused";

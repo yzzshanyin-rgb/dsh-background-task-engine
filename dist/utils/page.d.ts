@@ -31,6 +31,7 @@ export declare function paginate<T>(sorted: T[], options: {
     cursor: CursorPayload | undefined;
     tsOf: (item: T) => string;
     idOf: (item: T) => string;
+    compare?: typeof compareDesc;
 }): PageSlice<T>;
 /** Descending comparator over (timestamp, id). */
 export declare function compareDesc(aTs: string, aId: string, bTs: string, bId: string): number;

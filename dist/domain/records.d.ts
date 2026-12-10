@@ -91,6 +91,12 @@ export declare const taskRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
     title: z.ZodString;
     description: z.ZodOptional<z.ZodString>;
+    favorite: z.ZodOptional<z.ZodBoolean>;
+    tags: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    boardCreation: z.ZodOptional<z.ZodObject<{
+        requestId: z.ZodString;
+        fingerprint: z.ZodString;
+    }, z.core.$strip>>;
     status: z.ZodEnum<{
         active: "active";
         paused: "paused";

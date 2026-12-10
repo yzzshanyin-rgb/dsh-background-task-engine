@@ -264,3 +264,18 @@ manual review. A missed heartbeat, a new engine instance and plugin disposal
 preserve execution authority until a verified observation or explicit user
 decision. The internal executor adapter is tested with exact identities, but
 is not enabled in the installed host. See [TOP2 acceptance](TOP2-ACCEPTANCE.md).
+
+## 13. PRD 1.3.0 TOP3 task center
+
+The center uses the same local, same-origin WebServer route guard as the
+earlier board. Session IDs select data within the local profile. The center
+adds task CRUD views, Schedule configuration through the existing adapter,
+server-paged list and history views, a local pending queue, and diagnostic
+summaries. No server endpoint opens arbitrary file references. User-facing
+execution details render as plain text and redact execution credentials.
+
+Verified on DSH 0.2.2-rc.5 Web with an isolated real Session and JSON storage.
+Creating and deleting a native one-time rule, task consistency, overview,
+history, and diagnostics were verified through the real HTTP routes. The
+plugin context does not expose a verified runtime host-version field, so
+diagnostics leave that value unknown. See [TOP3 acceptance](TOP3-ACCEPTANCE.md).

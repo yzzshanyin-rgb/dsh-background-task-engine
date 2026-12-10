@@ -3,20 +3,19 @@
  * task_archive (PRD 4.1, 4.2, 5.2, FR-001).
  */
 import { z } from 'zod';
+import { taskStepInputSchema } from '../services/task-service.js';
 import { buildTool, out, renderGeneric, taskView, TASK_FIELDS, STEPS_ARRAY_SCHEMA, isFailure } from './shared.js';
 import { TASK_STATUSES } from '../domain/records.js';
 import { oneLine } from '../utils/text.js';
 import { shortId } from '../utils/id.js';
-const stepInput = z.object({
-    title: z.string().trim().min(1).max(120),
-    instruction: z.string().trim().min(1).max(8000),
-    completionCriteria: z.string().trim().max(2000).optional(),
-    required: z.boolean().optional(),
-});
+const stepInput = taskStepInputSchema;
 const STEP_INPUT_SCHEMA = {
     type: 'object',
     additionalProperties: false,
     properties: {
+        stepId: { type: 'string', description: '编辑时传回已有步骤 ID 可保留其恢复策略。' },
+        retryPolicy: { type: 'string', enum: ['safe_retry', 'verify_before_retry', 'manual_only'],
+            description: '新步骤的恢复策略，已有步骤保留原策略。' },
         title: { type: 'string', description: '步骤名称，1–120 字符。' },
         instruction: { type: 'string', description: 'Agent 应完成的明确指令，1–8000 字符。' },
         completionCriteria: { type: 'string', description: '可检查的完成标准；报告 completed 前必须满足。' },

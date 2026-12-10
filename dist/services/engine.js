@@ -234,6 +234,12 @@ export class TaskEngine {
             needsUserScheduleOps: needsUser,
         };
     }
+    executionDispatchIfReady() {
+        return this.execution?.capabilities() ?? { autoDispatchAvailable: false, composerAvailable: false };
+    }
+    integrityForSession(sessionId) {
+        return this.scopeIntegrity(this.diagnostics.integrity, sessionId);
+    }
     /** Re-verify integrity on demand (used by the status tool and the UI). */
     recheckIntegrity(sessionId) {
         if (!this.domain)

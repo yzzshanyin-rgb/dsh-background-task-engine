@@ -57,7 +57,7 @@ export function describeNextRun(timing, now = new Date(), anchor) {
     if (value.kind === 'rrule') {
         const rule = String(value.rrule ?? '');
         const zone = /TZID=([^:\n]+)/.exec(rule)?.[1] ?? DEFAULT_TIME_ZONE;
-        return describeNextOccurrence(zone, rule, now);
+        return describeNextOccurrence(zone, rule, now)?.split('（', 1)[0];
     }
     if (value.kind === 'cron') {
         const cron = value.cron;
@@ -169,6 +169,12 @@ export function toHostTiming(input, now = new Date()) {
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'cron 表达式必须是 5 段（分 时 日 月 周）');
             }
             const timeZone = requireTimeZone(input.timeZone);
+            try {
+                CronExpressionParser.parse(expression, { currentDate: now, tz: timeZone });
+            }
+            catch {
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'Cron 表达式的字段或范围无效。');
+            }
             return { kind: 'cron', cron: { expression, time_zone: timeZone } };
         }
         case 'daily': {

@@ -127,7 +127,11 @@ export function runHealth(run, now, limits) {
             needsConfirmation: false,
         };
     }
-    const lastSignal = run.lastHeartbeatAt ?? run.staleDetectedAt;
+    if (run.staleDetectedAt && (!run.lastHeartbeatAt || run.staleDetectedAt >= run.lastHeartbeatAt)) {
+        return { health: 'suspected_stale', reasons: ['健康检查发现执行方无近期活动，等待核验。'],
+            resumable: false, needsConfirmation: true };
+    }
+    const lastSignal = run.lastHeartbeatAt;
     if (lastSignal !== undefined) {
         const silentMinutes = (now.getTime() - Date.parse(lastSignal)) / MINUTE_MS;
         if (Number.isFinite(silentMinutes) && silentMinutes > limits.staleMinutes) {

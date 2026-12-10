@@ -16,10 +16,11 @@
  *     produced by the services; the client only formats them.
  */
 import { isIP } from 'node:net';
-import { TaskEngineError, toErrorPayload } from '../errors.js';
+import { sanitizeMessage, TaskEngineError, toErrorPayload } from '../errors.js';
 import { HEALTH_LABELS, runHealth } from '../domain/state.js';
 import { describeNextRun } from './schedule-adapter.js';
-import { livenessDecisions } from '../domain/records.js';
+import { RUN_STATUSES, livenessDecisions } from '../domain/records.js';
+import { applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns, configureBoardSchedule, createBoardTask, editBoardTask } from './board-center.js';
 export const ROUTE_PREFIX = '/dsh-background-task/api';
 const BOARD_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -118,6 +119,19 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
             await handler(req, res);
         };
         const routes = [
+            { path: `${ROUTE_PREFIX}/overview`, handler: centerRead(engine, (active, session, q) => boardOverview(active, session, q.get('timeZone') ?? 'UTC')) },
+            { path: `${ROUTE_PREFIX}/runs`, handler: centerRead(engine, (active, session, q) => boardRuns(active, session, q, clampLimit(q.get('limit'), 20, 50))) },
+            { path: `${ROUTE_PREFIX}/diagnostics`, handler: centerRead(engine, (active, session) => boardDiagnostics(active, session), false) },
+            { path: `${ROUTE_PREFIX}/task-edit`, handler: centerRead(engine, (active, session, q) => {
+                    const task = active.repository.requireOwnedTask(requireParam(q.get('taskId'), 'taskId'), session);
+                    const { boardCreation: _receipt, ownerSessionId: _owner, ...definition } = task;
+                    return { task: definition, stepLimit: active.config.maxStepsPerTask.get(), scheduleAvailable: active.scheduleAdapter.available };
+                }) },
+            { path: `${ROUTE_PREFIX}/task-create`, handler: centerWrite(engine, async (active, session, body) => {
+                    const { taskId, revision } = await createBoardTask(active, session, body);
+                    return { taskId, revision };
+                }, 640 * 1024) },
+            { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, applyBatch) },
             { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
             { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
             { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
@@ -149,6 +163,29 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
     });
 }
 // ---------------------------------------------------------------- routes
+function centerRead(engine, read, requireReady = true) {
+    return async (req, res) => handle(res, async () => {
+        const params = query(req);
+        const session = requireSession(params.get('session'));
+        const active = engine();
+        if (requireReady)
+            await active.waitReady();
+        else
+            await active.waitReady().catch(() => undefined);
+        return read(active, session, params);
+    });
+}
+function centerWrite(engine, write, maxBytes) {
+    return async (req, res) => handle(res, async () => {
+        if (req.method !== 'POST')
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST');
+        const body = await readBody(req, maxBytes);
+        const session = requireSession(typeof body.session === 'string' ? body.session : undefined);
+        const active = engine();
+        await active.waitReady();
+        return write(active, session, body);
+    });
+}
 function statusRoute(engine, binding) {
     return async (req, res) => {
         await handle(res, async () => {
@@ -157,6 +194,7 @@ function statusRoute(engine, binding) {
             const diagnostics = await active.diagnosticsFor(session);
             return {
                 storageAvailable: diagnostics.storageAvailable,
+                stepLimit: active.config.maxStepsPerTask.get(),
                 scheduleAvailable: diagnostics.scheduleAvailable,
                 activeRunCount: diagnostics.activeRunCount,
                 blockedRunCount: diagnostics.blockedRunCount,
@@ -190,11 +228,21 @@ function tasksRoute(engine) {
             const q = query(req);
             const session = requireSession(q.get('session'));
             const active = engine();
+            await active.waitReady();
+            const sort = q.get('sort');
+            const schedule = q.get('schedule');
+            const runStatus = q.get('runStatus');
+            const favorite = q.get('favorite');
             const status = q.get('status');
             const page = active.taskService.list({
                 sessionId: session,
                 ...(status === null || !isTaskStatus(status) ? {} : { status }),
                 ...(q.get('query') === null ? {} : { query: String(q.get('query')) }),
+                sort: ['updated', 'created', 'last-run', 'name', 'next'].includes(sort ?? '') ? sort : undefined,
+                schedule: ['any', 'none', 'active', 'paused'].includes(schedule ?? '') ? schedule : undefined,
+                runStatus: runStatus === 'none' || RUN_STATUSES.some(value => value === runStatus) ? runStatus : undefined,
+                favorite: favorite === 'true' || favorite === 'false' ? favorite === 'true' : undefined,
+                tag: q.get('tag')?.trim(),
                 limit: clampLimit(q.get('limit'), 20, 50),
                 ...(q.get('cursor') === null ? {} : { cursor: String(q.get('cursor')) }),
             }, true);
@@ -211,6 +259,10 @@ function tasksRoute(engine) {
                 return {
                     taskId: row.taskId,
                     title: row.title,
+                    description: row.description ?? null,
+                    favorite: row.favorite,
+                    tags: row.tags,
+                    createdAt: row.createdAt,
                     status: row.status,
                     revision: row.revision,
                     stepCount: row.stepCount,
@@ -220,6 +272,7 @@ function tasksRoute(engine) {
                         ...row.schedule,
                         nextRunAt: row.schedule.state === 'active' && ref && Date.parse(predicted ?? '') > now.getTime() ? predicted : null,
                         latestScheduledRun: scheduledRun(result?.latestScheduled ?? null),
+                        nextRunSource: 'estimated',
                     },
                     latestSuccessfulRun: success ? {
                         runId: success.runId, finishedAt: success.finishedAt ?? null, artifactCount: success.artifacts?.length ?? 0,
@@ -251,6 +304,7 @@ function taskRoute(engine) {
             const session = requireSession(q.get('session'));
             const taskId = requireParam(q.get('taskId'), 'taskId');
             const active = engine();
+            await active.waitReady();
             const detail = active.taskService.get(session, taskId, { includeRuns: true });
             const task = detail.task;
             const runs = detail.recentRuns;
@@ -266,10 +320,13 @@ function taskRoute(engine) {
             };
             return {
                 boardRefreshSeconds: active.config.boardRefreshSeconds.get(),
+                scheduleAvailable: active.scheduleAdapter.available,
                 task: {
                     taskId: task.taskId,
                     title: task.title,
                     description: task.description ?? null,
+                    favorite: task.favorite ?? false,
+                    tags: task.tags ?? [],
                     status: task.status,
                     revision: task.revision,
                     createdAt: task.createdAt,
@@ -284,7 +341,7 @@ function taskRoute(engine) {
                 },
                 schedule,
                 latestSuccessfulRun: success ? {
-                    runId: success.runId, finishedAt: success.finishedAt ?? null, summary: success.summary ?? null,
+                    runId: success.runId, finishedAt: success.finishedAt ?? null, summary: boardText(success.summary),
                     artifacts: success.artifacts ?? [],
                 } : null,
                 operations: active.taskService.scheduleOperations(session, taskId).map((op) => ({
@@ -293,7 +350,7 @@ function taskRoute(engine) {
                     scheduleId: op.scheduleId ?? null,
                     action: op.action,
                     status: op.status,
-                    lastError: op.lastError ?? null,
+                    lastError: boardText(op.lastError),
                     createdAt: op.createdAt,
                     updatedAt: op.updatedAt,
                 })),
@@ -320,7 +377,12 @@ function runRoute(engine) {
                     .sort((a, b) => a.order - b.order)
                     .map((step) => stepView(step)),
                 artifacts: run.artifacts ?? [],
-                recovery: run.recoveryConfirmation ?? null,
+                templateSnapshot: run.templateSnapshot,
+                relatedRuns: active.repository.listRunsByTask(run.taskId).filter(item => item.taskOwnerSessionId === session
+                    && item.resumesRunId === runId).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 20)
+                    .map(item => ({ runId: item.runId, status: item.status })),
+                recovery: run.recoveryConfirmation ? { ...run.recoveryConfirmation,
+                    confirmationNote: boardText(run.recoveryConfirmation.confirmationNote) } : null,
                 resumePreview: active.runService.recoveryPreview(session, runId),
                 livenessPreview: active.runService.livenessPreview(run) ?? null,
             };
@@ -333,6 +395,9 @@ function attentionRoute(engine) {
             const q = query(req);
             const session = requireSession(q.get('session'));
             const active = engine();
+            await active.waitReady();
+            if (q.get('scope') === 'all')
+                return boardAttention(active, session, clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined);
             return { ...active.runService.attentionPage(session, clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined),
                 boardRefreshSeconds: active.config.boardRefreshSeconds.get() };
         });
@@ -400,7 +465,7 @@ function actionRoute(engine) {
         await handle(res, async () => {
             if (req.method !== 'POST')
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST');
-            const body = await readBody(req);
+            const body = await readBody(req, 640 * 1024);
             const session = requireSession(typeof body.session === 'string' ? body.session : undefined);
             const taskId = requireParam(typeof body.taskId === 'string' ? body.taskId : undefined, 'taskId');
             const action = requireParam(typeof body.action === 'string' ? body.action : undefined, 'action');
@@ -409,6 +474,12 @@ function actionRoute(engine) {
             await active.waitReady();
             if (['pause', 'resume', 'archive'].includes(action) && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) {
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少有效任务版本，请刷新后重试。');
+            }
+            if (action === 'configure-schedule')
+                return configureBoardSchedule(active, session, taskId, body);
+            if (action === 'update-task' || action === 'copy-task' || action === 'set-tags' || action === 'set-favorite') {
+                const task = await editBoardTask(active, session, taskId, action, body);
+                return { taskId: task.taskId, revision: task.revision, status: task.status };
             }
             if (action === 'pause' || action === 'resume') {
                 const result = await active.taskService.update({
@@ -545,8 +616,8 @@ function summarizeRun(engine, run, now) {
         interruptionDetectedAt: run.interruptionDetectedAt ?? null,
         interruptionRepairPending: run.interruptionRepairPending === true,
         livenessReview: run.livenessReview ? { decision: run.livenessReview.decision, at: run.livenessReview.at } : null,
-        summary: run.summary ?? null,
-        error: run.error ?? null,
+        summary: boardText(run.summary),
+        error: run.error ? { code: sanitizeMessage(run.error.code, 64), message: boardText(run.error.message) } : null,
         failureCategory: run.failureCategory ?? null,
         needsUserConfirmation: run.needsUserConfirmation ?? false,
         resumesRunId: run.resumesRunId ?? null,
@@ -556,6 +627,9 @@ function summarizeRun(engine, run, now) {
         healthReasons: health.reasons,
         resumable: health.resumable,
     };
+}
+function boardText(value) {
+    return value === undefined ? null : sanitizeMessage(value, 10000);
 }
 function stepView(step) {
     return {
@@ -567,8 +641,8 @@ function stepView(step) {
         attempt: step.attempt,
         startedAt: step.startedAt ?? null,
         finishedAt: step.finishedAt ?? null,
-        summary: step.summary ?? null,
-        error: step.error ?? null,
+        summary: boardText(step.summary),
+        error: step.error ? { code: sanitizeMessage(step.error.code, 64), message: boardText(step.error.message) } : null,
         failureCategory: step.failureCategory ?? null,
         retryPolicy: step.retryPolicy ?? null,
         carryOverFromRunId: step.carryOverFromRunId ?? null,
@@ -622,13 +696,13 @@ function clampLimit(raw, fallback, max) {
         return 1;
     return rounded > max ? max : rounded;
 }
-async function readBody(req) {
+async function readBody(req, maxBytes = 64 * 1024) {
     const chunks = [];
     let length = 0;
     for await (const chunk of req) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         length += buffer.length;
-        if (length > 64 * 1024) {
+        if (length > maxBytes) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请求体过大');
         }
         chunks.push(buffer);

@@ -52,7 +52,10 @@ export function isAfterCursor(itemTs, itemId, cursor) {
  * `nextCursor` is only returned when more rows actually exist.
  */
 export function paginate(sorted, options) {
-    const filtered = sorted.filter((item) => isAfterCursor(options.tsOf(item), options.idOf(item), options.cursor));
+    const { compare, cursor, tsOf, idOf } = options;
+    const filtered = cursor === undefined ? sorted
+        : compare === undefined ? sorted.filter(item => isAfterCursor(tsOf(item), idOf(item), cursor))
+            : sorted.filter(item => compare(tsOf(item), idOf(item), cursor.u, cursor.i) > 0);
     const window = filtered.slice(0, options.limit + 1);
     const items = window.slice(0, options.limit);
     if (window.length > options.limit && items.length > 0) {
