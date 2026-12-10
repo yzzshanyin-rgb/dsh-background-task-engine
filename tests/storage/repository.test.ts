@@ -65,6 +65,7 @@ describe('domain declaration', () => {
     expect(spec.version).toBe(SCHEMA_VERSION)
     expect(Object.keys(spec.tables).sort()).toEqual([
       'active_runs',
+      'board_run_requests',
       'idempotency',
       'meta',
       'run_index',

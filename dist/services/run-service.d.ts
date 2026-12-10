@@ -31,6 +31,10 @@ export interface StartRunInput {
     idempotencyKey?: string;
     manualRunId?: string;
     defer?: boolean;
+    board?: {
+        requestId: string;
+        expectedRevision: number;
+    };
     source?: string;
 }
 export interface StartRunResult {
@@ -128,6 +132,7 @@ export declare class RunService {
     begin(input: {
         sessionId: string;
         runId: string;
+        taskId?: string;
         executionToken?: string;
         source?: string;
     }): Promise<{

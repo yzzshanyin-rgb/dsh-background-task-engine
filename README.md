@@ -89,7 +89,7 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 
 对账停在 `failed_needs_user` 时，先从 `task_schedule(action:"status")` 获取待核对的 `operationId` 和当前 `revision`。在 DSH 定时设置核对候选规则的任务、会话和时间，然后调用 `task_schedule(action:"reconcile", taskId, operationId, expectedRevision, confirmed:true)`。也可在看板的任务详情 → 定时操作记录中点击「重新对账」。一次对账只复查宿主并更新本地关联或台账。若仍有冲突，在 DSH 处理候选规则后重新对账。创建操作在确认宿主已没有候选规则后，可重新用 `create` 创建。
 
-看板读取仅展示队列是否超过认领期限。试触发和看板恢复使用调用方生成的 `requestId`，允许 8–100 个字母、数字、下划线或连字符。重试原请求继续使用同一个 ID。
+看板读取会展示队列是否超过认领期限。立即执行、继续投递、试触发和看板恢复使用调用方生成的 `requestId`，允许 8–100 个字母、数字、下划线或连字符。重试原请求继续使用同一个 ID。
 
 ## 任务看板
 
@@ -99,7 +99,13 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 - **任务详情**：步骤、定时状态与下次执行时间、定时操作台账（含失败原因）、最近 20 次运行。
 - **运行详情**：步骤时间线（等待/执行中/已完成/失败/跳过）、开始与完成时间、失败原因与类别、最近心跳与租约、
   是否需要人工确认；恢复按钮会带上人工确认说明。
-- **操作**：暂停、恢复、归档、恢复运行。所有写操作与服务端工具走同一套权限与状态校验，页面不做本地判断。
+- **立即执行**：在列表或详情点击后，服务端冻结当前模板并创建排队运行，页面直接打开该运行。点击「复制执行指令」，在原会话让 Agent 认领并执行。认领前可取消，也可核对投递结果和认领期限。
+- **操作**：暂停、恢复、归档、恢复运行。写操作由服务端统一校验权限与状态。
+- **通知**：打开「提醒」查看成功、失败及待核验异常，点击定位到对应运行或任务。已读状态保存在当前浏览器会话，处理异常仍需对应操作。
+
+运行详情提供服务端计算的进度、等待时间、执行耗时和产出引用。活跃运行默认每 5 秒刷新，后台或关闭看板时暂停；网络失败会保留上次数据、标注过期并逐步退避至 60 秒。定时详情分别展示宿主投递回执、匹配的运行和试触发结果。有回执但尚无运行时显示等待认领。
+
+本机看板路由缺少可验证的逐请求宿主会话授权，当前使用复制指令路径。开启自动投递配置仍需宿主提供经过验证的投递适配；详情见 [TOP1 验收记录](docs/TOP1-ACCEPTANCE.md)。
 
 看板数据来自插件自己的宿主路由 `/dsh-background-task/api/*`，按当前会话过滤；插件不提供会话枚举接口，
 也不会用别的会话去查数据。会话取自插槽参数/启动清单/地址栏，都取不到时会请你粘贴一次 Session ID。
@@ -148,6 +154,8 @@ StorageDomain 单元为 `dsh_background_task_engine`，schema 版本 `2`
 | `active_runs` | `runId` | 并发名额索引，按会话/任务计数，结束即释放 |
 | `run_index` | `taskId/startedAt/runId` | 按任务与开始时间的键集索引，供历史分页 |
 | `schedule_ops` | `operationId` | 定时操作台账：pending/processing/succeeded/failed/reconciling + `lastError` |
+| `schedule_tests` | `testId` | 定时试触发、回执及执行关联 |
+| `board_run_requests` | 会话与请求 ID | 排队创建、投递尝试及同一运行的回执 |
 | `meta` | `global` | `schemaVersion`、迁移台账、恢复/清理/对账时间戳 |
 
 状态机：
@@ -184,7 +192,7 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 
 ## 配置
 
-八个数值都在「**设置 → 插件 → dsh-background-task-engine**」的配置卡片里改，**保存后立即生效，无需重启**。
+配置项可在「**设置 → 插件 → dsh-background-task-engine**」的配置卡片里改，**保存后立即生效，无需重启**。
 也可以直接写 profile 的 `cordis.patch.yml`；两条路径写的是同一份配置。
 
 以 `Config`（Schemastery）导出，并在加载时二次校验；越界值会让加载失败，而不是被静默截断。
@@ -203,6 +211,9 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 | `staleRunAfterMinutes` | 30 | 1–1440 | 无心跳多久算失联（心跳间隔的基准），与超时是两个独立阈值 |
 | `historyRetentionDays` | 90 | 1–3650 | 终态运行保留天数 |
 | `maxSummaryChars` | 2000 | 100–10000 | 摘要截断上限 |
+| `boardRefreshSeconds` | 5 | 3–60 | 活跃看板刷新间隔，单位秒 |
+| `autoDispatchEnabled` | false | true / false | 在宿主提供已验证适配时允许自动投递 |
+| `enableBoardNotifications` | true | true / false | 启用看板内结果和异常提醒 |
 
 ## 错误码
 

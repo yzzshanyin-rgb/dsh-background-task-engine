@@ -13,6 +13,7 @@ import { TaskEngineError, invalidArguments } from '../errors.js';
 import {
   TABLES,
   activeRunRecordSchema,
+  boardRunRequestSchema,
   idempotencyKeyOf,
   idempotencyRecordSchema,
   runIndexKey,
@@ -23,6 +24,7 @@ import {
   stepKey,
   taskRecordSchema,
   type ActiveRunRecord,
+  type BoardRunRequest,
   type GlobalState,
   type IdempotencyRecord,
   type RunIndexRecord,
@@ -49,6 +51,7 @@ export class Repository {
   readonly idempotency: KvTableLike<IdempotencyRecord>;
   readonly activeRuns: KvTableLike<ActiveRunRecord>;
   readonly runIndex: KvTableLike<RunIndexRecord>;
+  private readonly boardRuns: KvTableLike<BoardRunRequest>;
   readonly scheduleTests: KvTableLike<ScheduleTest>;
   readonly scheduleOps: KvTableLike<ScheduleOpRecord>;
   readonly meta: KvTableLike<GlobalState>;
@@ -63,9 +66,39 @@ export class Repository {
     this.idempotency = domain.table<IdempotencyRecord>(TABLES.idempotency);
     this.activeRuns = domain.table<ActiveRunRecord>(TABLES.activeRuns);
     this.runIndex = domain.table<RunIndexRecord>(TABLES.runIndex);
+    this.boardRuns = domain.table<BoardRunRequest>(TABLES.boardRuns);
     this.scheduleTests = domain.table<ScheduleTest>(TABLES.scheduleTests);
     this.scheduleOps = domain.table<ScheduleOpRecord>(TABLES.scheduleOps);
     this.meta = domain.table<GlobalState>(TABLES.meta);
+  }
+
+  getBoardRunRequest(sessionId: string, requestId: string): BoardRunRequest | undefined {
+    return this.boardRuns.get(JSON.stringify([sessionId, requestId]));
+  }
+
+  findBoardDispatchAttempt(sessionId: string, requestId: string): BoardRunRequest | undefined {
+    for (const [, row] of this.boardRuns.entries()) {
+      if (row.ownerSessionId === sessionId && row.dispatchAttempts.includes(requestId)) return row;
+    }
+    return undefined;
+  }
+
+  async pruneBoardRunRequests(retentionDays: number): Promise<void> {
+    const cutoff = this.now().getTime() - retentionDays * 86_400_000;
+    for (const [key, row] of this.boardRuns.entries()) {
+      if (Date.parse(row.updatedAt) < cutoff && (!row.runId || !this.getRun(row.runId))) {
+        await this.write(async () => { await this.boardRuns.delete(key); }, 'TASK_STORAGE_ERROR');
+      }
+    }
+  }
+
+  async saveBoardRunRequest(row: BoardRunRequest): Promise<void> {
+    const parsed = boardRunRequestSchema.parse(row);
+    const key = JSON.stringify([row.ownerSessionId, row.requestId]);
+    await this.write(async () => {
+      if (this.boardRuns.get(key) === undefined) await this.boardRuns.put(key, parsed);
+      else await this.boardRuns.update(key, () => parsed);
+    }, 'TASK_STORAGE_ERROR');
   }
 
   scheduleTestRows(taskId: string, scheduleId: string): ScheduleTest[] {

@@ -187,6 +187,8 @@ export const runRecordSchema = z.object({
   requiredCompleted: z.number().int().min(0),
   totalSteps: z.number().int().min(1).max(10),
   startedAt: timestampSchema,
+  claimedAt: timestampSchema.optional(),
+  boardRequestId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/).optional(),
   updatedAt: timestampSchema,
   finishedAt: timestampSchema.optional(),
   summary: z.string().max(20000).optional(),
@@ -345,6 +347,20 @@ export const scheduleTestSchema = z.object({
 });
 export type ScheduleTest = z.infer<typeof scheduleTestSchema>;
 
+export const boardRunRequestSchema = z.object({
+  ownerSessionId: z.string().min(1).max(128),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/),
+  taskId: idSchema,
+  expectedRevision: z.number().int().positive(),
+  runId: idSchema.optional(),
+  dispatchStatus: z.enum(['pending', 'sending', 'accepted', 'rejected', 'unknown', 'unavailable']),
+  dispatchAttempts: z.array(z.string().regex(/^[A-Za-z0-9_-]{8,100}$/)).max(20),
+  hostMessageId: z.string().min(1).max(256).optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type BoardRunRequest = z.infer<typeof boardRunRequestSchema>;
+
 export const TABLES = {
   tasks: 'tasks',
   runs: 'task_runs',
@@ -354,6 +370,7 @@ export const TABLES = {
   runIndex: 'run_index',
   scheduleOps: 'schedule_ops',
   scheduleTests: 'schedule_tests',
+  boardRuns: 'board_run_requests',
   meta: 'meta',
 } as const;
 

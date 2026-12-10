@@ -227,3 +227,30 @@ Two host behaviours worth recording, both discovered while building 1.2.0:
 - `slots.register` only passes what the slot renders: `conversation.composer.dock` renders
   with `{}`, so the board cannot read the session from props and must resolve it from the
   page (`__DSH_BOOT__`, URL, or a one-time prompt). It never guesses.
+
+## 11. PRD 1.3.0 TOP1 execution
+
+Validated on the installed DSH 0.2.2-rc.5 on macOS. The SDK and Web profiles
+used the same isolated JSON StorageDomain sequentially.
+
+| Surface | Evidence and decision |
+|---|---|
+| `ctx.tools.register` and host session identity | A real Agent claimed a run created by the Web board after a Web restart. The Agent executed the saved snapshot. The board displayed the result and notification. Tool calls use the host-provided Session. |
+| `ctx.storageDomain.open` | A task written by the previous plugin build remained readable. The new request table is additive under schema 2 and the existing v1 migration remains supported. |
+| `ctx.webServer.register` | Local loopback and same-origin requests only. The query Session selects data. The host does not attach an authenticated per-request Session to these routes. |
+| Public Session Controller | Upstream documents messaging APIs. The installed host's board route lacks verified authority to send to the selected Session. Automatic dispatch is disabled. |
+| Public conversation composer | Upstream documents composer components. A supported method for this installed plugin slot to fill the original Session's composer was unverified. The board can copy the instruction for the user to paste. |
+| Native Schedule | The plugin continues to use native Schedule. Matching Session, schedule ID, and occurrence time are required to link an available receipt to a run. A receipt confirms delivery. Execution results come from the run ledger. |
+| Host notifications and executor observations | TOP1 provides in-board notices. It makes no availability claim for host-wide notifications or executor liveness. |
+
+The internal `ExecutionDispatchAdapter` accepts an explicit Session, task,
+run and request ID. An embedding host must bind the target to the authorized
+Session before providing this adapter. The plugin's production entry point
+currently supplies no adapter. The adapter's accepted, rejected and uncertain
+outcomes were exercised with test doubles. An accepted receipt leaves the
+run queued until a trusted Agent claims it. Unknown delivery is never retried
+automatically, and operation messages carry no execution credential.
+
+References: [Session Controller](https://github.com/DeepSeek-ai/deepseek-harness/blob/master/packages/api/session-controller/README.md),
+[conversation UI](https://github.com/DeepSeek-ai/deepseek-harness/blob/master/packages/client/ui-conversation/README.md),
+[TOP1 acceptance and measured limits](TOP1-ACCEPTANCE.md).

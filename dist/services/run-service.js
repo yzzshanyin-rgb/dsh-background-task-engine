@@ -14,7 +14,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { TaskEngineError } from '../errors.js';
-import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema } from '../domain/records.js';
+import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
 import { ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, failedSteps, firstPendingStep, isTerminalRun, occupiesSlot, orderedSteps, requiredProgress, runHealth, runTransitionProblem, startBlockers, stepTransitionProblem, unsettledRequiredSteps, } from '../domain/state.js';
 import { parseTriggerMessage } from '../prompt/guidance.js';
 import { newRunId } from '../utils/id.js';
@@ -25,6 +25,7 @@ import { clampLimit, compareDesc, decodeCursor, encodeCursor, paginate } from '.
 export const HISTORY_DEFAULT_LIMIT = 20;
 export const HISTORY_MAX_LIMIT = 50;
 const BOARD_RECOVERY_KEY = 'board-resume:';
+const BOARD_START_KEY = 'board-start:';
 export class RunService {
     repo;
     config;
@@ -57,14 +58,22 @@ export class RunService {
         if (taskId === undefined || taskId === '') {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少 taskId，且无法从触发消息中识别任务。');
         }
-        const triggerType = input.triggerType ?? (trigger.scheduleId !== undefined ? 'schedule' : 'manual');
-        const scheduleId = input.scheduleId ?? trigger.scheduleId;
-        const occurrenceKey = input.occurrenceKey ?? trigger.occurrenceKey;
+        if ((trigger.taskId && input.taskId && trigger.taskId !== input.taskId)
+            || (trigger.scheduleId && input.scheduleId && trigger.scheduleId !== input.scheduleId)
+            || (trigger.occurrenceKey && input.occurrenceKey && trigger.occurrenceKey !== input.occurrenceKey)
+            || (trigger.scheduleId && input.triggerType === 'manual')) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '显式触发参数与定时投递原文不一致。');
+        }
+        const scheduleId = trigger.scheduleId ?? input.scheduleId;
+        const occurrenceKey = trigger.occurrenceKey ?? input.occurrenceKey;
+        const triggerType = input.triggerType ?? (scheduleId !== undefined ? 'schedule' : 'manual');
         if (triggerType === 'schedule' && (!scheduleId || !occurrenceKey)) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '定时运行必须提供规则 ID 和本次触发标识。批量消息需指定对应任务。');
         }
-        const idempotencyKey = this.idempotencyKeyFor({ scheduleId, occurrenceKey, manualRunId: input.manualRunId, idempotencyKey: input.idempotencyKey });
-        if (idempotencyKey?.startsWith(BOARD_RECOVERY_KEY)) {
+        const idempotencyKey = input.board
+            ? BOARD_START_KEY + input.board.requestId
+            : this.idempotencyKeyFor({ scheduleId, occurrenceKey, manualRunId: input.manualRunId, idempotencyKey: input.idempotencyKey });
+        if (!input.board && (idempotencyKey?.startsWith(BOARD_RECOVERY_KEY) || idempotencyKey?.startsWith(BOARD_START_KEY))) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该幂等键前缀保留给看板恢复。');
         }
         // Check and reserve capacity across every task owned by this session.
@@ -75,13 +84,25 @@ export class RunService {
             if (existing !== undefined) {
                 return { run: existing, steps: this.repo.listSteps(existing.runId), deduplicated: true };
             }
+            if (input.board) {
+                if (currentTask.revision !== input.board.expectedRevision) {
+                    throw new TaskEngineError('TASK_REVISION_CONFLICT', '任务版本已变化，请刷新后重新执行。');
+                }
+                if (!taskRecordSchema.safeParse(currentTask).success) {
+                    throw new TaskEngineError('TASK_INVALID_STEPS', '此任务模板无效，请核对任务步骤。');
+                }
+            }
+            if (triggerType === 'schedule' && currentTask.scheduleRef && currentTask.scheduleRef.scheduleId !== scheduleId) {
+                throw new TaskEngineError('TASK_PERMISSION_DENIED', '触发规则与任务当前定时关联不一致。');
+            }
             if (currentTask.status === 'archived') {
                 throw new TaskEngineError('TASK_PERMISSION_DENIED', `任务 ${currentTask.taskId} 已归档，不能执行。`);
             }
             if (currentTask.status === 'paused') {
                 throw new TaskEngineError('TASK_PERMISSION_DENIED', `任务 ${currentTask.taskId} 已暂停，恢复后才能执行。`);
             }
-            this.assertConcurrency(currentTask.taskId, input.sessionId, input.defer === true);
+            const deferred = input.board !== undefined || input.defer === true;
+            this.assertConcurrency(currentTask.taskId, input.sessionId, deferred);
             const at = this.nowIso();
             const lease = this.leaseFrom(at);
             const runId = newRunId();
@@ -95,7 +116,7 @@ export class RunService {
                 sessionId: input.sessionId,
                 // A manual call starts executing immediately; `defer` keeps it queued so
                 // the caller can claim it with task_run_begin (schedule deliveries).
-                status: input.defer === true ? 'queued' : 'running',
+                status: deferred ? 'queued' : 'running',
                 triggerType,
                 scheduleId,
                 occurrenceKey,
@@ -106,6 +127,8 @@ export class RunService {
                 requiredCompleted: progress.done,
                 totalSteps: steps.length,
                 startedAt: at,
+                claimedAt: deferred ? undefined : at,
+                boardRequestId: input.board?.requestId,
                 updatedAt: at,
                 templateSnapshot: {
                     revision: currentTask.revision,
@@ -113,9 +136,9 @@ export class RunService {
                     steps: currentTask.steps,
                 },
                 schemaVersion: 2,
-                lastHeartbeatAt: input.defer === true ? undefined : at,
+                lastHeartbeatAt: deferred ? undefined : at,
                 leaseExpiresAt: lease,
-                executionToken: input.defer === true ? undefined : this.newExecutionToken(runId, 1),
+                executionToken: deferred ? undefined : this.newExecutionToken(runId, 1),
                 requiresExecutionToken: true,
                 executionGeneration: 1,
                 needsUserConfirmation: false,
@@ -137,6 +160,9 @@ export class RunService {
             await this.expireQueuedRuns(input.sessionId);
             return this.lock.runExclusive(`run:${input.runId}`, async () => {
                 const current = this.repo.requireOwnedRun(input.runId, input.sessionId);
+                if (input.taskId !== undefined && input.taskId !== current.taskId) {
+                    throw new TaskEngineError('TASK_RUN_NOT_FOUND', '该任务下不存在此运行。');
+                }
                 if (!ACTIVE_RUN_STATUSES.includes(current.status)) {
                     throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 当前为 ${current.status}，不能开始。`);
                 }
@@ -158,6 +184,7 @@ export class RunService {
                 const next = await this.repo.mutateRun(current.runId, (run) => ({
                     ...run,
                     status: 'running',
+                    claimedAt: run.status === 'queued' ? at : run.claimedAt,
                     currentStepId: firstPendingStep(steps)?.stepId ?? run.currentStepId,
                     lastHeartbeatAt: at,
                     leaseExpiresAt: this.leaseFrom(at),
@@ -165,10 +192,25 @@ export class RunService {
                     requiresExecutionToken: run.status === 'queued' ? true : run.requiresExecutionToken,
                     staleDetectedAt: undefined,
                 }));
-                await this.repo.refreshActiveRunLease(next.runId, next.leaseExpiresAt);
-                if (current.status !== next.status)
+                try {
+                    await this.repo.refreshActiveRunLease(next.runId, next.leaseExpiresAt);
                     await this.repo.putRunIndex(next);
-                return { run: next, steps, deduplicated: false };
+                }
+                catch (error) {
+                    if (current.status !== 'queued')
+                        throw error;
+                    // The authoritative run now has an executor. Return its token so
+                    // a failed index write cannot turn a valid claim into an orphan.
+                    this.audit.record({ name: 'task.run.claimed', taskId: next.taskId, runId: next.runId,
+                        sessionId: input.sessionId, from: current.status, to: next.status, source: input.source,
+                        detail: 'derived-metadata-write-failed' });
+                    return { run: next, steps, deduplicated: false };
+                }
+                if (current.status === 'queued') {
+                    this.audit.record({ name: 'task.run.claimed', taskId: next.taskId, runId: next.runId,
+                        sessionId: input.sessionId, from: current.status, to: next.status, source: input.source });
+                }
+                return { run: next, steps, deduplicated: current.status === 'running' };
             });
         });
     }
@@ -904,12 +946,13 @@ export class RunService {
     // Internals
     // -------------------------------------------------------------------------
     idempotencyKeyFor(input) {
+        if (input.scheduleId !== undefined && input.scheduleId !== '' && input.occurrenceKey) {
+            const key = `schedule:${input.scheduleId}:${input.occurrenceKey}`;
+            // Retain existing keys when they fit and avoid truncation collisions for long host IDs.
+            return key.length <= 300 ? key : 'schedule:sha256:' + createHash('sha256').update(key).digest('hex');
+        }
         if (input.idempotencyKey !== undefined && input.idempotencyKey !== '')
             return input.idempotencyKey.slice(0, 300);
-        if (input.scheduleId !== undefined && input.scheduleId !== '') {
-            const occurrence = input.occurrenceKey ?? 'unknown';
-            return `schedule:${input.scheduleId}:${occurrence}`.slice(0, 300);
-        }
         if (input.manualRunId !== undefined && input.manualRunId !== '')
             return `manual:${input.manualRunId}`.slice(0, 300);
         return undefined;

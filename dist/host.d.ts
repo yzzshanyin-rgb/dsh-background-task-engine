@@ -102,6 +102,7 @@ export interface ScheduleRecordLike {
     updatedAt?: string;
     executionActive?: boolean;
     nextRunAt?: string;
+    lastDelivery?: ScheduleRunResultLike['lastDelivery'];
     [key: string]: unknown;
 }
 export interface ScheduleEditResultLike {

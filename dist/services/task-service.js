@@ -539,8 +539,14 @@ export class TaskService {
         const test = this.repo.scheduleTestRows(task.taskId, ref.scheduleId).find(item => !item.reusesTestId);
         const matched = test?.occurrenceKey
             ? this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId, test.occurrenceKey) : null;
-        const canTest = task.status === 'active' && ref.state === 'active' && live?.status === 'active'
-            && live.target?.kind === 'session' && live.target.sessionId === sessionId;
+        const ownsTarget = live?.target?.kind === 'session' && live.target.sessionId === sessionId;
+        const receipt = ownsTarget ? live.lastDelivery : undefined;
+        const latestDelivery = receipt?.targetSessionId === sessionId && Number.isFinite(Date.parse(receipt.scheduledAt))
+            && Number.isFinite(Date.parse(receipt.deliveredAt)) ? {
+            scheduledAt: receipt.scheduledAt, deliveredAt: receipt.deliveredAt,
+            run: this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId, receipt.scheduledAt),
+        } : null;
+        const canTest = task.status === 'active' && ref.state === 'active' && live?.status === 'active' && ownsTarget;
         return {
             scheduleId: ref.scheduleId, state: ref.state, timingKind: ref.timingKind, timing: ref.timing,
             nextRunAt: next ?? null, nextRunSource: next === undefined ? null : next === hostNext ? 'host' : 'estimated',
@@ -548,6 +554,7 @@ export class TaskService {
             hostScheduledAt: live?.scheduledAt ?? null, lastError: ref.lastError ?? null, canTest,
             pastDue: ref.timingKind === 'at' && predicted !== undefined && Date.parse(predicted) <= now.getTime(),
             latestScheduledRun: this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId),
+            latestDelivery,
             latestTest: test ? {
                 testId: test.testId, requestStatus: test.requestStatus, requestedAt: test.requestedAt,
                 run: matched, deliveredAt: test.deliveredAt ?? null,

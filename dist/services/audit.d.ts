@@ -7,7 +7,7 @@
  */
 import type { HostContextLike, LoggerLike } from '../host.js';
 import type { RunStatus, StepStatus, TaskStatus } from '../domain/records.js';
-export type AuditEventName = 'task.created' | 'task.updated' | 'task.archived' | 'task.run.started' | 'task.step.changed' | 'task.run.finished' | 'task.schedule.changed' | 'task.run.resumed';
+export type AuditEventName = 'task.created' | 'task.updated' | 'task.archived' | 'task.run.started' | 'task.run.claimed' | 'task.run.dispatch' | 'task.step.changed' | 'task.run.finished' | 'task.schedule.changed' | 'task.run.resumed';
 export interface AuditEvent {
     name: AuditEventName;
     taskId?: string;

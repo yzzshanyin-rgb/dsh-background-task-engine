@@ -99,7 +99,13 @@ window.__ModuleLoader__.load({
         min: 100,
         max: 10000,
         fallback: 2000
-      }
+      },
+      { key: 'boardRefreshSeconds', label: '看板刷新间隔（秒）', hint: '仅活跃运行自动刷新',
+        min: 3, max: 60, fallback: 5, optional: true },
+      { key: 'autoDispatchEnabled', label: '自动投递', hint: '需要宿主提供经验证的会话投递能力',
+        fallback: false, boolean: true, optional: true },
+      { key: 'enableBoardNotifications', label: '看板提醒', hint: '查看结果与待核验异常',
+        fallback: true, boolean: true, optional: true }
     ]
 
     var CSS = [
@@ -155,7 +161,9 @@ window.__ModuleLoader__.load({
       for (var i = 0; i < FIELDS.length; i++) {
         var field = FIELDS[i]
         var current = value !== null && typeof value === 'object' ? value[field.key] : undefined
-        var usable = typeof current === 'number' && isFinite(current) ? current : field.fallback
+        if (field.optional && current === undefined) continue
+        var usable = field.boolean ? (typeof current === 'boolean' ? current : field.fallback)
+          : (typeof current === 'number' && isFinite(current) ? current : field.fallback)
         draft[field.key] = String(usable)
       }
       return draft
@@ -164,6 +172,7 @@ window.__ModuleLoader__.load({
     /** 校验一行输入，返回错误文本或 null。 */
     function checkField(field, raw) {
       var text = String(raw === undefined ? '' : raw).trim()
+      if (field.boolean) return text === 'true' || text === 'false' ? null : field.label + ' 必须开启或关闭'
       if (text === '') return field.label + ' 不能为空'
       var value = Number(text)
       if (!isFinite(value) || Math.floor(value) !== value) return field.label + ' 必须是整数'
@@ -228,14 +237,15 @@ window.__ModuleLoader__.load({
         var ops = []
         for (var i = 0; i < FIELDS.length; i++) {
           var field = FIELDS[i]
+          if (field.optional && draft[field.key] === undefined) continue
           var problem = checkField(field, draft[field.key])
           if (problem !== null) {
             setNotice({ kind: 'error', text: problem })
             return
           }
-          var next = Number(String(draft[field.key]).trim())
+          var next = field.boolean ? draft[field.key] === 'true' : Number(String(draft[field.key]).trim())
           var current = snapshot.value !== null && typeof snapshot.value === 'object' ? snapshot.value[field.key] : undefined
-          if (Number(current) !== next) ops.push({ op: 'set', path: [field.key], value: next })
+          if ((field.boolean ? current : Number(current)) !== next) ops.push({ op: 'set', path: [field.key], value: next })
         }
         if (ops.length === 0) {
           setNotice({ kind: 'info', text: '没有需要保存的修改' })
@@ -313,17 +323,20 @@ window.__ModuleLoader__.load({
         for (var i = 0; i < FIELDS.length; i++) {
           var field = FIELDS[i]
           var value = draft[field.key]
+          if (field.optional && value === undefined) continue
           var disabled = !writable || busy
           cells.push(
             h(
               'label',
               { className: 'dbte-field', key: field.key },
               h('span', { className: 'dbte-label' }, field.label),
-              h('span', { className: 'dbte-hint' }, field.hint + '（' + field.min + '–' + field.max + '）'),
+              h('span', { className: 'dbte-hint' }, field.boolean ? field.hint : field.hint + '（' + field.min + '–' + field.max + '）'),
               h(
                 'span',
                 { className: 'dbte-row' },
-                h('input', {
+                field.boolean ? h('select', { className: 'dbte-select', value: value, disabled: disabled,
+                  onChange: function (currentField) { return function (event) { onChange(currentField.key, event.target.value) } }(field),
+                }, h('option', { value: 'true' }, '开启'), h('option', { value: 'false' }, '关闭')) : h('input', {
                   className: 'dbte-input',
                   type: 'number',
                   inputMode: 'numeric',
@@ -674,7 +687,7 @@ window.__ModuleLoader__.load({
         function schedule() {
           clearTimeout(timer)
           if (!cancelled && pageVisible() && data && hasActiveRun && hasActiveRun(data)) {
-            timer = setTimeout(update, Math.min(60000, 10000 * Math.pow(2, failures)))
+            timer = setTimeout(update, Math.min(60000, (data.boardRefreshSeconds ?? 5) * 1000 * Math.pow(2, failures)))
           }
         }
         function update() {
@@ -727,7 +740,7 @@ window.__ModuleLoader__.load({
     function readError(snapshot, retry) {
       if (snapshot.phase !== 'error') return null
       return h('div', { className: 'dbte-error', role: 'alert' },
-        (snapshot.data ? '更新失败，仍显示上次结果。' : '') + snapshot.error.message,
+        (snapshot.data ? '更新失败，当前为上次数据。' : '') + snapshot.error.message,
         ' ',
         h('button', { type: 'button', className: 'dbte-btn', onClick: retry }, '重试'))
     }
@@ -824,6 +837,20 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function dispatchLabel(status) {
+      return ({
+        accepted: '已投递，等待 Agent 认领',
+        pending: '已创建，等待投递',
+        rejected: '宿主拒绝投递，运行已保留',
+        unknown: '投递结果待核验。请先检查原对话，再决定是否人工继续。',
+        unavailable: '请复制指令，回到原对话继续执行',
+      })[status] || ''
+    }
+
+    function elapsedMs(ms) {
+      return typeof ms === 'number' ? Math.floor(ms / 1000) + ' 秒' : '未知'
+    }
+
     function RunView(props) {
       var session = props.session
       var runId = props.runId
@@ -838,6 +865,7 @@ window.__ModuleLoader__.load({
       var snapshot = loaded[0]
       var data = snapshot.data
       var reviewing = React.useState(false)
+      var reviewingDelivery = React.useState(false)
       var announcement = useRunAnnouncements(data && [data.run], session + '/' + runId)
       var error = readError(snapshot, loaded[1])
       if (!data) return h('div', null,
@@ -904,11 +932,19 @@ window.__ModuleLoader__.load({
         h(Bar, { percent: run.progress }),
         step ? h('div', { className: 'dbte-meta' }, '当前步骤：' + step.order + ' · ' + step.title) : null,
         run.healthReasons && run.healthReasons[0] ? h('div', { className: 'dbte-note' }, run.healthReasons[0]) : null,
-        run.awaitingAgent ? h(CopyPrompt, {
+        run.awaitingAgent && run.dispatch ? h('div', { className: 'dbte-note' }, dispatchLabel(run.dispatch.status)) : null,
+        run.awaitingAgent && run.dispatch?.manualPrompt ? h(CopyPrompt, {
           label: '复制继续执行指令',
-          text: '请在当前会话用 task_run_begin 认领运行 ' + run.runId +
-            '。认领成功后携带本次返回的 executionToken 执行待处理步骤并上报结果，已保留的步骤无需重跑。若已被认领或认领失败，请停止执行并报告原因。',
+          text: run.dispatch.manualPrompt,
         }) : null,
+        run.awaitingAgent && run.dispatch?.canRetry ? (reviewingDelivery[0]
+          ? h('div', null, h('span', null, '确认继续投递这条运行。'),
+            h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy, onClick: function () {
+              reviewingDelivery[1](false)
+              props.onDispatch(run)
+            } }, '确认继续投递'))
+          : h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy,
+            onClick: function () { reviewingDelivery[1](true) } }, '继续投递')) : null,
         run.awaitingAgent ? h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy,
           onClick: function () { props.onCancelQueued(run) } }, '放弃待认领运行') : null,
         run.needsUserConfirmation
@@ -929,8 +965,14 @@ window.__ModuleLoader__.load({
         h(
           'dl',
           { className: 'dbte-kv' },
-          h('dt', null, '开始'),
+          h('dt', null, '创建'),
           h('dd', null, timeView(run.startedAt)),
+          h('dt', null, '认领'),
+          h('dd', null, run.claimedAt ? timeView(run.claimedAt) : '未知'),
+          h('dt', null, '等待时间'),
+          h('dd', null, elapsedMs(run.queueWaitMs)),
+          h('dt', null, '执行耗时'),
+          h('dd', null, elapsedMs(run.executionMs)),
           h('dt', null, '最近心跳'),
           h('dd', null, timeView(run.lastHeartbeatAt)),
           h('dt', null, '状态更新'),
@@ -1038,6 +1080,12 @@ window.__ModuleLoader__.load({
         !schedule.canTest ? h('p', { className: 'dbte-meta' }, schedule.hostStatus === 'unavailable'
           ? '宿主未提供 Schedule 服务' : schedule.hostStatus === 'unverified' ? '无法核验宿主规则'
             : '请在 DSH 原生定时中核对启用状态和目标会话。') : null,
+        schedule.latestDelivery ? h('p', null,
+          '最近投递 · ' + shortTime(schedule.latestDelivery.deliveredAt) + ' · ',
+          schedule.latestDelivery.run ? h('button', { type: 'button', className: 'dbte-btn',
+            onClick: function () { props.onOpenRun(schedule.latestDelivery.run.runId) } }, runLabel(schedule.latestDelivery.run))
+            : '已投递，尚未观察到认领')
+          : h('p', { className: 'dbte-meta' }, '最近投递未核验'),
         schedule.latestScheduledRun ? h('div', null,
           '最近定时运行 · ' + runLabel(schedule.latestScheduledRun) + ' · ' + shortTime(schedule.latestScheduledRun.startedAt),
           !schedule.latestScheduledRun.occurrenceVerified ? ' · 触发未核验' : '',
@@ -1119,6 +1167,10 @@ window.__ModuleLoader__.load({
       var latest = data.runs && data.runs.length > 0 ? data.runs[0] : null
 
       var actions = []
+      if (task.status === 'active') {
+        actions.push(h('button', { type: 'button', key: 'execute', className: 'dbte-btn',
+          disabled: props.busy, onClick: function () { props.onStartRun(task) } }, '立即执行'))
+      }
       if (task.status !== 'archived') {
         actions.push(
           h(
@@ -1273,7 +1325,7 @@ window.__ModuleLoader__.load({
         cursor = page.nextCursor
         if (!cursor) break
       }
-      return { items: Array.from(rows.values()), nextCursor: cursor }
+      return { items: Array.from(rows.values()), nextCursor: cursor, boardRefreshSeconds: page?.boardRefreshSeconds }
     }
 
     function AttentionList(props) {
@@ -1392,7 +1444,7 @@ window.__ModuleLoader__.load({
         if (activeRun(run) && typeof run.requiredTotal === 'number') {
           meta.push(run.requiredCompleted + '/' + run.requiredTotal + ' 必需步骤')
         }
-        return h('button', {
+        var open = h('button', {
           type: 'button', className: 'dbte-task-row', key: row.taskId, 'data-clickable': 'true', 'data-task-id': row.taskId,
           onClick: function () { props.onOpenTask(row.taskId) },
         },
@@ -1405,6 +1457,10 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dbte-tag', title: '最近运行状态',
             'data-tone': !run ? 'mute' : taskGroup(row) === 'attention' ? 'warn' : statusTone(run.status),
           }, run ? runLabel(run) : '未运行')))
+        return h('div', { key: row.taskId, style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', alignItems: 'center', gap: '8px' } }, open,
+          row.status === 'active' ? h('button', { type: 'button', className: 'dbte-btn',
+            disabled: props.busy, 'aria-label': '立即执行 ' + row.title,
+            onClick: function () { props.onStartRun(row) } }, '立即执行') : null)
       }
 
       var rows
@@ -1552,6 +1608,33 @@ window.__ModuleLoader__.load({
         }, '创建恢复运行')))
     }
 
+    function NotificationsView(props) {
+      var loaded = useSnapshot(function (signal) {
+        return requestJson('/notifications', { session: props.session }, undefined, signal)
+      }, [props.session], function (data) { return data.enabled && data.hasActiveRuns }, props.reloadToken)
+      var data = loaded[0].data
+      var error = readError(loaded[0], loaded[1])
+      var labels = {
+        succeeded: '执行成功', failed: '执行失败', blocked: '执行阻塞', interrupted: '执行已中断',
+        claim_expired: '认领超时', suspected_stale: '疑似失联', timeout: '执行超时',
+        dispatch_unknown: '投递待核验', dispatch_rejected: '投递被拒绝', schedule_review: '定时待对账',
+      }
+      if (!data) return error || h('div', { role: 'status' }, '读取结果与提醒…')
+      if (!data.enabled) return h('p', null, '看板提醒已关闭。')
+      return h('section', { 'aria-label': '结果与提醒' }, error,
+        h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, '刷新'),
+        data.items.length === 0 ? h('p', null, '暂无结果与提醒。') : null,
+        data.items.map(function (item) {
+          var key = 'dbte-notice:' + JSON.stringify([props.session, item.id])
+          var read = savedRecoveryRequest(key) === 'read'
+          return h('button', { type: 'button', className: 'dbte-task-row', key: item.id, onClick: function () {
+            saveRecoveryRequest(key, 'read')
+            props.onOpen(item)
+          } }, h('span', null, item.title, ' · ', labels[item.kind] || item.kind),
+          h('span', { className: 'dbte-meta' }, timeView(item.at), read ? ' · 已读' : ' · 未读'))
+        }))
+    }
+
     function BoardPanel(props) {
       var stack = React.useState({ view: 'list', taskId: undefined, runId: undefined })
       var route = stack[0]
@@ -1623,6 +1706,36 @@ window.__ModuleLoader__.load({
 
       var submitting = React.useRef(false)
       var recoveryRequest = React.useRef(null)
+      var startRequest = React.useRef(null)
+      function queueAction(action, subject) {
+        if (submitting.current || busy[0]) return
+        var key = 'dbte-execution:' + JSON.stringify([props.session, action, subject.taskId, subject.runId, subject.revision])
+        var requestId = savedRecoveryRequest(key)
+          || (startRequest.current?.key === key ? startRequest.current.id : newRecoveryRequestId())
+        startRequest.current = { key: key, id: requestId }
+        saveRecoveryRequest(key, requestId)
+        submitting.current = true
+        setBusy(true)
+        setNotice(undefined)
+        requestJson('/action', undefined, {
+          action: action, session: props.session, taskId: subject.taskId, runId: subject.runId,
+          expectedRevision: subject.revision, requestId: requestId, confirmed: action === 'dispatch-run',
+        }).then(function (result) {
+          saveRecoveryRequest(key, undefined)
+          startRequest.current = null
+          setNotice({ kind: 'ok', text: result.status === 'queued' ? dispatchLabel(result.dispatch?.status) : '已找到原运行。' })
+          setRoute({ view: 'run', taskId: result.taskId, runId: result.runId })
+          refresh()
+        }).catch(function (error) {
+          if (error.code && error.code !== 'TASK_STORAGE_ERROR' && error.code !== 'TASK_INTERNAL_ERROR') {
+            saveRecoveryRequest(key, undefined)
+            startRequest.current = null
+          }
+          setNotice({ kind: 'error', text: error.message })
+          if (error.code === 'TASK_REVISION_CONFLICT') refresh()
+        }).finally(function () { submitting.current = false; setBusy(false) })
+      }
+
       function resumeRun(run, preview, confirmed) {
         if (submitting.current || (preview.needsConfirmation && !confirmed)) return
         var key = recoveryRequestKey(props.session, run, preview)
@@ -1674,6 +1787,7 @@ window.__ModuleLoader__.load({
           attention: route.attention,
           onAcknowledge: acknowledge,
           onCancelQueued: cancelQueued,
+          onDispatch: function (run) { queueAction('dispatch-run', run) },
           onBack: function () {
             setRoute(route.attention ? { view: 'attention' } : { view: 'detail', taskId: route.taskId, runId: undefined })
           },
@@ -1692,11 +1806,16 @@ window.__ModuleLoader__.load({
             setRoute({ view: 'list', taskId: undefined, runId: undefined })
           },
           onAction: runAction,
+          onStartRun: function (task) { queueAction('start-run', task) },
           onChanged: refresh,
           onOpenRun: function (runId) {
             setRoute({ view: 'run', taskId: route.taskId, runId: runId })
           },
         })
+      } else if (route.view === 'notifications') {
+        body = h(NotificationsView, { session: props.session, reloadToken: reloadToken, onOpen: function (item) {
+          setRoute({ view: item.runId ? 'run' : 'detail', taskId: item.taskId, runId: item.runId })
+        } })
       } else if (route.view === 'attention') {
         body = h(AttentionList, {
           session: props.session, pages: attentionPages, reloadToken: reloadToken,
@@ -1707,6 +1826,8 @@ window.__ModuleLoader__.load({
       } else {
         body = h(TaskList, {
           filter: listFilter,
+          busy: busy[0],
+          onStartRun: function (task) { queueAction('start-run', task) },
           session: props.session,
           reloadToken: reloadToken,
           onOpenTask: function (taskId) {
@@ -1721,12 +1842,14 @@ window.__ModuleLoader__.load({
         notice[0]
           ? h('div', { className: 'dbte-note', 'data-kind': notice[0].kind, role: notice[0].kind === 'error' ? 'alert' : 'status' }, notice[0].text)
           : null,
-        route.view === 'list' || route.view === 'attention'
+        ['list', 'attention', 'notifications'].includes(route.view)
           ? h('nav', { className: 'dbte-head', 'aria-label': '任务看板视图' },
             h('button', { type: 'button', className: 'dbte-btn', 'aria-pressed': route.view === 'list',
               onClick: function () { setRoute({ view: 'list' }) } }, '任务列表'),
             h('button', { type: 'button', className: 'dbte-btn', 'aria-pressed': route.view === 'attention',
-              onClick: function () { setRoute({ view: 'attention' }) } }, '待处理'))
+              onClick: function () { setRoute({ view: 'attention' }) } }, '待处理'),
+            h('button', { type: 'button', className: 'dbte-btn', 'aria-pressed': route.view === 'notifications',
+              onClick: function () { setRoute({ view: 'notifications' }) } }, '结果与提醒'))
           : null,
         body,
         h(

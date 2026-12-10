@@ -28,3 +28,5 @@ export interface TriggerEnvelope {
  * form that appears inside `reminder_prompt_json`.
  */
 export declare function parseTriggerMessage(text: string | undefined, taskIdHint?: string, scheduleIdHint?: string): TriggerEnvelope;
+/** An instruction for a human to submit in the same conversation. */
+export declare function boardExecutionPrompt(taskId: string, runId: string): string;

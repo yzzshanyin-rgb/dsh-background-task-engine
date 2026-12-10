@@ -94,3 +94,14 @@ export function parseTriggerMessage(text: string | undefined, taskIdHint?: strin
 
   return envelope
 }
+
+/** An instruction for a human to submit in the same conversation. */
+export function boardExecutionPrompt(taskId: string, runId: string): string {
+  return [
+    '[DSH TASK EXECUTION]',
+    `taskId: ${taskId}`,
+    `runId: ${runId}`,
+    `调用 task_run_begin({ taskId: "${taskId}", runId: "${runId}" }) 认领这条运行。`,
+    '仅在认领成功并获得凭证后，按返回的快照执行并上报。已认领、重复或认领失败时停止，不另建运行。',
+  ].join('\n');
+}

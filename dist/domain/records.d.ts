@@ -203,6 +203,8 @@ export declare const runRecordSchema: z.ZodObject<{
     requiredCompleted: z.ZodNumber;
     totalSteps: z.ZodNumber;
     startedAt: z.ZodString;
+    claimedAt: z.ZodOptional<z.ZodString>;
+    boardRequestId: z.ZodOptional<z.ZodString>;
     updatedAt: z.ZodString;
     finishedAt: z.ZodOptional<z.ZodString>;
     summary: z.ZodOptional<z.ZodString>;
@@ -431,6 +433,26 @@ export declare const scheduleTestSchema: z.ZodObject<{
     errorCode: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
 export type ScheduleTest = z.infer<typeof scheduleTestSchema>;
+export declare const boardRunRequestSchema: z.ZodObject<{
+    ownerSessionId: z.ZodString;
+    requestId: z.ZodString;
+    taskId: z.ZodString;
+    expectedRevision: z.ZodNumber;
+    runId: z.ZodOptional<z.ZodString>;
+    dispatchStatus: z.ZodEnum<{
+        pending: "pending";
+        unknown: "unknown";
+        accepted: "accepted";
+        rejected: "rejected";
+        sending: "sending";
+        unavailable: "unavailable";
+    }>;
+    dispatchAttempts: z.ZodArray<z.ZodString>;
+    hostMessageId: z.ZodOptional<z.ZodString>;
+    createdAt: z.ZodString;
+    updatedAt: z.ZodString;
+}, z.core.$strip>;
+export type BoardRunRequest = z.infer<typeof boardRunRequestSchema>;
 export declare const TABLES: {
     readonly tasks: "tasks";
     readonly runs: "task_runs";
@@ -440,6 +462,7 @@ export declare const TABLES: {
     readonly runIndex: "run_index";
     readonly scheduleOps: "schedule_ops";
     readonly scheduleTests: "schedule_tests";
+    readonly boardRuns: "board_run_requests";
     readonly meta: "meta";
 };
 /** `${runId}/${stepId}` — the composite key of the step table. */

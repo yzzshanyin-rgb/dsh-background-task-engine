@@ -46,6 +46,9 @@ declare const _default: {
         staleRunAfterMinutes: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
         historyRetentionDays: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
         maxSummaryChars: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
+        boardRefreshSeconds: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
+        autoDispatchEnabled: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
+        enableBoardNotifications: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
     }>>, Schemastery.ObjectT<NoInfer<{
         maxTasksPerOwner: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
         maxStepsPerTask: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
@@ -55,6 +58,9 @@ declare const _default: {
         staleRunAfterMinutes: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
         historyRetentionDays: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
         maxSummaryChars: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
+        boardRefreshSeconds: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
+        autoDispatchEnabled: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
+        enableBoardNotifications: import("@deepseek-ai/schemastery").default<any, any, "volatile">;
     }>>, "plain">;
     apply: typeof apply;
 };

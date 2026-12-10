@@ -147,6 +147,7 @@ export function createRunTools(engine) {
                 const result = await active.runService.begin({
                     sessionId,
                     runId: String(args.runId),
+                    taskId: args.taskId,
                     executionToken: args.executionToken,
                     source: 'task_run_begin',
                 });

@@ -9,7 +9,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { TaskEngineError, invalidArguments } from '../errors.js';
-import { TABLES, activeRunRecordSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, scheduleTestSchema, } from '../domain/records.js';
+import { TABLES, activeRunRecordSchema, boardRunRequestSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, scheduleTestSchema, } from '../domain/records.js';
 import { runTransitionProblem, stepTransitionProblem } from '../domain/state.js';
 const META_KEY = 'global';
 export class Repository {
@@ -21,6 +21,7 @@ export class Repository {
     idempotency;
     activeRuns;
     runIndex;
+    boardRuns;
     scheduleTests;
     scheduleOps;
     meta;
@@ -33,9 +34,38 @@ export class Repository {
         this.idempotency = domain.table(TABLES.idempotency);
         this.activeRuns = domain.table(TABLES.activeRuns);
         this.runIndex = domain.table(TABLES.runIndex);
+        this.boardRuns = domain.table(TABLES.boardRuns);
         this.scheduleTests = domain.table(TABLES.scheduleTests);
         this.scheduleOps = domain.table(TABLES.scheduleOps);
         this.meta = domain.table(TABLES.meta);
+    }
+    getBoardRunRequest(sessionId, requestId) {
+        return this.boardRuns.get(JSON.stringify([sessionId, requestId]));
+    }
+    findBoardDispatchAttempt(sessionId, requestId) {
+        for (const [, row] of this.boardRuns.entries()) {
+            if (row.ownerSessionId === sessionId && row.dispatchAttempts.includes(requestId))
+                return row;
+        }
+        return undefined;
+    }
+    async pruneBoardRunRequests(retentionDays) {
+        const cutoff = this.now().getTime() - retentionDays * 86_400_000;
+        for (const [key, row] of this.boardRuns.entries()) {
+            if (Date.parse(row.updatedAt) < cutoff && (!row.runId || !this.getRun(row.runId))) {
+                await this.write(async () => { await this.boardRuns.delete(key); }, 'TASK_STORAGE_ERROR');
+            }
+        }
+    }
+    async saveBoardRunRequest(row) {
+        const parsed = boardRunRequestSchema.parse(row);
+        const key = JSON.stringify([row.ownerSessionId, row.requestId]);
+        await this.write(async () => {
+            if (this.boardRuns.get(key) === undefined)
+                await this.boardRuns.put(key, parsed);
+            else
+                await this.boardRuns.update(key, () => parsed);
+        }, 'TASK_STORAGE_ERROR');
     }
     scheduleTestRows(taskId, scheduleId) {
         return [...this.scheduleTests.entries()]

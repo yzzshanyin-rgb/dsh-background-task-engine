@@ -22,6 +22,7 @@ import { type IntegrityReport } from '../storage/spec.js';
 import { ScheduleAdapter } from './schedule-adapter.js';
 import { TaskService } from './task-service.js';
 import { RunService } from './run-service.js';
+import { ExecutionDispatchService, type ExecutionDispatchAdapter } from './execution-dispatch.js';
 export type IntegrityStatus = 'ok' | 'issues' | 'unknown';
 export interface EngineDiagnostics {
     storageAvailable: boolean;
@@ -50,6 +51,7 @@ export interface EngineDiagnostics {
 export declare class TaskEngine {
     private readonly ctx;
     private readonly now;
+    private readonly executionAdapter?;
     readonly config: EngineConfig;
     readonly ready: Promise<void>;
     private domain?;
@@ -59,11 +61,12 @@ export declare class TaskEngine {
     private ledger?;
     private tasks?;
     private runs?;
+    private execution?;
     private initError?;
     private boardFence;
     private disposed;
     private readonly diagnostics;
-    constructor(ctx: HostContextLike, config: EngineConfig, now?: () => string);
+    constructor(ctx: HostContextLike, config: EngineConfig, now?: () => string, executionAdapter?: ExecutionDispatchAdapter | undefined);
     private init;
     /** Wait for startup to finish; throws a TaskEngineError when storage is unavailable. */
     waitReady(): Promise<void>;
@@ -71,6 +74,7 @@ export declare class TaskEngine {
     get runService(): RunService;
     /** TaskService may be used for schedule-only operations; storage must be ready. */
     get scheduleAdapter(): ScheduleAdapter;
+    get executionDispatch(): ExecutionDispatchService;
     get repository(): Repository;
     /** True when board routes are protected by the same-origin fence. */
     get boardFenceActive(): boolean;
@@ -166,6 +170,8 @@ export declare const domainSchemas: {
         requiredCompleted: import("zod").ZodNumber;
         totalSteps: import("zod").ZodNumber;
         startedAt: import("zod").ZodString;
+        claimedAt: import("zod").ZodOptional<import("zod").ZodString>;
+        boardRequestId: import("zod").ZodOptional<import("zod").ZodString>;
         updatedAt: import("zod").ZodString;
         finishedAt: import("zod").ZodOptional<import("zod").ZodString>;
         summary: import("zod").ZodOptional<import("zod").ZodString>;

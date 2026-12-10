@@ -42,10 +42,12 @@ export interface EngineConfig {
   staleRunAfterMinutes: ConfigRef<number>
   historyRetentionDays: ConfigRef<number>
   maxSummaryChars: ConfigRef<number>
+  boardRefreshSeconds: ConfigRef<number>
+  autoDispatchEnabled: ConfigRef<boolean>
+  enableBoardNotifications: ConfigRef<boolean>
 }
 
-/** Plain numbers, used for defaults, diagnostics and tests. */
-export type EngineConfigValues = { [K in keyof EngineConfig]: number }
+export type EngineConfigValues = { [K in keyof EngineConfig]: ReturnType<EngineConfig[K]['get']> }
 
 export const CONFIG_LIMITS = {
   maxTasksPerOwner: { min: 1, max: 1000, default: 100 },
@@ -56,10 +58,14 @@ export const CONFIG_LIMITS = {
   staleRunAfterMinutes: { min: 1, max: 1440, default: 30 },
   historyRetentionDays: { min: 1, max: 3650, default: 90 },
   maxSummaryChars: { min: 100, max: 10000, default: 2000 },
+  boardRefreshSeconds: { min: 3, max: 60, default: 5 },
 } as const
 
 /** Every configuration key, in declaration order. */
-export const CONFIG_KEYS = Object.keys(CONFIG_LIMITS) as (keyof EngineConfig)[]
+const NUMERIC_KEYS = Object.keys(CONFIG_LIMITS) as (keyof typeof CONFIG_LIMITS)[]
+export const BOOLEAN_DEFAULTS = { autoDispatchEnabled: false, enableBoardNotifications: true }
+const BOOLEAN_KEYS = Object.keys(BOOLEAN_DEFAULTS) as (keyof typeof BOOLEAN_DEFAULTS)[]
+export const CONFIG_KEYS = [...NUMERIC_KEYS, ...BOOLEAN_KEYS]
 
 /**
  * A field the Plugins page may edit.
@@ -128,6 +134,13 @@ export const Config = Schema.object({
       .default(CONFIG_LIMITS.maxSummaryChars.default)
       .description('运行/步骤摘要最大字符数（默认 2000），超长截断。'),
   ),
+  boardRefreshSeconds: editable(Schema.number().min(CONFIG_LIMITS.boardRefreshSeconds.min)
+    .max(CONFIG_LIMITS.boardRefreshSeconds.max).default(CONFIG_LIMITS.boardRefreshSeconds.default)
+    .description('任务看板活跃刷新间隔（秒）。')),
+  autoDispatchEnabled: editable(Schema.boolean().default(BOOLEAN_DEFAULTS.autoDispatchEnabled)
+    .description('仅在宿主提供可验证、授权的投递适配器时开启自动投递。')),
+  enableBoardNotifications: editable(Schema.boolean().default(BOOLEAN_DEFAULTS.enableBoardNotifications)
+    .description('在任务看板显示运行结果和异常提醒。')),
 }).description('dsh-background-task-engine 配置（所有数值均有下界/上界校验）。')
 
 export const DEFAULT_CONFIG: EngineConfigValues = {
@@ -139,6 +152,8 @@ export const DEFAULT_CONFIG: EngineConfigValues = {
   staleRunAfterMinutes: CONFIG_LIMITS.staleRunAfterMinutes.default,
   historyRetentionDays: CONFIG_LIMITS.historyRetentionDays.default,
   maxSummaryChars: CONFIG_LIMITS.maxSummaryChars.default,
+  boardRefreshSeconds: CONFIG_LIMITS.boardRefreshSeconds.default,
+  ...BOOLEAN_DEFAULTS,
 }
 
 /** Read a field that may be a live reference or a plain value. */
@@ -158,7 +173,7 @@ function unwrap(source: unknown): unknown {
  * edited by hand after load — then the default is safer than throwing inside a
  * tool call.
  */
-function coerce(source: unknown, key: keyof EngineConfig, strict: boolean): number {
+function coerce(source: unknown, key: keyof typeof CONFIG_LIMITS, strict: boolean): number {
   const limits = CONFIG_LIMITS[key]
   const raw = unwrap(source)
   if (raw === undefined || raw === null) return limits.default
@@ -184,35 +199,35 @@ export function resolveConfig(raw?: unknown): EngineConfig {
   if (raw === undefined || raw === null) return configRefs()
   if (typeof raw !== 'object') throw new Error('配置必须是对象')
   const source = raw as Record<string, unknown>
-  const config = {} as Record<keyof EngineConfig, ConfigRef<number>>
-  for (const key of CONFIG_KEYS) {
+  const config = {} as EngineConfig
+  for (const key of NUMERIC_KEYS) {
     const field = source[key]
-    // Load-time validation: a bad profile value fails the plugin, not a later tool call.
     coerce(field, key, true)
     config[key] = { get: () => coerce(field, key, false) }
   }
-  return config as EngineConfig
+  for (const key of BOOLEAN_KEYS) {
+    const field = source[key]
+    const read = (strict: boolean) => {
+      const raw = unwrap(field)
+      if (typeof raw === 'boolean') return raw
+      if (strict && raw !== undefined && raw !== null) throw new Error(`配置项 ${key} 必须是布尔值`)
+      return BOOLEAN_DEFAULTS[key]
+    }
+    read(true)
+    config[key] = { get: () => read(false) }
+  }
+  return config
 }
 
-/**
- * Build references over plain numbers.
- *
- * Used for defaults and tests, and by callers that only have values (an
- * embedded engine). A field left out keeps its default.
- */
+/** Build validated references over static values. */
 export function configRefs(values: Partial<EngineConfigValues> = {}): EngineConfig {
-  const config = {} as Record<keyof EngineConfig, ConfigRef<number>>
-  for (const key of CONFIG_KEYS) {
-    const value = values[key] ?? CONFIG_LIMITS[key].default
-    coerce(value, key, true)
-    config[key] = { get: () => value }
-  }
-  return config as EngineConfig
+  return resolveConfig(values)
 }
 
 /** Snapshot every field as a plain object (diagnostics, logs, tests). */
 export function configValues(config: EngineConfig): EngineConfigValues {
   const values = {} as EngineConfigValues
-  for (const key of CONFIG_KEYS) values[key] = config[key].get()
+  for (const key of NUMERIC_KEYS) values[key] = config[key].get()
+  for (const key of BOOLEAN_KEYS) values[key] = config[key].get()
   return values
 }

@@ -24,11 +24,13 @@ import { ScheduleAdapter } from './schedule-adapter.js';
 import { ScheduleLedger } from './schedule-ledger.js';
 import { TaskService } from './task-service.js';
 import { RunService } from './run-service.js';
+import { ExecutionDispatchService } from './execution-dispatch.js';
 import { nowIso } from '../utils/time.js';
 import { KeyedMutex } from '../utils/mutex.js';
 export class TaskEngine {
     ctx;
     now;
+    executionAdapter;
     config;
     ready;
     domain;
@@ -38,6 +40,7 @@ export class TaskEngine {
     ledger;
     tasks;
     runs;
+    execution;
     initError;
     boardFence = false;
     disposed = false;
@@ -58,9 +61,10 @@ export class TaskEngine {
         integrity: null,
         migrations: null,
     };
-    constructor(ctx, config, now = nowIso) {
+    constructor(ctx, config, now = nowIso, executionAdapter) {
         this.ctx = ctx;
         this.now = now;
+        this.executionAdapter = executionAdapter;
         this.config = config;
         this.schedules = new ScheduleAdapter(() => optionalService(ctx, 'schedule'), { warn: (...args) => ctx.logger?.warn?.(...args) });
         this.diagnostics.scheduleAvailable = this.schedules.available;
@@ -98,9 +102,11 @@ export class TaskEngine {
             this.ledger = new ScheduleLedger(this.repo, this.schedules, this.audit, () => new Date(this.now()), ownerLock);
             this.tasks = new TaskService(this.repo, this.config, this.audit, this.schedules, this.ledger, this.now, ownerLock);
             this.runs = new RunService(this.repo, this.config, this.audit, () => new Date(this.now()), ownerLock);
+            this.execution = new ExecutionDispatchService(this.repo, this.runs, this.config, this.audit, this.now, this.executionAdapter);
             this.diagnostics.migrations = await runMigrations(domain, MIGRATIONS, () => new Date(this.now()), (message) => this.ctx.logger?.info?.(message));
             await this.runs.recoverCreations();
             await this.repo.recoverScheduleTests(this.config.historyRetentionDays.get());
+            await this.repo.pruneBoardRunRequests(this.config.historyRetentionDays.get());
             this.diagnostics.storageAvailable = true;
             this.diagnostics.taskCount = this.repo.listTasks().length;
             this.diagnostics.runCount = this.repo.listRuns().length;
@@ -153,6 +159,11 @@ export class TaskEngine {
         if (!this.schedules)
             throw new TaskEngineError('TASK_STORAGE_ERROR', '插件尚未初始化');
         return this.schedules;
+    }
+    get executionDispatch() {
+        if (!this.execution)
+            throw new TaskEngineError('TASK_STORAGE_ERROR', '插件尚未完成存储初始化');
+        return this.execution;
     }
     get repository() {
         if (!this.repo)

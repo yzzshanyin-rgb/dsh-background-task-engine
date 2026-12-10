@@ -33,9 +33,13 @@ export const CONFIG_LIMITS = {
     staleRunAfterMinutes: { min: 1, max: 1440, default: 30 },
     historyRetentionDays: { min: 1, max: 3650, default: 90 },
     maxSummaryChars: { min: 100, max: 10000, default: 2000 },
+    boardRefreshSeconds: { min: 3, max: 60, default: 5 },
 };
 /** Every configuration key, in declaration order. */
-export const CONFIG_KEYS = Object.keys(CONFIG_LIMITS);
+const NUMERIC_KEYS = Object.keys(CONFIG_LIMITS);
+export const BOOLEAN_DEFAULTS = { autoDispatchEnabled: false, enableBoardNotifications: true };
+const BOOLEAN_KEYS = Object.keys(BOOLEAN_DEFAULTS);
+export const CONFIG_KEYS = [...NUMERIC_KEYS, ...BOOLEAN_KEYS];
 /**
  * A field the Plugins page may edit.
  *
@@ -86,6 +90,13 @@ export const Config = Schema.object({
         .max(CONFIG_LIMITS.maxSummaryChars.max)
         .default(CONFIG_LIMITS.maxSummaryChars.default)
         .description('运行/步骤摘要最大字符数（默认 2000），超长截断。')),
+    boardRefreshSeconds: editable(Schema.number().min(CONFIG_LIMITS.boardRefreshSeconds.min)
+        .max(CONFIG_LIMITS.boardRefreshSeconds.max).default(CONFIG_LIMITS.boardRefreshSeconds.default)
+        .description('任务看板活跃刷新间隔（秒）。')),
+    autoDispatchEnabled: editable(Schema.boolean().default(BOOLEAN_DEFAULTS.autoDispatchEnabled)
+        .description('仅在宿主提供可验证、授权的投递适配器时开启自动投递。')),
+    enableBoardNotifications: editable(Schema.boolean().default(BOOLEAN_DEFAULTS.enableBoardNotifications)
+        .description('在任务看板显示运行结果和异常提醒。')),
 }).description('dsh-background-task-engine 配置（所有数值均有下界/上界校验）。');
 export const DEFAULT_CONFIG = {
     maxTasksPerOwner: CONFIG_LIMITS.maxTasksPerOwner.default,
@@ -96,6 +107,8 @@ export const DEFAULT_CONFIG = {
     staleRunAfterMinutes: CONFIG_LIMITS.staleRunAfterMinutes.default,
     historyRetentionDays: CONFIG_LIMITS.historyRetentionDays.default,
     maxSummaryChars: CONFIG_LIMITS.maxSummaryChars.default,
+    boardRefreshSeconds: CONFIG_LIMITS.boardRefreshSeconds.default,
+    ...BOOLEAN_DEFAULTS,
 };
 /** Read a field that may be a live reference or a plain value. */
 function unwrap(source) {
@@ -144,33 +157,36 @@ export function resolveConfig(raw) {
         throw new Error('配置必须是对象');
     const source = raw;
     const config = {};
-    for (const key of CONFIG_KEYS) {
+    for (const key of NUMERIC_KEYS) {
         const field = source[key];
-        // Load-time validation: a bad profile value fails the plugin, not a later tool call.
         coerce(field, key, true);
         config[key] = { get: () => coerce(field, key, false) };
     }
-    return config;
-}
-/**
- * Build references over plain numbers.
- *
- * Used for defaults and tests, and by callers that only have values (an
- * embedded engine). A field left out keeps its default.
- */
-export function configRefs(values = {}) {
-    const config = {};
-    for (const key of CONFIG_KEYS) {
-        const value = values[key] ?? CONFIG_LIMITS[key].default;
-        coerce(value, key, true);
-        config[key] = { get: () => value };
+    for (const key of BOOLEAN_KEYS) {
+        const field = source[key];
+        const read = (strict) => {
+            const raw = unwrap(field);
+            if (typeof raw === 'boolean')
+                return raw;
+            if (strict && raw !== undefined && raw !== null)
+                throw new Error(`配置项 ${key} 必须是布尔值`);
+            return BOOLEAN_DEFAULTS[key];
+        };
+        read(true);
+        config[key] = { get: () => read(false) };
     }
     return config;
+}
+/** Build validated references over static values. */
+export function configRefs(values = {}) {
+    return resolveConfig(values);
 }
 /** Snapshot every field as a plain object (diagnostics, logs, tests). */
 export function configValues(config) {
     const values = {};
-    for (const key of CONFIG_KEYS)
+    for (const key of NUMERIC_KEYS)
+        values[key] = config[key].get();
+    for (const key of BOOLEAN_KEYS)
         values[key] = config[key].get();
     return values;
 }

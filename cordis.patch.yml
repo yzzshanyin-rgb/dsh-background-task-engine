@@ -18,3 +18,6 @@
         staleRunAfterMinutes: 30
         historyRetentionDays: 90
         maxSummaryChars: 2000
+        boardRefreshSeconds: 5
+        autoDispatchEnabled: false
+        enableBoardNotifications: true

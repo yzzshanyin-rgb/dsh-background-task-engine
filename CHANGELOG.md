@@ -4,6 +4,12 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- 看板可立即创建排队运行、冻结任务模板、复制原会话认领指令和取消排队。网络重试复用同一运行。
+- 投递前保存意图，投递结果未知时保留运行供核验。原生定时投递回执和 Agent 执行结果分别展示。
+- 活跃看板默认每 5 秒刷新，展示运行进度、等待时间、执行耗时、产出引用和结果提醒。旧数据继续使用存储 schema 2。
+
 ## [1.2.12] - 2026-12-09
 
 - 确认对账后可重新关联编辑前已创建的宿主定时规则，保留之后的模板修改。

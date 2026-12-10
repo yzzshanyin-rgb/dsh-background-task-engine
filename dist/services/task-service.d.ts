@@ -217,6 +217,8 @@ export declare class TaskService {
             occurrenceKey?: string | undefined;
             idempotencyKey?: string | undefined;
             currentStepId?: string | undefined;
+            claimedAt?: string | undefined;
+            boardRequestId?: string | undefined;
             finishedAt?: string | undefined;
             summary?: string | undefined;
             error?: {
@@ -248,6 +250,76 @@ export declare class TaskService {
                 confirmedAt: string;
                 confirmationNote?: string | undefined;
             } | undefined;
+        } | null;
+        latestDelivery: {
+            scheduledAt: string;
+            deliveredAt: string;
+            run: {
+                runId: string;
+                taskId: string;
+                taskRevision: number;
+                taskOwnerSessionId: string;
+                sessionId: string;
+                status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+                triggerType: "manual" | "schedule";
+                progress: number;
+                requiredTotal: number;
+                requiredCompleted: number;
+                totalSteps: number;
+                startedAt: string;
+                updatedAt: string;
+                templateSnapshot: {
+                    revision: number;
+                    title: string;
+                    steps: {
+                        stepId: string;
+                        title: string;
+                        instruction: string;
+                        order: number;
+                        required: boolean;
+                        completionCriteria?: string | undefined;
+                        retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
+                    }[];
+                };
+                schemaVersion: number;
+                scheduleId?: string | undefined;
+                occurrenceKey?: string | undefined;
+                idempotencyKey?: string | undefined;
+                currentStepId?: string | undefined;
+                claimedAt?: string | undefined;
+                boardRequestId?: string | undefined;
+                finishedAt?: string | undefined;
+                summary?: string | undefined;
+                error?: {
+                    code: string;
+                    message: string;
+                } | undefined;
+                artifacts?: {
+                    kind: "https_url" | "host_file";
+                    label: string;
+                    ref: string;
+                }[] | undefined;
+                attentionAcknowledged?: {
+                    reason: "failed" | "interrupted";
+                    acknowledgedAt: string;
+                } | undefined;
+                resumesRunId?: string | undefined;
+                boardRecoveryPreview?: string | undefined;
+                lastHeartbeatAt?: string | undefined;
+                leaseExpiresAt?: string | undefined;
+                executionToken?: string | undefined;
+                requiresExecutionToken?: boolean | undefined;
+                executionGeneration?: number | undefined;
+                staleDetectedAt?: string | undefined;
+                failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
+                needsUserConfirmation?: boolean | undefined;
+                recoveryConfirmation?: {
+                    sourceRunId: string;
+                    failedStepIds: string[];
+                    confirmedAt: string;
+                    confirmationNote?: string | undefined;
+                } | undefined;
+            } | null;
         } | null;
         latestTest: {
             testId: string;
@@ -285,6 +357,8 @@ export declare class TaskService {
                 occurrenceKey?: string | undefined;
                 idempotencyKey?: string | undefined;
                 currentStepId?: string | undefined;
+                claimedAt?: string | undefined;
+                boardRequestId?: string | undefined;
                 finishedAt?: string | undefined;
                 summary?: string | undefined;
                 error?: {

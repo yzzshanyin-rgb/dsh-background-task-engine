@@ -535,17 +535,22 @@ describe('schedule linkage (PRD 14.3)', () => {
     expect(first.scheduleId).toBe('sch_0001')
     expect(first.occurrenceKey).toBe('2026-11-26T01:00:00.000Z')
 
-    // Duplicate delivery of the same occurrence must not start a second run.
-    const duplicate = expectOk(
-      await harness.call('task_run_begin', SESSION_A, { triggerPayload: delivery('2026-11-26T01:00:00.000Z') }),
-    )
-    expect(duplicate.runId).toBe(first.runId)
-    expect(duplicate.deduplicated).toBe(true)
-    expect(duplicate).not.toHaveProperty('executionToken')
+    const conflict = await harness.call('task_run_begin', SESSION_A, {
+      triggerPayload: delivery('2026-11-26T01:00:00.000Z'), occurrenceKey: 'wrong-occurrence',
+    })
+    expect(errorCode(conflict)).toBe('TASK_INVALID_ARGUMENTS')
 
-    // Delivery alone never advances the run to a terminal state.
+    // Caller-specific keys must not split the authoritative schedule occurrence.
+    const payload = delivery('2026-11-26T01:00:00.000Z')
+    const duplicates = await Promise.all(Array.from({ length: 10 }, (_, index) =>
+      harness.call('task_run_begin', SESSION_A, { triggerPayload: payload, idempotencyKey: 'caller-key-' + index })))
+    for (const result of duplicates) {
+      const duplicate = expectOk(result)
+      expect(duplicate).toMatchObject({ runId: first.runId, deduplicated: true })
+      expect(duplicate).not.toHaveProperty('executionToken')
+    }
     const current = expectOk(await harness.call('task_run_history', SESSION_A, { taskId: task.taskId }))
-    expect((current.items as Array<Record<string, unknown>>)[0]!.status).toBe('running')
+    expect(current.items).toEqual([expect.objectContaining({ status: 'running', runId: first.runId })])
   })
 
   it('requires a matching task when a host delivery bundles multiple reminders', async () => {

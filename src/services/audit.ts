@@ -15,6 +15,8 @@ export type AuditEventName =
   | 'task.updated'
   | 'task.archived'
   | 'task.run.started'
+  | 'task.run.claimed'
+  | 'task.run.dispatch'
   | 'task.step.changed'
   | 'task.run.finished'
   | 'task.schedule.changed'

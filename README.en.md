@@ -17,6 +17,7 @@ backend — it composes the Host's own `ctx.schedule`, `ctx.storageDomain` and
 
 - [Install](#install)
 - [Tools](#tools)
+- [Task board](#task-board)
 - [Execution protocol](#execution-protocol)
 - [Data model](#data-model)
 - [Configuration](#configuration)
@@ -96,7 +97,25 @@ plus a small reference — never a copy of cron state.
 
 If reconciliation reaches `failed_needs_user`, call `task_schedule(action:"status")` for the pending `operationId` and current `revision`. Check the task, Session, and timing in DSH's native scheduler, then call `task_schedule(action:"reconcile", taskId, operationId, expectedRevision, confirmed:true)`. The same action is available under Schedule operation records in the task board. This reads the host rule and settles the local link or journal when the evidence permits it. Resolve any remaining conflict in DSH and retry reconciliation. When reconciliation verifies a create left no host rule, retry `create`.
 
-Board reads show whether a queued run's claim deadline has passed. Board test and recovery requests use a caller-generated `requestId` of 8–100 letters, digits, underscores, or hyphens. Reuse the same ID when retrying a request.
+Board reads show whether a queued run's claim deadline has passed. Board start, redelivery, schedule test, and recovery requests use a caller-generated `requestId` of 8–100 letters, digits, underscores, or hyphens. Reuse the same ID when retrying a request.
+
+## Task board
+
+Choose **Run now** from the task list or detail. The server freezes the current
+template and queues a run, then the board opens that run's detail. Copy the
+execution instruction into the original DSH conversation so the Agent can claim
+the run. The detail shows the claim deadline and lets you cancel a queued run.
+
+Run progress, queue wait, execution time, and artifact references come from the
+server. Active views refresh every five seconds by default while visible. If
+refresh fails, the board retains and marks the previous data and backs off to
+60 seconds. The schedule detail shows the native receipt and its matching run
+when available. The notification view links to the relevant run or task, and
+reading a notification preserves any outstanding recovery action.
+
+The local board currently supports copying the execution instruction. Enabling
+automatic delivery also requires a verified host adapter that binds each
+request to its authorized session. See the [TOP1 acceptance record](docs/TOP1-ACCEPTANCE.md).
 
 ## Execution protocol
 
@@ -133,7 +152,7 @@ finished.**
 
 ## Data model
 
-StorageDomain unit `dsh_background_task_engine`, schema version `1`
+StorageDomain unit `dsh_background_task_engine`, schema version `2`
 (the underscore form is required: the host's unit-name rule is
 `/^[a-z][a-z0-9_]*$/`).
 
@@ -142,6 +161,7 @@ StorageDomain unit `dsh_background_task_engine`, schema version `1`
 | `tasks` | `taskId` | template, status, revision, owner Session, steps, schedule reference |
 | `task_runs` | `runId` | status, trigger, snapshot, progress, times, summary/error, `resumesRunId` |
 | `task_run_steps` | `runId/stepId` | per-run step status, attempt, times, summary/error |
+| `board_run_requests` | session and request ID | queued run creation, delivery attempts, and receipts for the same run |
 | `meta` | `global` | `schemaVersion`, applied-migration ledger, recovery/prune timestamps |
 
 Status machines:
@@ -164,7 +184,7 @@ are never pruned.
 
 ## Configuration
 
-All eight numbers are edited from the card at **Settings → Plugins → dsh-background-task-engine**;
+Configuration is edited from the card at **Settings → Plugins → dsh-background-task-engine**;
 saving applies immediately, with no restart. The same keys can be written to the profile's
 `cordis.patch.yml` — both paths edit one configuration.
 
@@ -186,6 +206,9 @@ values fail the load rather than being clamped.
 | `staleRunAfterMinutes` | 30 | 1–1440 | age at which a startup scan marks a run `interrupted` |
 | `historyRetentionDays` | 90 | 1–3650 | terminal run retention |
 | `maxSummaryChars` | 2000 | 100–10000 | summary truncation bound |
+| `boardRefreshSeconds` | 5 | 3–60 | active board refresh interval in seconds |
+| `autoDispatchEnabled` | false | true / false | permit automatic delivery when a verified host adapter is available |
+| `enableBoardNotifications` | true | true / false | enable in-board result and exception notifications |
 
 ## Errors
 

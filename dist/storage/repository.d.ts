@@ -8,7 +8,7 @@
  * oracle.
  */
 import { invalidArguments } from '../errors.js';
-import { type ActiveRunRecord, type GlobalState, type IdempotencyRecord, type RunIndexRecord, type RunRecord, type RunStepRecord, type ScheduleOpRecord, type ScheduleTest, type TaskRecord } from '../domain/records.js';
+import { type ActiveRunRecord, type BoardRunRequest, type GlobalState, type IdempotencyRecord, type RunIndexRecord, type RunRecord, type RunStepRecord, type ScheduleOpRecord, type ScheduleTest, type TaskRecord } from '../domain/records.js';
 import type { DomainLike, KvTableLike } from '../host.js';
 export interface MutateOptions {
     now: () => Date;
@@ -22,10 +22,15 @@ export declare class Repository {
     readonly idempotency: KvTableLike<IdempotencyRecord>;
     readonly activeRuns: KvTableLike<ActiveRunRecord>;
     readonly runIndex: KvTableLike<RunIndexRecord>;
+    private readonly boardRuns;
     readonly scheduleTests: KvTableLike<ScheduleTest>;
     readonly scheduleOps: KvTableLike<ScheduleOpRecord>;
     readonly meta: KvTableLike<GlobalState>;
     constructor(domain: DomainLike, now: () => Date);
+    getBoardRunRequest(sessionId: string, requestId: string): BoardRunRequest | undefined;
+    findBoardDispatchAttempt(sessionId: string, requestId: string): BoardRunRequest | undefined;
+    pruneBoardRunRequests(retentionDays: number): Promise<void>;
+    saveBoardRunRequest(row: BoardRunRequest): Promise<void>;
     scheduleTestRows(taskId: string, scheduleId: string): ScheduleTest[];
     saveScheduleTest(test: ScheduleTest): Promise<void>;
     recoverScheduleTests(retentionDays: number): Promise<void>;

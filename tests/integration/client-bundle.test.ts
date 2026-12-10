@@ -234,7 +234,7 @@ interface Harness {
 function mountClient(
   form: FakeForm,
   served: string[],
-  options: { fetchImpl?: (url: string, init?: unknown) => Promise<unknown>; session?: string; clipboard?: (text: string) => Promise<void> } = {},
+  options: { fetchImpl?: (url: string, init?: unknown) => Promise<unknown>; session?: string; clipboard?: (text: string) => Promise<void>; sessionStorage?: Map<string, string> } = {},
 ): Harness {
   const source = readFileSync(CLIENT_ENTRY, 'utf8')
   const { React, render } = createReact()
@@ -243,6 +243,12 @@ function mountClient(
   const storage = new Map<string, string>()
   if (options.session !== undefined) storage.set('dsh-background-task-engine:session', options.session)
   const windowStub = {
+    crypto: globalThis.crypto,
+    sessionStorage: options.sessionStorage ? {
+      getItem: (key: string) => options.sessionStorage?.get(key) ?? null,
+      setItem: (key: string, value: string) => options.sessionStorage?.set(key, value),
+      removeItem: (key: string) => options.sessionStorage?.delete(key),
+    } : undefined,
     __ModuleLoader__: {
       load(next: { id: string; factory: (require: (id: string) => unknown) => unknown }) {
         definition = next
@@ -646,6 +652,88 @@ describe('task board', () => {
     expect(text).toContain('已完成')
   })
 
+  it('reuses the start request after a network error and opens the exact queued run', async () => {
+    const requests: Array<Record<string, unknown>> = []
+    const clipboard: string[] = []
+    const runId = 'run_board_queued'
+    const queued = {
+      runId, taskId: BOARD_FIXTURE.items[0]!.taskId, title: '指定排队运行', status: 'queued',
+      startedAt: '2026-11-26T00:00:00.000Z', awaitingAgent: true, totalSteps: 1,
+      dispatch: { status: 'unavailable', manualPrompt: '认领 ' + runId },
+    }
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      clipboard: async value => { clipboard.push(value) },
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/action')) {
+          requests.push(JSON.parse((init as { body: string }).body))
+          if (requests.length === 1) throw new Error('暂时离线')
+          return jsonResponse({ taskId: queued.taskId, runId, status: 'queued', dispatch: queued.dispatch })
+        }
+        if (url.includes('/run?')) {
+          expect(url).toContain('runId=' + runId)
+          return jsonResponse({ run: queued, steps: [] })
+        }
+        return jsonResponse(BOARD_FIXTURE)
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    toggleBoard(await settle(harness, Component, {}), true)
+    const clickNow = (tree: TreeNode | null) => {
+      const start = findAll(tree, node => node.type === 'button' && textOf(node) === '立即执行')[0]!
+      ;(start.props.onClick as () => void)()
+      ;(start.props.onClick as () => void)()
+    }
+    clickNow(await settle(harness, Component, {}))
+    const offline = await settle(harness, Component, {})
+    expect(textOf(offline)).toContain('暂时离线')
+    expect(requests).toHaveLength(1)
+    clickNow(offline)
+    const detail = await settle(harness, Component, {})
+    expect(requests).toHaveLength(2)
+    expect(requests[0]).toEqual(requests[1])
+    expect(requests[0]).toMatchObject({ action: 'start-run', taskId: queued.taskId, requestId: expect.any(String) })
+    expect(textOf(detail)).toContain(runId)
+    const copy = findAll(detail, node => node.type === 'button' && textOf(node) === '复制继续执行指令')[0]!
+    ;(copy.props.onClick as () => void)()
+    await settle(harness, Component, {})
+    expect(clipboard).toEqual([queued.dispatch.manualPrompt])
+    toggleBoard(await settle(harness, Component, {}), false)
+    await settle(harness, Component, {})
+  })
+
+  it('opens the run for a notification and marks it read without a write request', async () => {
+    const sessionStorage = new Map<string, string>()
+    const notices = { enabled: true, items: [{ id: 'event_1', kind: 'failed', title: '失败的任务',
+      at: '2026-11-26T00:00:00.000Z', runId: 'run_notice_1', taskId: 'tsk_notice_1' }] }
+    const urls: string[] = []
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001', sessionStorage,
+      fetchImpl: async (url, init) => {
+        urls.push(url)
+        expect((init as { method?: string }).method).toBeUndefined()
+        if (url.includes('/notifications?')) return jsonResponse(notices)
+        if (url.includes('/run?')) return jsonResponse({ run: {
+          runId: 'run_notice_1', taskId: 'tsk_notice_1', status: 'failed',
+        }, steps: [] })
+        return jsonResponse(BOARD_FIXTURE)
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const current = () => settle(harness, Component, {})
+    const button = (tree: TreeNode | null, match: string, exact = true) =>
+      findAll(tree, node => node.type === 'button' && (exact ? textOf(node) === match : textOf(node).includes(match)))[0]!
+    const click = (node: TreeNode) => (node.props.onClick as () => void)()
+    toggleBoard(await current(), true)
+    click(button(await current(), '结果与提醒'))
+    const unread = button(await current(), '失败的任务', false)
+    expect(textOf(unread)).toContain('未读')
+    click(unread)
+    expect(textOf(await current())).toContain('run_notice_1')
+    expect(urls.at(-1)).toContain('/run?session=sess_alpha_0001&runId=run_notice_1')
+    expect([...sessionStorage.values()]).toEqual(['read'])
+  })
+
   it('opens a task detail with its steps and runs', async () => {
     const posted: unknown[] = []
     const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
@@ -889,13 +977,15 @@ describe('board onboarding and refresh', () => {
       render()
       await vi.advanceTimersByTimeAsync(0)
       expect(textOf(render())).toContain('核对资料')
-      await vi.advanceTimersByTimeAsync(10000)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(count).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
       const failed = render()
       expect(textOf(failed)).toContain('更新失败')
       expect(textOf(failed)).toContain('核对资料')
-      await vi.advanceTimersByTimeAsync(10000)
+      await vi.advanceTimersByTimeAsync(9999)
       expect(count).toBe(2)
-      await vi.advanceTimersByTimeAsync(10000)
+      await vi.advanceTimersByTimeAsync(1)
       expect(count).toBe(3)
       await vi.advanceTimersByTimeAsync(30000)
       expect(count).toBe(3)

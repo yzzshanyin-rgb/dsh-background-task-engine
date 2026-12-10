@@ -123,6 +123,7 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
             { path: `${ROUTE_PREFIX}/run`, handler: runRoute(engine) },
             { path: `${ROUTE_PREFIX}/action`, handler: actionRoute(engine) },
             { path: `${ROUTE_PREFIX}/attention`, handler: attentionRoute(engine) },
+            { path: `${ROUTE_PREFIX}/notifications`, handler: notificationsRoute(engine) },
         ];
         for (const route of routes) {
             try {
@@ -162,6 +163,7 @@ function statusRoute(engine, binding) {
                 lastRecoveryScanAt: diagnostics.lastRecoveryScanAt ?? null,
                 unsettledScheduleOps: diagnostics.unsettledScheduleOps,
                 needsUserScheduleOps: diagnostics.needsUserScheduleOps,
+                executionCapabilities: diagnostics.storageAvailable ? active.executionDispatch.capabilities() : null,
                 // The board routes are served by the host's local web server, which has no
                 // per-request authentication: the session below is a data selector, not a
                 // verified identity. Saying so in the payload keeps the UI honest.
@@ -233,7 +235,9 @@ function tasksRoute(engine) {
                     },
                 };
             });
-            return { items, nextCursor: page.nextCursor ?? null };
+            return { items, nextCursor: page.nextCursor ?? null,
+                boardRefreshSeconds: active.config.boardRefreshSeconds.get(),
+                enableBoardNotifications: active.config.enableBoardNotifications.get() };
         });
     };
 }
@@ -254,9 +258,11 @@ function taskRoute(engine) {
             const schedule = scheduleData === null ? null : {
                 ...scheduleData,
                 latestScheduledRun: scheduledRun(scheduleData.latestScheduledRun),
+                latestDelivery: scheduleData.latestDelivery && { ...scheduleData.latestDelivery, run: scheduledRun(scheduleData.latestDelivery.run) },
                 latestTest: test && { ...test, run: scheduledRun(test.run) },
             };
             return {
+                boardRefreshSeconds: active.config.boardRefreshSeconds.get(),
                 task: {
                     taskId: task.taskId,
                     title: task.title,
@@ -303,6 +309,7 @@ function runRoute(engine) {
             const run = active.repository.requireOwnedRun(runId, session);
             const steps = await active.runService.stepsOf(runId);
             return {
+                boardRefreshSeconds: active.config.boardRefreshSeconds.get(),
                 run: summarizeRun(active, run, new Date()),
                 steps: steps
                     .slice()
@@ -320,8 +327,53 @@ function attentionRoute(engine) {
         await handle(res, async () => {
             const q = query(req);
             const session = requireSession(q.get('session'));
-            const service = engine().runService;
-            return service.attentionPage(session, clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined);
+            const active = engine();
+            return { ...active.runService.attentionPage(session, clampLimit(q.get('limit'), 20, 50), q.get('cursor') ?? undefined),
+                boardRefreshSeconds: active.config.boardRefreshSeconds.get() };
+        });
+    };
+}
+function notificationsRoute(engine) {
+    return async (req, res) => {
+        await handle(res, async () => {
+            const q = query(req);
+            const session = requireSession(q.get('session'));
+            const active = engine();
+            const enabled = active.config.enableBoardNotifications.get();
+            const now = new Date();
+            const limit = clampLimit(q.get('limit'), 20, 50);
+            const items = enabled ? active.repository.listRunsByOwner(session).flatMap((run) => {
+                const queueExpired = active.runService.isQueueExpired(run, now);
+                const health = healthOf(active, run, now).health;
+                const dispatch = active.executionDispatch.requestFor(run);
+                const kind = queueExpired ? 'claim_expired'
+                    : run.status === 'queued' && (dispatch?.dispatchStatus === 'unknown' || dispatch?.dispatchStatus === 'sending') ? 'dispatch_unknown'
+                        : run.status === 'queued' && dispatch?.dispatchStatus === 'rejected' ? 'dispatch_rejected'
+                            : run.status === 'succeeded' || run.status === 'failed' || run.status === 'interrupted' || run.status === 'blocked' ? run.status
+                                : health === 'suspected_stale' || health === 'timeout' ? health : null;
+                if (!kind)
+                    return [];
+                const at = kind.startsWith('dispatch_') && dispatch ? dispatch.updatedAt
+                    : queueExpired ? run.leaseExpiresAt ?? run.updatedAt
+                        : run.finishedAt ?? run.staleDetectedAt ?? run.updatedAt;
+                return [{ id: [run.runId, kind, at].join(':'), kind, at, taskId: run.taskId, runId: run.runId,
+                        title: run.templateSnapshot.title }];
+            }) : [];
+            if (enabled) {
+                for (const op of active.repository.listScheduleOps()) {
+                    if (op.ownerSessionId !== session || (op.status !== 'failed_needs_user' && op.status !== 'reconciling'))
+                        continue;
+                    const task = active.repository.getTask(op.taskId);
+                    if (task?.ownerSessionId !== session)
+                        continue;
+                    items.push({ id: [op.operationId, 'schedule_review', op.updatedAt].join(':'), kind: 'schedule_review',
+                        at: op.updatedAt, taskId: op.taskId, runId: null, title: task.title });
+                }
+            }
+            items.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+            return { enabled, items: items.slice(0, limit), total: items.length,
+                boardRefreshSeconds: active.config.boardRefreshSeconds.get(),
+                hasActiveRuns: active.repository.listActiveRunsByOwner(session).length > 0 };
         });
     };
 }
@@ -355,6 +407,22 @@ function actionRoute(engine) {
                     expectedRevision: expectedRevision,
                 });
                 return { taskId: result.taskId, status: result.status, revision: result.revision };
+            }
+            if (action === 'start-run' || action === 'dispatch-run') {
+                const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+                if (!BOARD_REQUEST_ID.test(requestId))
+                    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少有效的操作请求 ID。');
+                await active.waitReady();
+                if (action === 'start-run') {
+                    if (expectedRevision === undefined || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+                        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少有效任务版本，请刷新后重试。');
+                    }
+                    return active.executionDispatch.start(session, taskId, expectedRevision, requestId);
+                }
+                if (body.confirmed !== true)
+                    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先确认继续投递。');
+                const runId = requireParam(typeof body.runId === 'string' ? body.runId : undefined, 'runId');
+                return active.executionDispatch.retry(session, taskId, runId, requestId);
             }
             if (action === 'reconcile-schedule-op') {
                 const operationId = typeof body.operationId === 'string' ? body.operationId : '';
@@ -427,6 +495,13 @@ function summarizeRun(engine, run, now) {
         requiredCompleted: run.requiredCompleted,
         requiredTotal: run.requiredTotal,
         startedAt: run.startedAt,
+        claimedAt: run.claimedAt ?? null,
+        queueWaitMs: run.claimedAt ? Math.max(0, Date.parse(run.claimedAt) - Date.parse(run.startedAt))
+            : run.status === 'queued' ? Math.max(0, Math.min(now.getTime(), Date.parse(run.leaseExpiresAt ?? now.toISOString())) - Date.parse(run.startedAt))
+                : null,
+        executionMs: run.claimedAt && (run.finishedAt || run.status === 'running')
+            ? Math.max(0, (run.finishedAt ? Date.parse(run.finishedAt) : now.getTime()) - Date.parse(run.claimedAt)) : null,
+        dispatch: engine.executionDispatch.projection(run),
         updatedAt: run.updatedAt,
         finishedAt: run.finishedAt ?? null,
         lastHeartbeatAt: run.lastHeartbeatAt ?? null,

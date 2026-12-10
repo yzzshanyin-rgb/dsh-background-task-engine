@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { ROUTE_PREFIX, registerUiRoutes } from '../../src/services/http-routes.js'
+import type { ExecutionDispatchAdapter } from '../../src/services/execution-dispatch.js'
 import { TaskEngine } from '../../src/services/engine.js'
 import { createRunTools } from '../../src/tools/run-tools.js'
 import { FakeDomainFacility, FakeSchedule } from '../helpers/fakes.js'
@@ -78,7 +79,7 @@ async function call(
   return { status, body: JSON.parse(payload) as Record<string, unknown> }
 }
 
-async function build(schedule = new FakeSchedule()): Promise<{
+async function build(schedule = new FakeSchedule(), dispatch?: ExecutionDispatchAdapter): Promise<{
   routes: Map<string, (req: unknown, res: unknown) => Promise<void>>
   engine: TaskEngine
   taskId: string
@@ -94,8 +95,9 @@ async function build(schedule = new FakeSchedule()): Promise<{
       inject: () => undefined,
       effect: () => undefined,
     },
-    configRefs(),
+    configRefs({ autoDispatchEnabled: dispatch !== undefined }),
     () => new Date().toISOString(),
+    dispatch,
   )
   const server = createServer()
   registerUiRoutes(server.ctx as never, () => engine)
@@ -104,6 +106,139 @@ async function build(schedule = new FakeSchedule()): Promise<{
   const started = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
   return { routes: server.routes, engine, taskId: task.taskId, runId: started.run.runId }
 }
+
+describe('TOP1 board execution', () => {
+  it('FR-101 creates one queued snapshot for ten duplicate requests and rejects a different intent', async () => {
+    const { routes, engine } = await build()
+    try {
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '看板执行测试', steps: THREE_STEPS })
+      const other = await engine.taskService.create({ sessionId: SESSION_A, title: '其他看板任务', steps: THREE_STEPS })
+      const body = { action: 'start-run', session: SESSION_A, taskId: task.taskId, expectedRevision: 1, requestId: 'request_top101' }
+      const post = (patch = {}) => call(routes, '/action', { method: 'POST', body: { ...body, ...patch } })
+      const results = await Promise.all(Array.from({ length: 10 }, () => post()))
+      expect(results.every(r => r.status === 200)).toBe(true)
+      const runId = results[0]!.body.runId
+      expect(new Set(results.map(r => r.body.runId))).toEqual(new Set([runId]))
+      expect(results[0]!.body).toMatchObject({ status: 'queued', dispatch: { status: 'unavailable' } })
+      expect((await post({ taskId: other.taskId })).body).toMatchObject({ error: { code: 'TASK_REQUEST_CONFLICT' } })
+      expect((await post({ expectedRevision: 3 })).body).toMatchObject({ error: { code: 'TASK_REQUEST_CONFLICT' } })
+      expect((await post({ requestId: 'request_top102' })).body).toMatchObject({ error: { code: 'TASK_ALREADY_RUNNING' } })
+      await engine.taskService.update({ sessionId: SESSION_A, taskId: task.taskId, expectedRevision: 1, title: '更改标题' })
+      const detail = await call(routes, `/run?session=${SESSION_A}&runId=${runId}`)
+      expect(detail.body.run).toMatchObject({ title: task.title, status: 'queued', claimedAt: null, executionMs: null,
+        dispatch: { status: 'unavailable', manualPrompt: expect.stringContaining(String(runId)) } })
+      expect(JSON.stringify(detail.body)).not.toContain('executionToken')
+      expect((await call(routes, `/run?session=${SESSION_B}&runId=${runId}`)).status).toBe(404)
+      await expect(engine.runService.begin({ sessionId: SESSION_B, runId: String(runId) })).rejects
+        .toMatchObject({ code: 'TASK_RUN_NOT_FOUND' })
+      await expect(engine.runService.begin({ sessionId: SESSION_A, taskId: other.taskId, runId: String(runId) })).rejects
+        .toMatchObject({ code: 'TASK_RUN_NOT_FOUND' })
+      const [first, ...others] = await Promise.allSettled(Array.from({ length: 20 },
+        () => engine.runService.begin({ sessionId: SESSION_A, runId: String(runId) })))
+      expect(first).toMatchObject({ status: 'fulfilled', value: { run: { executionToken: expect.any(String) } } })
+      expect(others.every(result => result.status === 'rejected')).toBe(true)
+    } finally { await engine.dispose() }
+  })
+
+  it('FR-102 persists before delivery, preserves uncertainty after receipt-write failure and never repeats it', async () => {
+    const dispatch = vi.fn(async () => ({ status: 'accepted' as const, hostMessageId: 'host-receipt' }))
+    const { routes, engine } = await build(undefined, { available: true, dispatch })
+    try {
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '投递验证', steps: THREE_STEPS })
+      const body = { action: 'start-run', session: SESSION_A, taskId: task.taskId, expectedRevision: 1, requestId: 'request_top103' }
+      const post = (patch = {}) => call(routes, '/action', { method: 'POST', body: { ...body, ...patch } })
+      const write = vi.spyOn(engine.repository, 'insertRun').mockRejectedValueOnce(new Error('test write failure'))
+      expect((await post()).status).toBeGreaterThanOrEqual(400)
+      expect(dispatch).not.toHaveBeenCalled()
+      write.mockRestore()
+      const save = engine.repository.saveBoardRunRequest.bind(engine.repository)
+      vi.spyOn(engine.repository, 'saveBoardRunRequest').mockImplementation(row => row.dispatchStatus === 'accepted'
+        ? Promise.reject(new Error('test receipt-write failure')) : save(row))
+      const created = await post()
+      expect(created.body).toMatchObject({ status: 'queued', dispatch: { status: 'unknown' } })
+      const runId = created.body.runId
+      expect((await post()).body).toMatchObject({ runId, deduplicated: true, dispatch: { status: 'unknown' } })
+      const retry = await post({ action: 'dispatch-run', runId, requestId: 'request_retry01', confirmed: true })
+      expect(retry.body).toMatchObject({ runId, status: 'queued', dispatch: { status: 'unknown' } })
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ ownerSessionId: SESSION_A, runId,
+        message: expect.stringContaining(String(runId)) }))
+      expect(JSON.stringify(dispatch.mock.calls)).not.toContain('executionToken')
+    } finally { await engine.dispose() }
+  })
+
+  it('FR-105 retries a rejected delivery using the original run and checks exact ownership', async () => {
+    const dispatch = vi.fn().mockResolvedValueOnce({ status: 'rejected' }).mockResolvedValue({ status: 'accepted' })
+    const { routes, engine } = await build(undefined, { available: true, dispatch })
+    try {
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '继续投递', steps: THREE_STEPS })
+      const start = await call(routes, '/action', { method: 'POST', body: {
+        action: 'start-run', session: SESSION_A, taskId: task.taskId, expectedRevision: 1, requestId: 'request_top105',
+      } })
+      expect(start.body).toMatchObject({ status: 'queued', dispatch: { status: 'rejected' } })
+      const retry = { action: 'dispatch-run', session: SESSION_A, taskId: task.taskId,
+        runId: start.body.runId, requestId: 'request_retry2', confirmed: true }
+      expect((await call(routes, '/action', { method: 'POST', body: { ...retry, session: SESSION_B } })).status).toBe(404)
+      const retried = await call(routes, '/action', { method: 'POST', body: retry })
+      expect(retried.body).toMatchObject({ runId: start.body.runId, status: 'queued', dispatch: { status: 'accepted' } })
+      expect((await call(routes, '/action', { method: 'POST', body: retry })).body).toMatchObject({ runId: start.body.runId })
+      expect(dispatch).toHaveBeenCalledTimes(2)
+    } finally { await engine.dispose() }
+  })
+  it('FR-105 serializes cancel against claim and rejects later claims of a cancelled run', async () => {
+    const { engine } = await build()
+    try {
+      for (const cancelFirst of [true, false]) {
+        const task = await engine.taskService.create({ sessionId: SESSION_A, title: '排队竞争', steps: THREE_STEPS })
+        const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })
+        const claim = () => engine.runService.begin({ sessionId: SESSION_A, runId: run.runId })
+        const cancel = () => engine.runService.cancelQueued(SESSION_A, task.taskId, run.runId)
+        const results = await Promise.allSettled(cancelFirst ? [cancel(), claim()] : [claim(), cancel()])
+        expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+        const cancelWon = results[cancelFirst ? 0 : 1]?.status === 'fulfilled'
+        expect(engine.repository.getRun(run.runId)?.status).toBe(cancelWon ? 'skipped' : 'running')
+        if (cancelWon) await expect(claim()).rejects.toMatchObject({ code: 'TASK_RUN_ALREADY_FINISHED' })
+      }
+      const task = await engine.taskService.create({ sessionId: SESSION_B, title: '取消认领', steps: THREE_STEPS })
+      const { run } = await engine.runService.start({ sessionId: SESSION_B, taskId: task.taskId, defer: true })
+      await engine.runService.cancelQueued(SESSION_B, task.taskId, run.runId)
+      await expect(engine.runService.begin({ sessionId: SESSION_B, runId: run.runId })).rejects
+        .toMatchObject({ code: 'TASK_RUN_ALREADY_FINISHED' })
+    } finally { await engine.dispose() }
+  })
+
+  it('FR-103 returns the unique claim after a derived metadata write fails', async () => {
+    const { engine } = await build()
+    try {
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '认领持久化', steps: THREE_STEPS })
+      const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })
+      vi.spyOn(engine.repository, 'refreshActiveRunLease').mockRejectedValueOnce(new Error('test lease index write'))
+      const start = () => engine.runService.begin({ sessionId: SESSION_A, runId: run.runId })
+      const first = await start()
+      expect(first.deduplicated).toBe(false)
+      expect(first.run).toMatchObject({ status: 'running', executionToken: expect.any(String) })
+      await expect(start()).rejects.toMatchObject({ code: 'TASK_PERMISSION_DENIED' })
+      const repeated = await engine.runService.begin({ sessionId: SESSION_A, runId: run.runId, executionToken: first.run.executionToken })
+      expect(repeated).toMatchObject({ deduplicated: true, run: { executionToken: first.run.executionToken } })
+    } finally { await engine.dispose() }
+  })
+
+  it('FR-107 returns stable notification IDs and keeps results scoped to the owning session', async () => {
+    const { routes, engine, runId } = await build()
+    try {
+      await engine.runService.finish({ sessionId: SESSION_A, runId,
+        executionToken: engine.repository.getRun(runId)?.executionToken, status: 'failed',
+        error: { code: 'TEST', message: 'failed test run' } })
+      const list = () => call(routes, '/notifications?session=' + SESSION_A)
+      const first = await list()
+      expect(first.body.items).toEqual([expect.objectContaining({ id: expect.any(String), kind: 'failed', runId })])
+      expect((await list()).body.items).toEqual(first.body.items)
+      expect((await call(routes, '/notifications?session=' + SESSION_B)).body.items).toEqual([])
+      expect(JSON.stringify(first.body)).not.toContain('executionToken')
+    } finally { await engine.dispose() }
+  })
+
+})
 
 describe('board routes', () => {
   it('shows an expired claim deadline on reads and settles the queue only when a write path runs', async () => {
@@ -123,6 +258,9 @@ describe('board routes', () => {
     await expect(engine.runService.begin({ sessionId: SESSION_A, runId: run.runId })).rejects
       .toMatchObject({ code: 'TASK_RUN_ALREADY_FINISHED' })
     expect(engine.repository.getRun(run.runId)?.status).toBe('interrupted')
+    const replacement = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })
+    expect(replacement.run).toMatchObject({ status: 'queued' })
+    expect(replacement.run.runId).not.toBe(run.runId)
     await engine.dispose()
   })
 
@@ -152,6 +290,7 @@ describe('board routes', () => {
     expect([...routes.keys()].sort()).toEqual([
       `${ROUTE_PREFIX}/action`,
       `${ROUTE_PREFIX}/attention`,
+      `${ROUTE_PREFIX}/notifications`,
       `${ROUTE_PREFIX}/run`,
       `${ROUTE_PREFIX}/status`,
       `${ROUTE_PREFIX}/task`,
@@ -511,6 +650,27 @@ describe('board schedule tests', () => {
     expect((await post({ requestId: 'different-entry-002' })).body).toMatchObject({ requestStatus: 'accepted' })
     expect(schedule.calls.filter(call => call.op === 'run')).toHaveLength(1)
     await engine.dispose()
+  })
+
+  it('FR-104 only links a native delivery receipt to a run for the exact owner and occurrence', async () => {
+    const schedule = new FakeSchedule()
+    const { engine, routes } = await build(schedule)
+    try {
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '原生投递回执', steps: THREE_STEPS })
+      const { scheduleId } = await engine.taskService.scheduleCreate({
+        sessionId: SESSION_A, taskId: task.taskId, timing: { kind: 'every', everySeconds: 60 },
+      })
+      const scheduledAt = new Date().toISOString()
+      const live = schedule.entries.get(scheduleId)!
+      const read = () => call(routes, `/task?session=${SESSION_A}&taskId=${task.taskId}`)
+      schedule.entries.set(scheduleId, { ...live, lastDelivery: { scheduledAt, deliveredAt: scheduledAt, targetSessionId: SESSION_B } })
+      expect((await read()).body.schedule).toMatchObject({ latestDelivery: null })
+      schedule.entries.set(scheduleId, { ...live, lastDelivery: { scheduledAt, deliveredAt: scheduledAt, targetSessionId: SESSION_A } })
+      expect((await read()).body.schedule).toMatchObject({ latestDelivery: { scheduledAt, deliveredAt: scheduledAt, run: null } })
+      const started = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId,
+        triggerType: 'schedule', scheduleId, occurrenceKey: scheduledAt })
+      expect((await read()).body.schedule).toMatchObject({ latestDelivery: { run: { runId: started.run.runId, status: 'running' } } })
+    } finally { await engine.dispose() }
   })
 
   it('turns a persisted in-flight test into a verifiable unknown after restart recovery', async () => {

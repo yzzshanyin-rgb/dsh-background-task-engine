@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { CONFIG_LIMITS, Config, configRefs, configValues, DEFAULT_CONFIG, resolveConfig } from '../../src/config.js'
+import { BOOLEAN_DEFAULTS, CONFIG_LIMITS, Config, configRefs, configValues, DEFAULT_CONFIG, resolveConfig } from '../../src/config.js'
 
 /**
  * The configuration contract has two halves, and both are load-bearing:
@@ -19,7 +19,7 @@ describe('configuration schema', () => {
   it('declares every field volatile so the settings namespace is served', () => {
     const schema = Config as unknown as { dict?: Record<string, { meta?: { volatile?: boolean } }> }
     const fields = Object.keys(schema.dict ?? {})
-    expect(fields.sort()).toEqual(Object.keys(CONFIG_LIMITS).sort())
+    expect(fields.sort()).toEqual([...Object.keys(CONFIG_LIMITS), ...Object.keys(BOOLEAN_DEFAULTS)].sort())
     const plain = fields.filter((key) => schema.dict?.[key]?.meta?.volatile !== true)
     expect(plain).toEqual([])
   })

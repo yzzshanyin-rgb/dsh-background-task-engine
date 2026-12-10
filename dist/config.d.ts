@@ -39,10 +39,12 @@ export interface EngineConfig {
     staleRunAfterMinutes: ConfigRef<number>;
     historyRetentionDays: ConfigRef<number>;
     maxSummaryChars: ConfigRef<number>;
+    boardRefreshSeconds: ConfigRef<number>;
+    autoDispatchEnabled: ConfigRef<boolean>;
+    enableBoardNotifications: ConfigRef<boolean>;
 }
-/** Plain numbers, used for defaults, diagnostics and tests. */
 export type EngineConfigValues = {
-    [K in keyof EngineConfig]: number;
+    [K in keyof EngineConfig]: ReturnType<EngineConfig[K]['get']>;
 };
 export declare const CONFIG_LIMITS: {
     readonly maxTasksPerOwner: {
@@ -85,9 +87,17 @@ export declare const CONFIG_LIMITS: {
         readonly max: 10000;
         readonly default: 2000;
     };
+    readonly boardRefreshSeconds: {
+        readonly min: 3;
+        readonly max: 60;
+        readonly default: 5;
+    };
 };
-/** Every configuration key, in declaration order. */
-export declare const CONFIG_KEYS: (keyof EngineConfig)[];
+export declare const BOOLEAN_DEFAULTS: {
+    autoDispatchEnabled: boolean;
+    enableBoardNotifications: boolean;
+};
+export declare const CONFIG_KEYS: ("maxTasksPerOwner" | "maxStepsPerTask" | "maxActiveRunsPerOwner" | "maxParallelRunsPerTask" | "defaultTimeoutMinutes" | "staleRunAfterMinutes" | "historyRetentionDays" | "maxSummaryChars" | "boardRefreshSeconds" | "autoDispatchEnabled" | "enableBoardNotifications")[];
 export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     maxTasksPerOwner: Schema<any, any, "volatile">;
     maxStepsPerTask: Schema<any, any, "volatile">;
@@ -97,6 +107,9 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     staleRunAfterMinutes: Schema<any, any, "volatile">;
     historyRetentionDays: Schema<any, any, "volatile">;
     maxSummaryChars: Schema<any, any, "volatile">;
+    boardRefreshSeconds: Schema<any, any, "volatile">;
+    autoDispatchEnabled: Schema<any, any, "volatile">;
+    enableBoardNotifications: Schema<any, any, "volatile">;
 }>>, Schemastery.ObjectT<NoInfer<{
     maxTasksPerOwner: Schema<any, any, "volatile">;
     maxStepsPerTask: Schema<any, any, "volatile">;
@@ -106,6 +119,9 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     staleRunAfterMinutes: Schema<any, any, "volatile">;
     historyRetentionDays: Schema<any, any, "volatile">;
     maxSummaryChars: Schema<any, any, "volatile">;
+    boardRefreshSeconds: Schema<any, any, "volatile">;
+    autoDispatchEnabled: Schema<any, any, "volatile">;
+    enableBoardNotifications: Schema<any, any, "volatile">;
 }>>, "plain">;
 export declare const DEFAULT_CONFIG: EngineConfigValues;
 /**
@@ -115,12 +131,7 @@ export declare const DEFAULT_CONFIG: EngineConfigValues;
  * misconfigured profile fails loudly.
  */
 export declare function resolveConfig(raw?: unknown): EngineConfig;
-/**
- * Build references over plain numbers.
- *
- * Used for defaults and tests, and by callers that only have values (an
- * embedded engine). A field left out keeps its default.
- */
+/** Build validated references over static values. */
 export declare function configRefs(values?: Partial<EngineConfigValues>): EngineConfig;
 /** Snapshot every field as a plain object (diagnostics, logs, tests). */
 export declare function configValues(config: EngineConfig): EngineConfigValues;
