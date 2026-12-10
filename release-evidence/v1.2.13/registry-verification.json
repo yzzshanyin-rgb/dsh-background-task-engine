@@ -1,0 +1,16 @@
+{
+  "version": "1.2.13",
+  "integrity": "sha512-S6Vj8SCsrQeFRJ7oVm2ess+IGtWagkJzxuREIfoPJw3IRngcBaJl+FlDAaFMtGmXB3XynUzj3yxmclhrg0Qa1g==",
+  "verifiedAt": "2026-12-10T08:43:20.945Z",
+  "install": {
+    "installed": "1.2.13",
+    "dsh": "0.2.2-rc.5",
+    "storage": true,
+    "boardTaskCreated": true
+  },
+  "catalog": {
+    "index": "https://awesome-dsh-plugin.com/plugins.json",
+    "version": "1.2.12",
+    "npm": "dsh-background-task-engine"
+  }
+}
