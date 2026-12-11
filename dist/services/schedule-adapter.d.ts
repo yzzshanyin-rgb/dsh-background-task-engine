@@ -48,6 +48,10 @@ export interface HostTiming {
 export declare function describeNextRun(timing: HostTiming, now?: Date, anchor?: string): string | undefined;
 /** Compare supported schedule forms without treating formatting as a rule change. */
 export declare function sameScheduleTiming(left: unknown, right: unknown): boolean;
+export declare function scheduleTimingMetadata(timing: HostTiming, scheduledAt?: string): {
+    nextRunAt: string | undefined;
+    timeZone: string | undefined;
+};
 export declare function toHostTiming(input: TimingInput, now?: Date): HostTiming;
 export declare function describeTiming(timing: TimingInput | HostTiming): string;
 export interface CreateScheduleResult {

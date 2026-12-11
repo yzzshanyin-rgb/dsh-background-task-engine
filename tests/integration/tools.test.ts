@@ -559,7 +559,7 @@ describe('schedule linkage (PRD 14.3)', () => {
     const batch = 'reminders_json: ' + JSON.stringify([first, second].map((task, index) => ({
       schedule_id: 'schedule_' + index, occurrence_at: '2026-12-04T01:00:00.000Z',
       reminder_prompt: 'task_id_json: ' + JSON.stringify(task.taskId),
-    })))
+    })), null, 2)
     expect(errorCode(await harness.call('task_run_begin', SESSION_A, { triggerPayload: batch }))).toBe('TASK_INVALID_ARGUMENTS')
     const started = expectOk(await harness.call('task_run_begin', SESSION_A, { taskId: second.taskId, triggerPayload: batch }))
     expect(started).toMatchObject({ taskId: second.taskId, scheduleId: 'schedule_1', occurrenceKey: '2026-12-04T01:00:00.000Z' })

@@ -65,7 +65,7 @@ export const Config = Schema.object({
         .min(CONFIG_LIMITS.maxActiveRunsPerOwner.min)
         .max(CONFIG_LIMITS.maxActiveRunsPerOwner.max)
         .default(CONFIG_LIMITS.maxActiveRunsPerOwner.default)
-        .description('每个 Session 同时处于 queued/running 的 TaskRun 上限（1–20）。')),
+        .description('每个 Session 的排队运行和执行中运行各自的数量上限（1–20）。')),
     maxParallelRunsPerTask: editable(Schema.number()
         .min(CONFIG_LIMITS.maxParallelRunsPerTask.min)
         .max(CONFIG_LIMITS.maxParallelRunsPerTask.max)
@@ -80,7 +80,7 @@ export const Config = Schema.object({
         .min(CONFIG_LIMITS.staleRunAfterMinutes.min)
         .max(CONFIG_LIMITS.staleRunAfterMinutes.max)
         .default(CONFIG_LIMITS.staleRunAfterMinutes.default)
-        .description('启动扫描时，多久没有心跳的 queued/running 运行判定为 interrupted（分钟）。')),
+        .description('执行中运行多久没有活动后标为疑似失联并等待核验（分钟）。')),
     historyRetentionDays: editable(Schema.number()
         .min(CONFIG_LIMITS.historyRetentionDays.min)
         .max(CONFIG_LIMITS.historyRetentionDays.max)

@@ -1007,3 +1007,129 @@ describe('bounded schedule verification', () => {
     await engine.dispose()
   })
 })
+
+describe('v1.2.14 lifecycle and journal regressions', () => {
+  it('blocks further reports and duplicate finish after releasing a blocked run', async () => {
+    const { engine } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '阻塞恢复任务', steps: threeSteps() })
+    const { run, steps } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    const input = { sessionId: SESSION_A, runId: run.runId, executionToken: run.executionToken }
+    await engine.runService.finish({ ...input, status: 'blocked', summary: '等待输入' })
+    expect(engine.repository.listActiveRuns()).toHaveLength(0)
+    await expect(engine.runService.heartbeat(input)).rejects.toMatchObject({ code: 'TASK_STEP_ORDER_INVALID' })
+    await expect(engine.runService.reportStep({ ...input, stepId: steps[0]!.stepId, action: 'started' }))
+      .rejects.toMatchObject({ code: 'TASK_STEP_ORDER_INVALID' })
+    await expect(engine.runService.finish({ ...input, status: 'blocked', summary: '再次提交' }))
+      .rejects.toMatchObject({ code: 'TASK_STEP_ORDER_INVALID' })
+    expect(engine.repository.getRun(run.runId)).toMatchObject({ summary: '等待输入', status: 'blocked' })
+    await engine.dispose()
+  })
+
+  it('requires review for an agent-reported interruption and repairs a final write failure during ordinary scans', async () => {
+    const { engine } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '中断收尾任务', steps: threeSteps() })
+    const { run, steps } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    const input = { sessionId: SESSION_A, runId: run.runId, executionToken: run.executionToken }
+    await engine.runService.reportStep({ ...input, stepId: steps[0]!.stepId, action: 'started' })
+    const repo = engine.repository
+    const original = repo.mutateRun.bind(repo)
+    const mutate = vi.spyOn(repo, 'mutateRun')
+      .mockImplementationOnce(original).mockRejectedValueOnce(new Error('写入暂不可用'))
+    await expect(engine.runService.finish({ ...input, status: 'interrupted', summary: '执行方停止上报' })).rejects.toThrow('写入暂不可用')
+    mutate.mockRestore()
+    expect(repo.listActiveRuns()).toHaveLength(1)
+    expect(repo.getRun(run.runId)).toMatchObject({ status: 'interrupted', needsUserConfirmation: true,
+      interruptionRepairPending: true, interruptionReason: 'agent_reported', livenessEvidence: 'unverified' })
+    expect(repo.getRun(run.runId)?.executionToken).toBeUndefined()
+    await engine.runService.scanStale({ startup: false, sessionId: SESSION_A, opportunistic: true })
+    expect(repo.getRun(run.runId)?.interruptionRepairPending).toBeUndefined()
+    expect(repo.listActiveRuns()).toHaveLength(0)
+    expect(repo.listSteps(run.runId)[0]).toMatchObject({ status: 'failed', failureCategory: 'external_side_effect' })
+    await engine.dispose()
+  })
+
+  it('extends a timed out run from the time the user verified it alive', async () => {
+    const { engine } = buildEngine({ defaultTimeoutMinutes: 5 })
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '超时核验任务', steps: threeSteps() })
+    const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
+    const aged = await engine.repository.mutateRun(run.runId, row => ({ ...row, startedAt: '2000-01-01T00:00:00.000Z' }))
+    expect(engine.runService.attentionPage(SESSION_A, 20).items).toMatchObject([{ reason: 'timeout' }])
+    const preview = engine.runService.livenessPreview(aged)!
+    await engine.runService.verifyLiveness({ ...preview, sessionId: SESSION_A, taskId: task.taskId, runId: run.runId,
+      decision: 'executor_running', requestId: 'confirmed-running', confirmed: true })
+    expect(engine.repository.getRun(run.runId)).toMatchObject({ livenessEvidence: 'user_confirmed', manualAliveAt: expect.any(String) })
+    expect(engine.runService.attentionPage(SESSION_A, 20).items).toEqual([])
+    await engine.dispose()
+  })
+
+  it.each(['update', 'pause', 'resume', 'delete'] as const)('reconciles %s across a task revision without repeating host writes', async (action) => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '对账核验任务', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId }
+    const { scheduleId } = await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 300 } })
+    if (action === 'resume') await engine.taskService.scheduleSetActive({ ...input, active: false })
+    vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入暂不可用'))
+    const operation = action === 'delete' ? engine.taskService.scheduleDelete(input)
+      : action === 'update' ? engine.taskService.scheduleUpdate({ ...input, timing: { kind: 'every', everySeconds: 600 } })
+      : engine.taskService.scheduleSetActive({ ...input, active: action === 'resume' })
+    await expect(operation).rejects.toThrow()
+    const op = engine.taskService.scheduleOperations(SESSION_A, task.taskId).at(-1)!
+    const latest = await engine.taskService.update({ ...input, title: '保留新标题',
+      expectedRevision: engine.repository.requireTask(task.taskId).revision })
+    for (let count = 0; count < 5; count++) await engine.taskService.reconcileSchedules()
+    expect(engine.repository.getScheduleOp(op.operationId)?.status).toBe('failed_needs_user')
+    const writesBefore = schedule.calls.filter(call => call.op === 'edit' || call.op === 'create').length
+    const repaired = await engine.taskService.retryScheduleOperation({ ...input, operationId: op.operationId,
+      expectedRevision: latest.revision, confirmed: true })
+    expect(repaired.op.status).toBe('succeeded')
+    expect(repaired.task.title).toBe('保留新标题')
+    if (action === 'delete') expect(repaired.task.scheduleRef).toBeUndefined()
+    else expect(repaired.task.scheduleRef).toMatchObject({ scheduleId, state: action === 'pause' ? 'paused' : 'active' })
+    expect(schedule.calls.filter(call => call.op === 'edit' || call.op === 'create')).toHaveLength(writesBefore)
+    await engine.dispose()
+  })
+})
+
+describe('schedule journal retention and supersession', () => {
+  it('closes a superseded update and retains the newer timing without another host write', async () => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '保留较新的规则', steps: threeSteps() })
+    const input = { sessionId: SESSION_A, taskId: task.taskId }
+    await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 300 } })
+    vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+    await expect(engine.taskService.scheduleUpdate({ ...input, timing: { kind: 'every', everySeconds: 600 } })).rejects.toThrow()
+    const op = engine.taskService.scheduleOperations(SESSION_A, task.taskId).at(-1)!
+    await engine.repository.putScheduleOp({ ...op, createdAt: '2001-01-01T00:00:00.000Z',
+      status: 'failed_needs_user', reconciledAt: op.updatedAt })
+    const latest = await engine.taskService.scheduleUpdate({ ...input, timing: { kind: 'every', everySeconds: 900 } })
+    const count = schedule.calls.filter(call => call.op === 'edit').length
+    const result = await engine.taskService.retryScheduleOperation({ ...input, operationId: op.operationId,
+      expectedRevision: latest.revision, confirmed: true })
+    expect(result.op.status).toBe('failed')
+    expect(result.task).toMatchObject({ revision: latest.revision, scheduleRef: { timing: { every_seconds: 900 } } })
+    expect(schedule.calls.filter(call => call.op === 'edit')).toHaveLength(count)
+    await engine.dispose()
+  })
+
+  it('prunes old settled rows but retains unresolved rows and their newer evidence', async () => {
+    const { engine } = buildEngine()
+    await engine.ready
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '对账记录保留期', steps: threeSteps() })
+    const base = { taskId: task.taskId, ownerSessionId: SESSION_A, action: 'update' as const, status: 'succeeded' as const,
+      createdAt: '2020-01-01T00:00:00.000Z', updatedAt: '2020-01-02T00:00:00.000Z', reconciledAt: '2020-01-02T00:00:00.000Z' }
+    const repo = engine.repository
+    await repo.putScheduleOp({ ...base, operationId: 'op_prune_old' })
+    await repo.putScheduleOp({ ...base, operationId: 'op_prune_unresolved', status: 'failed_needs_user', createdAt: base.updatedAt })
+    await repo.putScheduleOp({ ...base, operationId: 'op_prune_evidence', createdAt: base.updatedAt })
+    await repo.pruneScheduleOps(90)
+    expect(repo.listScheduleOps(task.taskId).map(op => op.operationId)).toEqual(['op_prune_unresolved', 'op_prune_evidence'])
+    await engine.dispose()
+  })
+})

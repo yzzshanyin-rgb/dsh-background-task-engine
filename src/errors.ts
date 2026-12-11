@@ -101,17 +101,20 @@ export function sanitizeMessage(input: string, maxLength = 800): string {
     .split('\n')
     .filter((line) => !/^\s+at\s/.test(line))
     .join(' ')
-  // Strip authorization schemes together with their credentials.
-  text = text.replace(/\b(authorization)(\s*[:=]\s*)(?:Bearer|Basic)\s+\S+/gi, '$1$2[redacted]')
-  // Redact credential-looking assignments.
+  text = text.replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9_.+=/-]{12,}/gi, '[redacted]')
   text = text.replace(
-    /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|execution[_-]?token|token|secret|password|authorization|bearer)\b(\s*[:=]\s*|\s+)("[^"\n]*"|'[^'\n]*'|\S+)/gi,
-    (_m, key: string) => `${key}: [redacted]`,
+    /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|execution[_-]?token|token|secret|password|authorization)\b["']?(\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|\S+)/gi,
+    (_match, key: string) => `${key}: [redacted]`,
   )
   text = text.replace(/\bexec_[A-Za-z0-9_-]+_\d+_[a-f0-9]{32}\b/gi, '[redacted]')
-  // Redact absolute POSIX paths (home dirs, app bundles, node_modules).
-  text = text.replace(/\/(?:Users|home|Applications|private|var|opt|usr|tmp|srv|root|System|nix|mnt|etc|run|Volumes)\/[^\s"'`)]*/g, '<path>')
-  text = text.replace(/\b[A-Za-z]:\\[^\s"'`)]*/g, '<path>')
+  const posixRoot = String.raw`/(?:Users|home|Applications|private|var|opt|usr|tmp|srv|root|System|nix|mnt|etc|run|Volumes)/`
+  const driveRoot = String.raw`[A-Za-z]:\\`
+  const absoluteRoot = `(?:${posixRoot}|${driveRoot})`
+  // Quotes delimit full paths. For bare paths, consume spaces within directory
+  // names while keeping the text after the last path component.
+  const quoted = new RegExp('(["\'])' + absoluteRoot + '.*?\\1', 'g')
+  const barePath = new RegExp(absoluteRoot + String.raw`(?:[^\n"'\/\\<>|:()]*[/\\])*[^\s"'<>|:()]*`, 'g')
+  text = text.replace(quoted, '<path>').replace(barePath, '<path>')
   text = text.replace(/\s+/g, ' ').trim()
   if (text.length > maxLength) text = `${text.slice(0, maxLength)}…`
   return text

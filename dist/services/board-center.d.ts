@@ -133,7 +133,87 @@ export declare function boardRuns(engine: TaskEngine, sessionId: string, params:
     hasActiveRuns: boolean;
     boardRefreshSeconds: number;
 };
-export declare function boardAttention(engine: TaskEngine, sessionId: string, limit: number, cursor?: string): {
+export declare function boardAttention(engine: TaskEngine, sessionId: string, limit: number, cursor?: string, runs?: {
+    runId: string;
+    taskId: string;
+    taskRevision: number;
+    taskOwnerSessionId: string;
+    sessionId: string;
+    status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+    triggerType: "manual" | "schedule";
+    progress: number;
+    requiredTotal: number;
+    requiredCompleted: number;
+    totalSteps: number;
+    startedAt: string;
+    updatedAt: string;
+    templateSnapshot: {
+        revision: number;
+        title: string;
+        steps: {
+            stepId: string;
+            title: string;
+            instruction: string;
+            order: number;
+            required: boolean;
+            completionCriteria?: string | undefined;
+            retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
+        }[];
+    };
+    schemaVersion: number;
+    scheduleId?: string | undefined;
+    occurrenceKey?: string | undefined;
+    idempotencyKey?: string | undefined;
+    currentStepId?: string | undefined;
+    claimedAt?: string | undefined;
+    engineInstanceId?: string | undefined;
+    executorIdentity?: string | undefined;
+    livenessVersion?: number | undefined;
+    manualAliveAt?: string | undefined;
+    interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
+    livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
+    interruptionDetectedAt?: string | undefined;
+    interruptionRepairPending?: boolean | undefined;
+    livenessReview?: {
+        decision: "executor_running" | "unconfirmed" | "executor_stopped";
+        requestId: string;
+        expectedGeneration: number;
+        previewVersion: string;
+        at: string;
+    } | undefined;
+    boardRequestId?: string | undefined;
+    finishedAt?: string | undefined;
+    summary?: string | undefined;
+    error?: {
+        code: string;
+        message: string;
+    } | undefined;
+    artifacts?: {
+        kind: "https_url" | "host_file";
+        label: string;
+        ref: string;
+    }[] | undefined;
+    attentionAcknowledged?: {
+        reason: "failed" | "interrupted";
+        acknowledgedAt: string;
+    } | undefined;
+    resumesRunId?: string | undefined;
+    boardRecoveryPreview?: string | undefined;
+    lastHeartbeatAt?: string | undefined;
+    leaseExpiresAt?: string | undefined;
+    executionToken?: string | undefined;
+    requiresExecutionToken?: boolean | undefined;
+    executionGeneration?: number | undefined;
+    staleDetectedAt?: string | undefined;
+    failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
+    needsUserConfirmation?: boolean | undefined;
+    recoveryConfirmation?: {
+        sourceRunId: string;
+        failedStepIds: string[];
+        confirmedAt: string;
+        confirmationNote?: string | undefined;
+    } | undefined;
+}[]): {
     items: {
         itemId: string;
         runId: string | null;
@@ -174,6 +254,7 @@ export declare function boardDiagnostics(engine: TaskEngine, sessionId: string):
             runId?: string;
             stepId?: string;
             taskId?: string;
+            ownerSessionId?: string;
         }[];
         ok: boolean;
         runCount: number;

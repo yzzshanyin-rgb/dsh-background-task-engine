@@ -15,7 +15,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { TaskEngineError } from '../errors.js';
 import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
-import { ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, failedSteps, firstPendingStep, isTerminalRun, occupiesSlot, orderedSteps, requiredProgress, runHealth, runTransitionProblem, startBlockers, stepTransitionProblem, inspectSnapshotSteps, } from '../domain/state.js';
+import { ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, failedSteps, firstPendingStep, isTerminalRun, occupiesSlot, orderedSteps, requiredProgress, runHealth, runTimeoutBase, runTransitionProblem, startBlockers, stepTransitionProblem, inspectSnapshotSteps, } from '../domain/state.js';
 import { parseTriggerMessage } from '../prompt/guidance.js';
 import { newRunId } from '../utils/id.js';
 import { KeyedMutex } from '../utils/mutex.js';
@@ -280,6 +280,8 @@ export class RunService {
                     throw new TaskEngineError('TASK_STEP_ORDER_INVALID', `步骤 ${input.stepId} 不能开始：前置步骤 ${blockers.map((step) => step.stepId).join('、')} 尚未完成。`);
                 }
                 if (target.status === 'pending') {
+                    if (target.attempt >= 100)
+                        throw new TaskEngineError('TASK_STEP_ORDER_INVALID', '步骤已达到 100 次尝试上限，请检查任务后重新发起。');
                     const claimed = await this.repo.mutateStep(current.runId, input.stepId, (step) => ({
                         ...step,
                         status: 'running',
@@ -343,7 +345,12 @@ export class RunService {
             if (isTerminalRun(current.status)) {
                 throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 已结束（${current.status}）。`);
             }
-            this.assertCanReport(current, input.executionToken);
+            if (current.status === 'queued')
+                this.assertCanReport(current, input.executionToken);
+            if (runTransitionProblem(current.status, input.status)) {
+                throw new TaskEngineError('TASK_STEP_ORDER_INVALID', `运行无法从 ${current.status} 变为 ${input.status}。`);
+            }
+            this.assertToken(current, input.executionToken);
             const parsed = runArtifactsSchema.optional().safeParse(input.artifacts);
             if (!parsed.success) {
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '产出引用不合法，或超过单次运行的数量限制。');
@@ -375,6 +382,10 @@ export class RunService {
             }
             const at = this.nowIso();
             const summary = truncateText(input.summary, this.config.maxSummaryChars.get());
+            if (input.status === 'interrupted') {
+                const run = await this.interrupt(current, 'unverified', undefined, { ...input, summary, artifacts });
+                return { run, steps: this.repo.listSteps(run.runId) };
+            }
             const progress = snapshot.progress;
             const needsConfirmation = input.status === 'failed' ? this.requiresConfirmation(steps) : false;
             // A run finished from step reports carries no explicit error, but the
@@ -412,8 +423,7 @@ export class RunService {
     // -------------------------------------------------------------------------
     // Recovery
     // -------------------------------------------------------------------------
-    attentionPage(sessionId, limit, cursor) {
-        const runs = this.repo.listRunsByOwner(sessionId);
+    attentionPage(sessionId, limit, cursor, runs = this.repo.listRunsByOwner(sessionId)) {
         const now = new Date(this.nowIso());
         const claimed = new Set();
         const waiting = new Map();
@@ -434,7 +444,7 @@ export class RunService {
             const priority = reason === 'confirmation' || reason === 'blocked' ? 3
                 : reason === 'timeout' || reason === 'suspected_stale' ? 2 : 1;
             const enteredAt = reason === 'timeout'
-                ? new Date(Date.parse(run.startedAt) + this.config.defaultTimeoutMinutes.get() * 60_000).toISOString()
+                ? new Date(runTimeoutBase(run) + this.config.defaultTimeoutMinutes.get() * 60_000).toISOString()
                 : reason === 'suspected_stale' ? run.staleDetectedAt ?? run.leaseExpiresAt ?? run.updatedAt
                     : run.finishedAt ?? run.updatedAt;
             return [{
@@ -850,6 +860,7 @@ export class RunService {
                     livenessReview: review,
                     ...(input.decision === 'executor_running' ? {
                         manualAliveAt: review.at, leaseExpiresAt: this.leaseFrom(review.at), staleDetectedAt: undefined,
+                        livenessEvidence: 'user_confirmed',
                     } : {}),
                 }));
             if (input.decision === 'executor_running')
@@ -859,33 +870,40 @@ export class RunService {
             return { runId: run.runId, status: updated.status, requiresRecoveryReview: updated.status === 'interrupted' };
         }));
     }
-    async interrupt(run, evidence, review) {
+    async interrupt(run, evidence, review, report) {
         const at = this.nowIso();
         const updated = await this.repo.mutateRun(run.runId, row => ({
             ...row, status: 'interrupted', finishedAt: at, executionToken: undefined, requiresExecutionToken: true,
             executionGeneration: (row.executionGeneration ?? 0) + 1, interruptionDetectedAt: at,
-            interruptionReason: evidence === 'host_confirmed' ? 'executor_terminated' : 'user_confirmed', livenessEvidence: evidence,
+            interruptionReason: evidence === 'host_confirmed' ? 'executor_terminated' : evidence === 'user_confirmed' ? 'user_confirmed' : 'agent_reported',
+            livenessEvidence: evidence,
             livenessReview: review ?? row.livenessReview, interruptionRepairPending: true, needsUserConfirmation: true,
-            failureCategory: 'unknown', error: { code: 'TASK_RUN_INTERRUPTED', message: '已确认执行方停止，部分步骤可能已产生外部副作用。' },
+            summary: report?.summary ?? row.summary, artifacts: report?.artifacts ?? row.artifacts,
+            failureCategory: report?.failureCategory ?? 'unknown',
+            error: report?.error ?? { code: 'TASK_RUN_INTERRUPTED', message: evidence === 'unverified'
+                    ? '执行方报告中断，恢复前请核对外部副作用。' : '已确认执行方停止，部分步骤可能已产生外部副作用。' },
         }));
         this.audit.record({ name: 'task.run.finished', taskId: run.taskId, runId: run.runId, sessionId: run.taskOwnerSessionId,
             from: run.status, to: updated.status, instanceId: run.engineInstanceId, requestId: review?.requestId, detail: evidence });
         await this.completeInterruption(updated);
-        return updated;
+        return this.repo.getRun(updated.runId) ?? updated;
     }
     async completeInterruption(run) {
-        if (run.status !== 'interrupted' || !run.interruptionRepairPending)
+        if (run.status !== 'interrupted')
             return;
-        for (const step of this.repo.listSteps(run.runId)) {
-            if (step.status !== 'running')
-                continue;
-            await this.repo.mutateStep(run.runId, step.stepId, row => ({
-                ...row, status: 'failed', error: { code: 'TASK_RUN_INTERRUPTED', message: '停止前的步骤结果未知，恢复前请核对。' },
-                failureCategory: 'external_side_effect', finishedAt: run.finishedAt,
-            }));
+        if (run.interruptionRepairPending) {
+            for (const step of this.repo.listSteps(run.runId)) {
+                if (step.status !== 'running')
+                    continue;
+                await this.repo.mutateStep(run.runId, step.stepId, row => ({
+                    ...row, status: 'failed', error: { code: 'TASK_RUN_INTERRUPTED', message: '停止前的步骤结果未知，恢复前请核对。' },
+                    failureCategory: 'external_side_effect', finishedAt: run.finishedAt,
+                }));
+            }
+            await this.repo.putRunIndex(run);
+            await this.repo.mutateRun(run.runId, row => ({ ...row, interruptionRepairPending: undefined }));
         }
-        await this.repairRunIndexes(run);
-        await this.repo.mutateRun(run.runId, row => ({ ...row, interruptionRepairPending: undefined }));
+        await this.repo.removeActiveRun(run.runId);
     }
     async repairInterruptions(sessionId) {
         const rows = sessionId === undefined ? this.repo.listRuns() : this.repo.listRunsByOwner(sessionId)
@@ -927,7 +945,7 @@ export class RunService {
             const active = options.sessionId === undefined ? this.repo.listActiveRuns() : this.repo.listActiveRunsByOwner(options.sessionId);
             const eligible = active.filter(entry => {
                 const run = this.repo.getRun(entry.runId);
-                return run?.status === 'running' || run?.interruptionRepairPending;
+                return run?.status === 'running' || run?.status === 'interrupted';
             });
             const scope = options.sessionId ?? '';
             const after = this.scanCursors.get(scope);
@@ -940,7 +958,7 @@ export class RunService {
                     const run = this.repo.getRun(entry.runId);
                     if (!run || (options.sessionId !== undefined && run.taskOwnerSessionId !== options.sessionId))
                         return;
-                    if (run.interruptionRepairPending)
+                    if (run.status === 'interrupted')
                         await this.completeInterruption(run);
                     if (run.status !== 'running')
                         return;
@@ -1065,17 +1083,20 @@ export class RunService {
         const cutoff = daysAgoIso(retentionDays, this.now().getTime());
         let runsDeleted = 0;
         let stepsDeleted = 0;
+        const expired = [];
         for (const run of this.repo.listRuns()) {
-            if (runsDeleted >= batchSize)
+            if (expired.length >= batchSize)
                 break;
-            if (!isTerminalRun(run.status))
+            if (!isTerminalRun(run.status) || run.interruptionRepairPending)
                 continue;
             if (run.idempotencyKey !== undefined && this.conflictedKeys.has(idempotencyKeyOf(run.taskId, run.idempotencyKey)))
                 continue;
-            const finished = run.finishedAt ?? run.updatedAt;
-            if (finished >= cutoff)
-                continue;
-            const result = await this.repo.deleteRunCascade(run);
+            if ((run.finishedAt ?? run.updatedAt) < cutoff)
+                expired.push(run);
+        }
+        const stepKeys = expired.length ? this.repo.stepKeysByRun(new Set(expired.map(run => run.runId))) : new Map();
+        for (const run of expired) {
+            const result = await this.repo.deleteRunCascade(run, stepKeys.get(run.runId) ?? []);
             runsDeleted += Number(result.runDeleted);
             stepsDeleted += result.stepsDeleted;
             if (result.runDeleted && run.idempotencyKey !== undefined
@@ -1230,6 +1251,9 @@ export class RunService {
     assertCanReport(run, token) {
         if (run.status === 'queued') {
             throw new TaskEngineError('TASK_STEP_ORDER_INVALID', '运行正在等待 Agent 认领，请先调用 task_run_begin。');
+        }
+        if (run.status !== 'running') {
+            throw new TaskEngineError('TASK_STEP_ORDER_INVALID', '运行已阻塞，请通过恢复流程创建新的运行。');
         }
         this.assertToken(run, token);
     }

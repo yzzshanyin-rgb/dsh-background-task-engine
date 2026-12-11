@@ -8,13 +8,13 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { sanitizeMessage, TaskEngineError } from '../errors.js';
-import { SCHEMA_VERSION, RETRY_POLICIES, } from '../domain/records.js';
+import { SCHEMA_VERSION, RETRY_POLICIES, DEFAULT_RETRY_POLICY, } from '../domain/records.js';
 import { newStepId, newTaskId } from '../utils/id.js';
 import { nowIso } from '../utils/time.js';
 import { truncateText } from '../utils/text.js';
 import { compareDesc, decodeCursor, paginate } from '../utils/page.js';
 import { KeyedMutex } from '../utils/mutex.js';
-import { describeNextRun, describeTiming, toHostTiming } from './schedule-adapter.js';
+import { describeNextRun, describeTiming, scheduleTimingMetadata, toHostTiming } from './schedule-adapter.js';
 export const taskStepInputSchema = z.object({
     stepId: z.string().min(4).max(64).optional(),
     retryPolicy: z.enum(RETRY_POLICIES).optional(),
@@ -47,7 +47,8 @@ export class TaskService {
     ledger;
     now;
     ownerLock;
-    constructor(repo, config, audit, schedules, ledger, now = nowIso, ownerLock = new KeyedMutex()) {
+    expireQueuedRuns;
+    constructor(repo, config, audit, schedules, ledger, now = nowIso, ownerLock = new KeyedMutex(), expireQueuedRuns) {
         this.repo = repo;
         this.config = config;
         this.audit = audit;
@@ -55,6 +56,7 @@ export class TaskService {
         this.ledger = ledger;
         this.now = now;
         this.ownerLock = ownerLock;
+        this.expireQueuedRuns = expireQueuedRuns;
     }
     // ---------------------------------------------------------------- create
     async create(input) {
@@ -123,7 +125,7 @@ export class TaskService {
         });
         return stored;
     }
-    normaliseSteps(rawSteps, existing, copying = false) {
+    normaliseSteps(rawSteps, existing, copying = false, authorEdit = false) {
         if (!Array.isArray(rawSteps)) {
             throw new TaskEngineError('TASK_INVALID_STEPS', 'steps 必须是数组');
         }
@@ -141,10 +143,13 @@ export class TaskService {
         }
         const seen = new Set();
         const steps = parsed.map((step, index) => {
+            const sameDefinition = (candidate) => candidate.title === step.title
+                && candidate.instruction === step.instruction && candidate.required === (step.required ?? candidate.required)
+                && (candidate.completionCriteria ?? '') === (step.completionCriteria ?? candidate.completionCriteria ?? '');
             const prior = existing && (step.stepId !== undefined
                 ? existing.find(candidate => candidate.stepId === step.stepId)
-                : existing.find(candidate => !seen.has(candidate.stepId) && candidate.title === step.title
-                    && candidate.instruction === step.instruction && candidate.required === (step.required !== false)
+                : existing.find(candidate => !seen.has(candidate.stepId) && sameDefinition(candidate)
+                    && candidate.required === (step.required !== false)
                     && (candidate.completionCriteria ?? '') === (step.completionCriteria ?? '')));
             if (existing && step.stepId !== undefined && (!prior || seen.has(step.stepId))) {
                 throw new TaskEngineError('TASK_INVALID_STEPS', '步骤 ID 无效、重复或不属于此任务。');
@@ -156,6 +161,13 @@ export class TaskService {
             while (seen.has(stepId))
                 stepId = newStepId();
             seen.add(stepId);
+            let retryPolicy = step.retryPolicy ?? prior?.retryPolicy;
+            if (existing && !authorEdit) {
+                const previous = prior?.retryPolicy ?? DEFAULT_RETRY_POLICY;
+                const minimum = previous === 'safe_retry' && prior && !sameDefinition(prior) ? DEFAULT_RETRY_POLICY : previous;
+                const requested = retryPolicy ?? DEFAULT_RETRY_POLICY;
+                retryPolicy = RETRY_POLICIES.indexOf(requested) < RETRY_POLICIES.indexOf(minimum) ? minimum : retryPolicy;
+            }
             const definition = {
                 ...prior,
                 stepId,
@@ -163,7 +175,7 @@ export class TaskService {
                 instruction: step.instruction,
                 order: index + 1,
                 required: step.required ?? prior?.required ?? true,
-                retryPolicy: prior?.retryPolicy ?? step.retryPolicy,
+                retryPolicy,
             };
             if (step.completionCriteria)
                 definition.completionCriteria = step.completionCriteria;
@@ -289,7 +301,7 @@ export class TaskService {
         }
         let steps;
         if (input.steps)
-            steps = this.normaliseSteps(input.steps, task.steps);
+            steps = this.normaliseSteps(input.steps, task.steps, false, input.source === 'board');
         const tags = input.tags === undefined ? undefined : normalizeTaskTags(input.tags);
         const title = input.title?.trim();
         if (title !== undefined && (title.length < 2 || title.length > 80)) {
@@ -369,6 +381,7 @@ export class TaskService {
         if (task.revision !== input.expectedRevision) {
             throw new TaskEngineError('TASK_REVISION_CONFLICT', `revision 冲突：期望 ${input.expectedRevision}，当前 ${task.revision}`, { details: { expectedRevision: input.expectedRevision, actualRevision: task.revision } });
         }
+        await this.expireQueuedRuns?.(input.sessionId);
         const active = this.repo.listActiveRunsByTask(task.taskId);
         if (active.length > 0) {
             throw new TaskEngineError('TASK_ALREADY_RUNNING', `任务仍有活动运行 ${active[0].runId}，请先结束运行再归档`, { relatedRunId: active[0].runId });
@@ -379,7 +392,7 @@ export class TaskService {
             delete next.scheduleRef;
             return next;
         });
-        const archived = ref
+        const archived = ref && ref.state !== 'unlinked'
             ? (await this.ledger.run({ action: 'delete', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, taskStatus: 'archived' }, async () => {
                 await this.schedules.remove(ref.scheduleId, input.sessionId);
                 return persist();
@@ -433,11 +446,12 @@ export class TaskService {
                 now,
             });
             const stamp = this.now();
+            const timing = toHostTiming(input.timing, now);
             const ref = {
                 scheduleId: created.scheduleId,
                 timingKind: input.timing.kind,
-                timing: toHostTiming(input.timing, now),
-                nextRunAt: created.entry.scheduledAt,
+                timing,
+                ...scheduleTimingMetadata(timing, created.entry.scheduledAt),
                 state: 'active',
                 title: `后台任务 · ${task.title}`.slice(0, 120),
                 createdAt: stamp,
@@ -485,11 +499,12 @@ export class TaskService {
                 throw error;
             }
             return this.repo.mutateTask(task.taskId, task.revision, (current) => {
+                const timing = toHostTiming(input.timing, now);
                 const nextRef = {
                     ...ref,
                     timingKind: input.timing.kind,
-                    timing: toHostTiming(input.timing, now),
-                    nextRunAt: live.scheduledAt,
+                    timing,
+                    ...scheduleTimingMetadata(timing, live.scheduledAt),
                     updatedAt: this.now(),
                 };
                 delete nextRef.lastError;
@@ -645,14 +660,28 @@ export class TaskService {
             ? future(hostNext) ? hostNext : future(predicted) ? predicted : undefined
             : undefined;
         const test = this.repo.scheduleTestRows(task.taskId, ref.scheduleId).find(item => !item.reusesTestId);
-        const matched = test?.occurrenceKey
-            ? this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId, test.occurrenceKey) : null;
         const ownsTarget = live?.target?.kind === 'session' && live.target.sessionId === sessionId;
         const receipt = ownsTarget ? live.lastDelivery : undefined;
-        const latestDelivery = receipt?.targetSessionId === sessionId && Number.isFinite(Date.parse(receipt.scheduledAt))
-            && Number.isFinite(Date.parse(receipt.deliveredAt)) ? {
-            scheduledAt: receipt.scheduledAt, deliveredAt: receipt.deliveredAt,
-            run: this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId, receipt.scheduledAt),
+        const validReceipt = receipt?.targetSessionId === sessionId && Number.isFinite(Date.parse(receipt.scheduledAt))
+            && Number.isFinite(Date.parse(receipt.deliveredAt)) ? receipt : undefined;
+        let latestScheduledRun = null;
+        let matched = null;
+        let delivered = null;
+        for (const row of this.repo.listRunIndexByTask(task.taskId, { limit: Infinity }).rows) {
+            const run = this.repo.getRun(row.runId);
+            if (!run || run.taskOwnerSessionId !== sessionId || run.triggerType !== 'schedule'
+                || run.scheduleId !== ref.scheduleId || run.resumesRunId)
+                continue;
+            latestScheduledRun ??= run;
+            if (test?.occurrenceKey && run.occurrenceKey === test.occurrenceKey)
+                matched ??= run;
+            if (validReceipt && run.occurrenceKey === validReceipt.scheduledAt)
+                delivered ??= run;
+            if ((!test?.occurrenceKey || matched) && (!validReceipt || delivered))
+                break;
+        }
+        const latestDelivery = validReceipt ? {
+            scheduledAt: validReceipt.scheduledAt, deliveredAt: validReceipt.deliveredAt, run: delivered,
         } : null;
         const canTest = task.status === 'active' && ref.state === 'active' && live?.status === 'active' && ownsTarget;
         return {
@@ -661,7 +690,7 @@ export class TaskService {
             hostStatus: live?.status ?? (this.schedules.available ? 'unverified' : 'unavailable'),
             hostScheduledAt: live?.scheduledAt ?? null, lastError: ref.lastError ?? null, canTest,
             pastDue: ref.timingKind === 'at' && predicted !== undefined && Date.parse(predicted) <= now.getTime(),
-            latestScheduledRun: this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId),
+            latestScheduledRun,
             latestDelivery,
             latestTest: test ? {
                 testId: test.testId, requestStatus: test.requestStatus, requestedAt: test.requestedAt,

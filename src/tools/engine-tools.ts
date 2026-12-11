@@ -38,7 +38,7 @@ export function createEngineTools(engine: () => TaskEngine): ToolDefinitionLike[
           type: 'string',
           description: '创建/恢复运行时返回的执行凭证；旧运行可省略，新运行建议始终携带。',
         },
-        note: { type: 'string', description: '可选备注（例如正在等待构建），只进日志与诊断，不影响状态。' },
+        note: { type: 'string', description: '兼容旧调用方的可选字段，当前版本忽略此值。' },
       },
       args: z.object({
         runId: z.string().trim().min(4).max(64),
@@ -173,6 +173,7 @@ export function createEngineTools(engine: () => TaskEngine): ToolDefinitionLike[
         return {
           storageAvailable: diagnostics.storageAvailable,
           scheduleAvailable: diagnostics.scheduleAvailable,
+          boardFence: active.boardFenceActive ? 'same-origin' : 'none',
           activeRunCount: diagnostics.activeRunCount,
           blockedRunCount: diagnostics.blockedRunCount,
           interruptedRunCount: diagnostics.interruptedRunCount,

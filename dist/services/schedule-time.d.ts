@@ -23,21 +23,11 @@ export interface ZonedParts {
 export declare function isValidTimeZone(timeZone: string): boolean;
 export declare function requireTimeZone(timeZone: string | undefined): string;
 export declare function zonedParts(timeZone: string, instant: Date): ZonedParts;
-/**
- * The UTC instant of a wall-clock time in `timeZone`.
- *
- * Two passes: the first offset is computed at the naive instant, the second at
- * the corrected one, which settles the hours around a DST transition. A time
- * that does not exist (spring forward) lands on the instant after the gap
- * instead of throwing.
- */
-export declare function zonedWallClockToInstant(timeZone: string, parts: {
-    year: number;
-    month: number;
-    day: number;
-    hour: number;
-    minute: number;
-}): Date;
+type WallClock = Pick<ZonedParts, 'year' | 'month' | 'day' | 'hour' | 'minute'> & {
+    second?: number;
+};
+/** Choose the earlier instant in a fold and move forward by the gap otherwise. */
+export declare function zonedWallClockToInstant(timeZone: string, parts: WallClock): Date;
 /**
  * DTSTART for a daily or weekly wall-clock rule, expressed in the authoring
  * zone's own calendar date.

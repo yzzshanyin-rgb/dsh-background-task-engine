@@ -203,6 +203,7 @@ export declare const domainSchemas: {
             executor_terminated: "executor_terminated";
             claim_expired: "claim_expired";
             user_confirmed: "user_confirmed";
+            agent_reported: "agent_reported";
         }>>;
         livenessEvidence: import("zod").ZodOptional<import("zod").ZodEnum<{
             user_confirmed: "user_confirmed";

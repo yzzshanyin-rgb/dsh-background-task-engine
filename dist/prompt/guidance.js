@@ -46,7 +46,8 @@ export function buildSchedulePrompt(input) {
 export function parseTriggerMessage(text, taskIdHint, scheduleIdHint) {
     if (!text)
         return {};
-    const batch = /^reminders_json:\s*(.+)$/m.exec(text);
+    const source = text.trim();
+    const batch = /^reminders_json:[ \t]*([\s\S]+)$/m.exec(source);
     if (batch?.[1]) {
         try {
             const entries = JSON.parse(batch[1]);
@@ -57,7 +58,7 @@ export function parseTriggerMessage(text, taskIdHint, scheduleIdHint) {
                 if (typeof entry?.reminder_prompt !== 'string' || typeof entry.schedule_id !== 'string'
                     || typeof entry.occurrence_at !== 'string')
                     continue;
-                const taskId = parseTriggerMessage(entry.reminder_prompt).taskId;
+                const taskId = taskInPrompt(entry.reminder_prompt);
                 if (!taskId || (taskIdHint && taskId !== taskIdHint) || (scheduleIdHint && entry.schedule_id !== scheduleIdHint))
                     continue;
                 matches.push({ taskId, scheduleId: entry.schedule_id, occurrenceKey: entry.occurrence_at });
@@ -68,20 +69,42 @@ export function parseTriggerMessage(text, taskIdHint, scheduleIdHint) {
             return {};
         }
     }
-    const normalized = text.replace(/\\"/g, '"').replace(/\\n/g, '\n');
-    const envelope = {};
-    const labeled = /task_id_json\s*[:=]\s*"?([A-Za-z0-9_-]{4,64})"?/.exec(normalized);
-    const fallbackTask = /(tsk_[0-9a-z]{8,32})/.exec(normalized);
-    const taskId = labeled?.[1] ?? fallbackTask?.[1];
-    if (taskId)
-        envelope.taskId = taskId;
-    const schedule = /schedule_id_json\s*[:=]\s*"?([A-Za-z0-9_.:-]{1,128})"?/.exec(normalized);
-    if (schedule?.[1])
-        envelope.scheduleId = schedule[1];
-    const occurrence = /occurrence_at\s*[:=]\s*"?([^"\n,}]{4,64})"?/.exec(normalized);
-    if (occurrence?.[1])
-        envelope.occurrenceKey = occurrence[1].trim();
-    return envelope;
+    const embedded = field(source, 'reminder_prompt_json');
+    const taskId = embedded === undefined ? taskInPrompt(source) : taskInPrompt(embedded);
+    const scheduleId = field(source, 'schedule_id_json');
+    const occurrenceKey = field(source, 'occurrence_at');
+    return {
+        ...(taskId === undefined ? {} : { taskId }),
+        ...(!scheduleId || !/^[A-Za-z0-9_.:-]{1,128}$/.test(scheduleId) ? {} : { scheduleId }),
+        ...(!occurrenceKey || occurrenceKey.length < 4 || occurrenceKey.length > 64 ? {} : { occurrenceKey }),
+    };
+}
+function field(text, key) {
+    const value = new RegExp('^' + key + '[:=][ \\t]*([^\\r\\n]*)$', 'm').exec(text)?.[1]?.trim();
+    if (!value?.startsWith('"'))
+        return value;
+    try {
+        const decoded = JSON.parse(value);
+        return typeof decoded === 'string' ? decoded : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+function taskInPrompt(text) {
+    let taskId = field(text, 'task_id_json');
+    if (taskId === undefined && text.trimStart().startsWith('{')) {
+        try {
+            const decoded = JSON.parse(text);
+            if (decoded && typeof decoded === 'object' && 'task_id_json' in decoded && typeof decoded.task_id_json === 'string') {
+                taskId = decoded.task_id_json;
+            }
+        }
+        catch {
+            return undefined;
+        }
+    }
+    return taskId && /^[A-Za-z0-9_-]{4,64}$/.test(taskId) ? taskId : undefined;
 }
 /** An instruction for a human to submit in the same conversation. */
 export function boardExecutionPrompt(taskId, runId) {

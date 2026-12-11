@@ -275,6 +275,13 @@ export class Repository {
     getStep(runId, stepId) {
         return this.steps.get(stepKey(runId, stepId));
     }
+    countStepsForRuns(runIds) {
+        let count = 0;
+        for (const [, step] of this.steps.entries())
+            if (runIds.has(step.runId))
+                count += 1;
+        return count;
+    }
     listSteps(runId) {
         const run = this.getRun(runId);
         if (run?.templateSnapshot?.steps) {
@@ -326,9 +333,21 @@ export class Repository {
             return runStepRecordSchema.parse({ ...draft, updatedAt: this.now().toISOString() });
         }, 'step', `${runId}/${stepId}`);
     }
-    async deleteSteps(runId) {
-        const prefix = `${runId}/`;
-        const keys = [...this.steps.entries()].map(([key]) => key).filter((key) => key.startsWith(prefix));
+    stepKeysByRun(runIds) {
+        const matches = new Map();
+        for (const [key] of this.steps.entries()) {
+            const runId = key.slice(0, key.indexOf('/'));
+            if (!runIds.has(runId))
+                continue;
+            const keys = matches.get(runId);
+            if (keys)
+                keys.push(key);
+            else
+                matches.set(runId, [key]);
+        }
+        return matches;
+    }
+    async deleteSteps(runId, keys = this.stepKeysByRun(new Set([runId])).get(runId) ?? []) {
         if (keys.length === 0)
             return 0;
         await this.steps.deleteMany(keys);
@@ -471,6 +490,29 @@ export class Repository {
         const rows = [...this.scheduleOps.entries()].map(([, row]) => row);
         return taskId === undefined ? rows : rows.filter((row) => row.taskId === taskId);
     }
+    async pruneScheduleOps(retentionDays, limit = 200) {
+        const cutoff = this.now().getTime() - retentionDays * 86_400_000;
+        const rows = this.listScheduleOps();
+        const oldestUnresolved = new Map();
+        for (const op of rows) {
+            if (op.status === 'succeeded' || (op.status === 'failed' && op.reconciledAt))
+                continue;
+            const oldest = oldestUnresolved.get(op.taskId);
+            if (oldest === undefined || op.createdAt < oldest)
+                oldestUnresolved.set(op.taskId, op.createdAt);
+        }
+        let deleted = 0;
+        for (const op of rows) {
+            if (deleted >= limit)
+                break;
+            const unresolvedAt = oldestUnresolved.get(op.taskId);
+            if ((op.status === 'succeeded' || op.status === 'failed') && op.reconciledAt
+                && Date.parse(op.reconciledAt) < cutoff && (unresolvedAt === undefined || op.createdAt < unresolvedAt)) {
+                await this.write(async () => { await this.scheduleOps.delete(op.operationId); }, 'TASK_STORAGE_ERROR');
+                deleted += 1;
+            }
+        }
+    }
     listUnsettledScheduleOps() {
         return this.listScheduleOps().filter(row => row.status !== 'succeeded' && row.reconciledAt === undefined);
     }
@@ -489,8 +531,8 @@ export class Repository {
     // -------------------------------------------------------------------------
     // Deletion
     // -------------------------------------------------------------------------
-    async deleteRunCascade(run) {
-        const stepsDeleted = await this.deleteSteps(run.runId);
+    async deleteRunCascade(run, stepKeys) {
+        const stepsDeleted = await this.deleteSteps(run.runId, stepKeys);
         await this.deleteRunIndex(run);
         await this.removeActiveRun(run.runId);
         const deleted = await this.runs.delete(run.runId);

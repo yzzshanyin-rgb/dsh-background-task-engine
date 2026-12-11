@@ -13,10 +13,11 @@
  * (PRD FR-012).
  */
 import { CronExpressionParser } from 'cron-parser';
+import { timestampSchema } from '../domain/records.js';
 import { TaskEngineError, sanitizeMessage } from '../errors.js';
 import { buildSchedulePrompt } from '../prompt/guidance.js';
 import { isOlderThanMinutes } from '../utils/time.js';
-import { DEFAULT_TIME_ZONE, buildWallClockRrule, describeNextOccurrence, requireTimeZone, } from './schedule-time.js';
+import { DEFAULT_TIME_ZONE, buildWallClockRrule, describeNextOccurrence, isValidTimeZone, requireTimeZone, } from './schedule-time.js';
 const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 /** Lowest interval the host Schedule accepts, in seconds. */
 export const MIN_EVERY_SECONDS = 60;
@@ -133,6 +134,16 @@ export function sameScheduleTiming(left, right) {
     catch {
         return false;
     }
+}
+export function scheduleTimingMetadata(timing, scheduledAt) {
+    const validTimestamp = timestampSchema.safeParse(scheduledAt);
+    const cron = timing.cron;
+    const zone = timing.kind === 'cron' ? cron?.time_zone
+        : timing.kind === 'rrule' && typeof timing.rrule === 'string' ? /^DTSTART;TZID=([^:\r\n]+):/m.exec(timing.rrule)?.[1] : undefined;
+    return {
+        nextRunAt: validTimestamp.success && Number.isFinite(Date.parse(validTimestamp.data)) ? validTimestamp.data : undefined,
+        timeZone: typeof zone === 'string' && isValidTimeZone(zone) ? zone : undefined,
+    };
 }
 export function toHostTiming(input, now = new Date()) {
     switch (input.kind) {
@@ -348,21 +359,28 @@ export class ScheduleAdapter {
         const schedule = this.require();
         const limit = 500;
         const matches = [];
+        const seen = new Set();
         let offset = 0;
-        while (true) {
+        for (let pageNumber = 0; pageNumber < 100; pageNumber += 1) {
             const page = await schedule.list({ limit, offset });
             if (!Array.isArray(page?.items))
                 throw new Error('宿主未返回规则列表');
+            if (page.offset !== undefined && page.offset !== offset)
+                throw new Error('宿主规则列表偏移量不一致');
             for (const item of page.items) {
+                if (seen.has(item.id))
+                    throw new Error('宿主规则列表包含重复规则');
+                seen.add(item.id);
                 if (match(item))
                     matches.push(this.withTiming(item));
             }
             offset += page.items.length;
             if (page.total !== undefined ? offset >= page.total : page.items.length < limit)
                 return matches;
-            if (page.items.length === 0 || page.offset !== offset - page.items.length)
-                throw new Error('无法核验完整的宿主规则列表');
+            if (page.items.length === 0)
+                break;
         }
+        throw new Error('无法核验完整的宿主规则列表');
     }
     async runNow(scheduleId, sessionId) {
         const schedule = this.require();

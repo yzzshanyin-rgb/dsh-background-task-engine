@@ -28,6 +28,8 @@ import {
   scheduleTestSchema,
   stepKey,
   taskRecordSchema,
+  type ActiveRunRecord,
+  type RunIndexRecord,
   type GlobalState,
   type RunRecord,
 } from '../domain/records.js';
@@ -322,6 +324,7 @@ export interface IntegrityIssue {
   runId?: string;
   stepId?: string;
   taskId?: string;
+  ownerSessionId?: string;
 }
 
 export interface IntegrityReport {
@@ -343,8 +346,8 @@ export function verifyIntegrity(domain: DomainLike): IntegrityReport {
   const tasks = domain.table(TABLES.tasks);
   const runs = domain.table<RunRecord>(TABLES.runs);
   const steps = domain.table<import('../domain/records.js').RunStepRecord>(TABLES.steps);
-  const active = domain.table(TABLES.activeRuns);
-  const index = domain.table(TABLES.runIndex);
+  const active = domain.table<ActiveRunRecord>(TABLES.activeRuns);
+  const index = domain.table<RunIndexRecord>(TABLES.runIndex);
   const idempotency = domain.table(TABLES.idempotency);
 
   const issues: IntegrityIssue[] = [];
@@ -418,9 +421,9 @@ export function verifyIntegrity(domain: DomainLike): IntegrityReport {
       issues.push({ kind: 'orphan-step', severity: 'manual', stepId: step.stepId, runId: step.runId, taskId: step.taskId, detail: `孤立步骤记录 ${stepRowKey}` });
     }
   }
-  for (const [runId] of active.entries()) {
+  for (const [runId, row] of active.entries()) {
     if (!runIds.has(runId)) {
-      issues.push({ kind: 'active-slot-drift', severity: 'auto-fixable', runId, detail: '并发占位记录指向不存在的运行' });
+      issues.push({ kind: 'active-slot-drift', severity: 'auto-fixable', runId, taskId: row.taskId, ownerSessionId: row.ownerSessionId, detail: '并发占位记录指向不存在的运行' });
     }
   }
   for (const [key, row] of (idempotency as KvTableLike<IdempotencyRecord>).entries()) {
@@ -435,11 +438,11 @@ export function verifyIntegrity(domain: DomainLike): IntegrityReport {
       issues.push({ kind: 'idempotency-drift', severity: 'auto-fixable', taskId: row.taskId, detail: `幂等记录指向不存在的运行 ${row.runId ?? '（缺少 ID）'}` });
     }
   }
-  for (const [key] of index.entries()) {
+  for (const [key, row] of index.entries()) {
     const parts = key.split('/');
     const runId = parts[2];
     if (runId === undefined || !runIds.has(runId)) {
-      issues.push({ kind: 'index-drift', severity: 'auto-fixable', detail: `运行索引 ${key} 指向不存在的运行` });
+      issues.push({ kind: 'index-drift', severity: 'auto-fixable', taskId: row.taskId, runId: row.runId, ownerSessionId: row.ownerSessionId, detail: '运行索引指向不存在的运行' });
     }
   }
 

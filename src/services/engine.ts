@@ -149,8 +149,10 @@ export class TaskEngine {
       this.audit = new AuditTrail(this.ctx, this.ctx.logger)
       const ownerLock = new KeyedMutex()
       this.ledger = new ScheduleLedger(this.repo, this.schedules!, this.audit, () => new Date(this.now()), ownerLock)
-      this.tasks = new TaskService(this.repo, this.config, this.audit, this.schedules!, this.ledger, this.now, ownerLock)
-      this.runs = new RunService(this.repo, this.config, this.audit, () => new Date(this.now()), ownerLock, this.instanceId, this.livenessAdapter)
+      const runs = new RunService(this.repo, this.config, this.audit, () => new Date(this.now()), ownerLock, this.instanceId, this.livenessAdapter)
+      this.runs = runs
+      this.tasks = new TaskService(this.repo, this.config, this.audit, this.schedules!, this.ledger, this.now, ownerLock,
+        sessionId => runs.expireQueuedRuns(sessionId))
       this.execution = new ExecutionDispatchService(this.repo, this.runs, this.config, this.audit, this.now, this.executionAdapter)
 
       this.diagnostics.migrations = await runMigrations(domain, MIGRATIONS, () => new Date(this.now()), (message) =>
@@ -194,6 +196,7 @@ export class TaskEngine {
           `[background-task-engine] prune removed ${pruned.runsDeleted} runs / ${pruned.stepsDeleted} step records`,
         )
       }
+      await this.repo.pruneScheduleOps(this.config.historyRetentionDays.get())
       await this.repo.pruneEngineInstances(this.config.historyRetentionDays.get(), this.instanceId)
       this.recheckIntegrity()
       this.refreshCounters()
@@ -321,6 +324,7 @@ export class TaskEngine {
     if (!report || !this.repo) return null
     const repo = this.repo
     const issues = report.issues.filter((issue) => {
+      if (issue.ownerSessionId !== undefined) return issue.ownerSessionId === sessionId
       const run = issue.runId === undefined ? undefined : repo.getRun(issue.runId)
       const task = issue.taskId === undefined ? undefined : repo.getTask(issue.taskId)
       return (run?.taskOwnerSessionId ?? task?.ownerSessionId) === sessionId
@@ -331,7 +335,7 @@ export class TaskEngine {
       ok: issues.length === 0,
       runCount: runs.length,
       taskCount: repo.listTasksByOwner(sessionId).length,
-      stepCount: runs.reduce((sum, run) => sum + run.totalSteps, 0),
+      stepCount: repo.countStepsForRuns(new Set(runs.map(run => run.runId))),
     }
   }
 

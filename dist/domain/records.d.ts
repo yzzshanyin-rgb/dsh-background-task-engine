@@ -230,6 +230,7 @@ export declare const runRecordSchema: z.ZodObject<{
         executor_terminated: "executor_terminated";
         claim_expired: "claim_expired";
         user_confirmed: "user_confirmed";
+        agent_reported: "agent_reported";
     }>>;
     livenessEvidence: z.ZodOptional<z.ZodEnum<{
         user_confirmed: "user_confirmed";

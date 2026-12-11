@@ -47,6 +47,7 @@ export interface UpdateTaskInput {
     tags?: string[];
     favorite?: boolean;
     expectedStatus?: TaskStatus;
+    source?: 'board';
 }
 export interface ListTasksInput {
     sessionId: string;
@@ -97,7 +98,8 @@ export declare class TaskService {
     private readonly ledger;
     private readonly now;
     private readonly ownerLock;
-    constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, schedules: ScheduleAdapter, ledger: ScheduleLedger, now?: () => string, ownerLock?: KeyedMutex);
+    private readonly expireQueuedRuns?;
+    constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, schedules: ScheduleAdapter, ledger: ScheduleLedger, now?: () => string, ownerLock?: KeyedMutex, expireQueuedRuns?: ((sessionId: string) => Promise<number>) | undefined);
     create(input: CreateTaskInput): Promise<TaskRecord>;
     private createTask;
     private normaliseSteps;
@@ -248,7 +250,7 @@ export declare class TaskService {
             executorIdentity?: string | undefined;
             livenessVersion?: number | undefined;
             manualAliveAt?: string | undefined;
-            interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
+            interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
             livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
             interruptionDetectedAt?: string | undefined;
             interruptionRepairPending?: boolean | undefined;
@@ -332,7 +334,7 @@ export declare class TaskService {
                 executorIdentity?: string | undefined;
                 livenessVersion?: number | undefined;
                 manualAliveAt?: string | undefined;
-                interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
+                interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
                 livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
                 interruptionDetectedAt?: string | undefined;
                 interruptionRepairPending?: boolean | undefined;
@@ -418,7 +420,7 @@ export declare class TaskService {
                 executorIdentity?: string | undefined;
                 livenessVersion?: number | undefined;
                 manualAliveAt?: string | undefined;
-                interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | undefined;
+                interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
                 livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
                 interruptionDetectedAt?: string | undefined;
                 interruptionRepairPending?: boolean | undefined;

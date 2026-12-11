@@ -35,26 +35,27 @@ interface WebServerLike {
   register(route: { kind: 'exact' | 'prefix'; path: string; handler: (req: any, res: any) => unknown }): () => void
 }
 
-type WriteAdmission = (session: string) => void
+type WriteAdmission = (session: string, cost?: number) => void
 
 /** Limit bursts across all board routes without persisting client selectors. */
 function createWriteAdmission(): WriteAdmission {
   const sessions = new Map<string, { tokens: number; at: number }>()
   const capacity = 30
   const maxSessions = 512
-  return (session) => {
+  const globalCapacity = 100
+  let global = { tokens: globalCapacity, at: performance.now() }
+  return (session, cost = 1) => {
     const now = performance.now()
     const previous = sessions.get(session)
     const tokens = previous ? Math.min(capacity, previous.tokens + (now - previous.at) / 100) : capacity
-    if (tokens < 1 || (!previous && sessions.size >= maxSessions)) {
-      for (const [key, entry] of sessions) {
-        if (now - entry.at >= 3000) sessions.delete(key)
-      }
-      if (tokens < 1 || sessions.size >= maxSessions) {
-        throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。')
-      }
+    const globalTokens = Math.min(globalCapacity, global.tokens + (now - global.at) / 50)
+    if (tokens < Math.min(cost, capacity) || globalTokens < cost) {
+      throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。')
     }
-    sessions.set(session, { tokens: tokens - 1, at: now })
+    if (!previous && sessions.size >= maxSessions) sessions.delete(sessions.keys().next().value!)
+    sessions.delete(session)
+    sessions.set(session, { tokens: tokens - cost, at: now })
+    global = { tokens: globalTokens - cost, at: now }
   }
 }
 
@@ -129,7 +130,8 @@ export function admissionVerdict(request: AdmissionInput): AdmissionVerdict {
     return { ok: false, status: 403, reason: '看板不接受转发连接' }
   }
 
-  if (headerValue(request.headers['sec-fetch-site']) === 'cross-site') {
+  const site = headerValue(request.headers['sec-fetch-site'])
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') {
     return { ok: false, status: 403, reason: '拒绝跨站请求' }
   }
   const origin = headerValue(request.headers.origin)
@@ -194,7 +196,7 @@ export function registerUiRoutes(
         const { taskId, revision } = await createBoardTask(active, session, body)
         return { taskId, revision }
       }, 640 * 1024) },
-      { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch) },
+      { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch, undefined, body => Array.isArray(body.items) ? Math.max(1, Math.min(50, body.items.length)) : 1) },
       { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
       { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
       { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
@@ -246,12 +248,13 @@ function centerWrite(
   admitWrite: WriteAdmission,
   write: (active: TaskEngine, session: string, body: Record<string, unknown>) => Promise<unknown>,
   maxBytes?: number,
+  cost?: (body: Record<string, unknown>) => number,
 ) {
   return async (req: any, res: any) => handle(res, async () => {
     if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
     const body = await readBody(req, maxBytes)
     const session = requireSession(typeof body.session === 'string' ? body.session : undefined)
-    admitWrite(session)
+    admitWrite(session, cost?.(body))
     const active = engine()
     await active.waitReady()
     return write(active, session, body)
@@ -498,6 +501,7 @@ function notificationsRoute(engine: () => TaskEngine) {
       const q = query(req)
       const session = requireSession(q.get('session'))
       const active = engine()
+      await active.waitReady()
       const enabled = active.config.enableBoardNotifications.get()
       const now = new Date()
       const limit = clampLimit(q.get('limit'), 20, 50)
@@ -540,7 +544,7 @@ function actionRoute(engine: () => TaskEngine, admitWrite: WriteAdmission) {
   return async (req: any, res: any): Promise<void> => {
     await handle(res, async () => {
       if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
-      const body = await readBody(req, 640 * 1024)
+      const body = await readBody(req, 640 * 1024, operationBodyLimit)
       const session = requireSession(typeof body.session === 'string' ? body.session : undefined)
       const taskId = requireParam(typeof body.taskId === 'string' ? body.taskId : undefined, 'taskId')
       admitWrite(session)
@@ -784,7 +788,13 @@ function clampLimit(raw: string | null, fallback: number, max: number): number {
   return rounded > max ? max : rounded
 }
 
-async function readBody(req: any, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
+function operationBodyLimit(body: Record<string, unknown>): number {
+  if (body.action === 'update-task') return 640 * 1024
+  if (body.action === 'configure-schedule') return 64 * 1024
+  return 8 * 1024
+}
+
+async function readBody(req: any, maxBytes = 64 * 1024, limitOf?: (body: Record<string, unknown>) => number): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
   let length = 0
   for await (const chunk of req) {
@@ -802,7 +812,9 @@ async function readBody(req: any, maxBytes = 64 * 1024): Promise<Record<string, 
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请求体必须是 JSON 对象')
     }
-    return parsed as Record<string, unknown>
+    const body = parsed as Record<string, unknown>
+    if (limitOf && length > limitOf(body)) throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '此操作的请求体过大')
+    return body
   } catch (error) {
     if (error instanceof TaskEngineError) throw error
     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请求体不是合法 JSON')
@@ -816,7 +828,11 @@ async function handle(res: any, work: () => Promise<unknown>): Promise<void> {
   } catch (error) {
     const payload = toErrorPayload(error)
     const status = payload.code === 'TASK_RATE_LIMITED' ? 429
-      : payload.code === 'TASK_PERMISSION_DENIED' ? 403 : payload.code.endsWith('NOT_FOUND') ? 404 : 400
+      : payload.code === 'TASK_PERMISSION_DENIED' ? 403
+      : payload.code.endsWith('NOT_FOUND') ? 404
+      : ['TASK_REVISION_CONFLICT', 'TASK_ALREADY_RUNNING', 'TASK_REQUEST_CONFLICT', 'TASK_LIVENESS_CHANGED'].includes(payload.code) ? 409
+      : ['TASK_STORAGE_ERROR', 'TASK_INTERNAL_ERROR'].includes(payload.code) ? 500
+      : payload.code === 'TASK_SCHEDULE_UNAVAILABLE' ? 503 : 400
     if (status === 429) res.setHeader?.('retry-after', '1')
     writeJson(res, status, { success: false, error: payload })
   }

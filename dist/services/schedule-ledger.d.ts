@@ -60,6 +60,7 @@ export declare class ScheduleLedger {
         op: ScheduleOpRecord;
     }>;
     private reconcileOperation;
+    private matchesLocalRef;
     /** Human description of the journal row, for diagnostics and the UI. */
     describe(op: ScheduleOpRecord): string;
     private mark;

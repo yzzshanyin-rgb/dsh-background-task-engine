@@ -9,6 +9,7 @@
  * are absent.
  */
 import { z } from 'zod';
+import { CONFIG_LIMITS } from '../config.js';
 /** Bumped when the stored shape changes; migrations bring older rows forward. */
 export const SCHEMA_VERSION = 2;
 /**
@@ -172,7 +173,7 @@ export const runRecordSchema = z.object({
     executorIdentity: z.string().min(1).max(256).optional(),
     livenessVersion: z.number().int().min(0).optional(),
     manualAliveAt: timestampSchema.optional(),
-    interruptionReason: z.enum(['executor_terminated', 'claim_expired', 'user_confirmed']).optional(),
+    interruptionReason: z.enum(['executor_terminated', 'claim_expired', 'user_confirmed', 'agent_reported']).optional(),
     livenessEvidence: z.enum(['heartbeat', 'host_confirmed', 'user_confirmed', 'unverified']).optional(),
     interruptionDetectedAt: timestampSchema.optional(),
     interruptionRepairPending: z.boolean().optional(),
@@ -230,7 +231,7 @@ export const runStepRecordSchema = z.object({
     attempt: z.number().int().min(0).max(100),
     startedAt: timestampSchema.optional(),
     finishedAt: timestampSchema.optional(),
-    summary: z.string().max(4000).optional(),
+    summary: z.string().max(CONFIG_LIMITS.maxSummaryChars.max).optional(),
     error: stepErrorSchema.optional(),
     carryOverFromRunId: idSchema.optional(),
     updatedAt: timestampSchema,

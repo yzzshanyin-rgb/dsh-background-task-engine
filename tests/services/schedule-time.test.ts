@@ -140,3 +140,35 @@ describe('next occurrence and rule comparison', () => {
     expect(sameScheduleTiming(spec, { ...spec, rrule: spec.rrule.replace('20261207', '20261208') })).toBe(false)
   })
 })
+
+describe('DST transition and UTC recurrence regressions', () => {
+  const zone = 'America/New_York'
+  const gap = { year: 2026, month: 3, day: 8, hour: 2, minute: 30 }
+
+  it('converts a gap forward without changing the recurring wall clock', () => {
+    expect(zonedWallClockToInstant(zone, gap).toISOString()).toBe('2026-03-08T07:30:00.000Z')
+    const now = new Date('2026-03-08T05:00:00Z')
+    const daily = buildWallClockRrule(zone, 2, 30, undefined, now)
+    expect(daily.rrule).toContain('20260309T023000')
+    expect(daily.firstOccurrence).toBe('2026-03-09T06:30:00.000Z')
+    const weekly = buildWallClockRrule(zone, 2, 30, 0, now)
+    expect(weekly.rrule).toContain('20260315T023000')
+    expect(weekly.firstOccurrence).toBe('2026-03-15T06:30:00.000Z')
+  })
+
+  it('uses the first of the repeated times and does not deliver twice', () => {
+    expect(zonedWallClockToInstant(zone, { ...gap, month: 11, day: 1, hour: 1 }).toISOString())
+      .toBe('2026-11-01T05:30:00.000Z')
+    const afterFirst = new Date('2026-11-01T06:00:00Z')
+    expect(buildWallClockRrule(zone, 1, 30, undefined, afterFirst).firstOccurrence)
+      .toBe('2026-11-02T06:30:00.000Z')
+  })
+
+  it('estimates multiple weekly days in UTC with a two-week interval and seconds', () => {
+    const rule = 'DTSTART:20261207T090045Z\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE'
+    expect(describeNextRun({ kind: 'rrule', rrule: rule }, new Date('2026-12-07T10:00:00Z')))
+      .toBe('2026-12-09T09:00:45.000Z')
+    expect(describeNextRun({ kind: 'rrule', rrule: rule }, new Date('2026-12-10T10:00:00Z')))
+      .toBe('2026-12-21T09:00:45.000Z')
+  })
+})

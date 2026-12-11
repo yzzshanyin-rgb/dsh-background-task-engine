@@ -79,7 +79,7 @@ function toTiming(input: Record<string, unknown>): TimingInput {
         ...(input.timeZone ? { timeZone: String(input.timeZone) } : {}),
       }
     default:
-      throw new Error(`不支持的 timing.kind: ${kind}`)
+      throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `不支持的 timing.kind: ${kind}`)
   }
 }
 
@@ -261,7 +261,7 @@ export function createScheduleTool(engine: () => TaskEngine): ToolDefinitionLike
 function scheduleRuleOf(timing: Record<string, unknown> | undefined, scheduleRule: string | undefined): TimingInput {
   if (timing && timing.kind) return toTiming(timing)
   if (scheduleRule) return { kind: 'rrule', rrule: scheduleRule }
-  throw new Error('需要提供 timing 或 scheduleRule')
+  throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '需要提供 timing 或 scheduleRule')
 }
 
 async function taskOf(active: TaskEngine, sessionId: string, taskId: string) {

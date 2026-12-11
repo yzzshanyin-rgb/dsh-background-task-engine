@@ -87,6 +87,7 @@ export interface RunHealthResult {
     /** True when resuming would repeat work that may already have taken effect. */
     needsConfirmation: boolean;
 }
+export declare function runTimeoutBase(run: Pick<RunHealthInput, 'startedAt' | 'manualAliveAt'>): number;
 export declare function runHealth(run: RunHealthInput, now: Date, limits: {
     timeoutMinutes: number;
     staleMinutes: number;

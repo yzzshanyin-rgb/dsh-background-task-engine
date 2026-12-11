@@ -15,7 +15,7 @@ import { newRunId } from '../utils/id.js';
 import type { ScheduleAction, ScheduleOpRecord, TaskRecord } from '../domain/records.js';
 import type { AuditTrail } from './audit.js';
 import type { Repository } from '../storage/repository.js';
-import { describeTiming, sameScheduleTiming, toHostTiming, type ScheduleAdapter, type TimingInput } from './schedule-adapter.js';
+import { describeTiming, sameScheduleTiming, scheduleTimingMetadata, toHostTiming, type ScheduleAdapter, type TimingInput } from './schedule-adapter.js';
 
 export interface ScheduleOpInput {
   action: ScheduleAction;
@@ -26,7 +26,7 @@ export interface ScheduleOpInput {
   taskStatus?: TaskRecord['status'];
 }
 
-/** Raised only when the evidence proves the host never applied the operation. */
+/** The current host or journal state proves this operation can be closed as unsuccessful. */
 class NotAppliedError extends Error {}
 
 export interface ReconcileReport {
@@ -215,10 +215,24 @@ export class ScheduleLedger {
     const task = this.repo.getTask(op.taskId);
     if (task?.ownerSessionId !== op.ownerSessionId) throw new Error('无法确认操作归属，请核验任务与规则。');
     const ref = task.scheduleRef;
-    const canRepair = op.taskRevision === task.revision && op.taskStatus === undefined
-      && !this.repo.listScheduleOps(task.taskId).some((other) =>
-        other.operationId !== op.operationId && other.createdAt >= op.createdAt
-        && (other.taskRevision === undefined || other.taskRevision >= task.revision));
+    const competing = this.repo.listScheduleOps(task.taskId).filter(other =>
+      other.operationId !== op.operationId && other.ownerSessionId === op.ownerSessionId
+      && other.createdAt >= op.createdAt
+      && (other.taskRevision === undefined || op.taskRevision === undefined || other.taskRevision >= op.taskRevision));
+    const newerSucceeded = competing.some(other => other.status === 'succeeded'
+      && (other.createdAt > op.createdAt
+        || (other.taskRevision !== undefined && op.taskRevision !== undefined && other.taskRevision > op.taskRevision))
+      && ((other.action === 'delete' && other.scheduleId === op.scheduleId && ref?.scheduleId !== other.scheduleId)
+        || (other.scheduleId !== undefined && other.scheduleId === ref?.scheduleId
+          && (other.action === 'create' || (other.scheduleId === op.scheduleId
+            && (other.action === op.action || (['pause', 'resume'].includes(other.action) && ['pause', 'resume'].includes(op.action))))))));
+    if (confirmedRetry && op.action !== 'create' && newerSucceeded) {
+      throw new NotAppliedError('这条历史操作已被较新的成功操作覆盖，已结案。');
+    }
+    // Local-only reconciliation never replays a host write or a task status change.
+    const canRepair = op.taskRevision !== undefined && op.taskStatus === undefined
+      && (op.taskRevision === task.revision || (confirmedRetry && op.action !== 'create' && op.taskRevision < task.revision))
+      && competing.length === 0;
     const timing = op.timing as TimingInput | undefined;
     let hostTiming: ReturnType<typeof toHostTiming> | undefined;
     try {
@@ -254,7 +268,7 @@ export class ScheduleLedger {
         ...current,
         revision: current.revision + 1,
         scheduleRef: {
-          scheduleId: live.id, timingKind: timing.kind, timing: hostTiming, state, nextRunAt: live.scheduledAt,
+          scheduleId: live.id, timingKind: timing.kind, timing: hostTiming, state, ...scheduleTimingMetadata(hostTiming, live.scheduledAt),
           title: live.title.slice(0, 120), createdAt: at, updatedAt: at,
         },
       }));
@@ -268,6 +282,9 @@ export class ScheduleLedger {
     if (op.action === 'delete') {
       if (!live && ref?.scheduleId !== id && taskStatusApplied) return id;
       if (live || !canRepair || ref?.scheduleId !== id) {
+        if (confirmedRetry && live && ref?.scheduleId === id && taskStatusApplied && this.matchesLocalRef(ref, live)) {
+          throw new NotAppliedError('宿主规则仍在，且与当前本地关联一致。旧删除操作已结案。');
+        }
         throw new Error('无法确认删除已完成，请核验宿主规则并重试原操作。');
       }
       await this.repo.mutateTask(task.taskId, task.revision, (current) => {
@@ -283,6 +300,9 @@ export class ScheduleLedger {
       ? hostTiming !== undefined && sameScheduleTiming(live.timing, hostTiming)
       : live.status === expectedState);
     if (!applied || ref?.scheduleId !== id) {
+      if (confirmedRetry && !applied && live && ref?.scheduleId === id && taskStatusApplied && this.matchesLocalRef(ref, live)) {
+        throw new NotAppliedError('宿主规则与当前本地关联一致，旧操作未生效或已取消。');
+      }
       const detail = op.action === 'update' && hostTiming
         ? ` 预期 ${describeTiming(hostTiming)}，宿主 ${live?.timing ? describeTiming(live.timing as TimingInput) : '无可核对时间'}。` : '';
       throw new Error('宿主状态与预期不一致，请核验规则并重试原操作。' + detail);
@@ -295,7 +315,7 @@ export class ScheduleLedger {
       delete scheduleRef.lastError;
       if (op.action === 'update' && timing && hostTiming) {
         scheduleRef.timing = hostTiming;
-        scheduleRef.nextRunAt = live?.scheduledAt;
+        Object.assign(scheduleRef, scheduleTimingMetadata(hostTiming, live?.scheduledAt));
         scheduleRef.timingKind = timing.kind;
       } else {
         scheduleRef.state = expectedState;
@@ -303,6 +323,10 @@ export class ScheduleLedger {
       return { ...current, scheduleRef, revision: current.revision + 1 };
     });
     return id;
+  }
+
+  private matchesLocalRef(ref: NonNullable<TaskRecord['scheduleRef']>, live: NonNullable<Awaited<ReturnType<ScheduleAdapter['view']>>>) {
+    return ref.state === live.status && ref.timing !== undefined && sameScheduleTiming(ref.timing, live.timing);
   }
 
   /** Human description of the journal row, for diagnostics and the UI. */

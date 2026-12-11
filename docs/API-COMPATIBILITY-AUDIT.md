@@ -14,7 +14,7 @@ Deliverable for PRD chapter 3 and 16.1. Everything below was verified against th
 | Node runtime | 24.13.0 (requires 22+) | `node -v`; real-host scripts run on it |
 | `@deepseek-ai/dsh-settings` | bundled with 0.2.2-rc.3 | `describe()` only serves entries whose schema has a `.volatile()` field |
 | `@deepseek-ai/dsh-host-webserver` | bundled with 0.2.2-rc.3 | routes registered via `webServer.register({kind:'exact', path, handler})` |
-| `zod` | 3.x (profile-resolved) | profile `node_modules` |
+| `zod` | 4.6.7 (plugin runtime dependency) | The plugin uses its locally resolved Zod v4 for storage and tool schemas. The host can retain its own Zod version. |
 | Profile | `~/.dsh/profiles/desktop` | `$DSH_PROFILE_DIR` |
 
 ## 2. Module resolution constraint (decisive)

@@ -13,6 +13,7 @@ import type { EngineConfig } from '../config.js'
 import {
   SCHEMA_VERSION,
   RETRY_POLICIES,
+  DEFAULT_RETRY_POLICY,
   type RunRecord,
   type ScheduleRef,
   type ScheduleTest,
@@ -27,7 +28,7 @@ import { compareDesc, decodeCursor, paginate } from '../utils/page.js'
 import { KeyedMutex } from '../utils/mutex.js'
 import type { Repository } from '../storage/repository.js'
 import type { AuditTrail } from './audit.js'
-import { describeNextRun, describeTiming, toHostTiming, type ScheduleAdapter, type TimingInput } from './schedule-adapter.js'
+import { describeNextRun, describeTiming, scheduleTimingMetadata, toHostTiming, type ScheduleAdapter, type TimingInput } from './schedule-adapter.js'
 import type { ScheduleLedger } from './schedule-ledger.js'
 import type { ScheduleOpRecord } from '../domain/records.js'
 
@@ -63,6 +64,7 @@ export interface UpdateTaskInput {
   tags?: string[]
   favorite?: boolean
   expectedStatus?: TaskStatus
+  source?: 'board'
 }
 
 export interface ListTasksInput {
@@ -116,6 +118,7 @@ export class TaskService {
     private readonly ledger: ScheduleLedger,
     private readonly now: () => string = nowIso,
     private readonly ownerLock = new KeyedMutex(),
+    private readonly expireQueuedRuns?: (sessionId: string) => Promise<number>,
   ) {}
 
   // ---------------------------------------------------------------- create
@@ -195,7 +198,7 @@ export class TaskService {
     return stored
   }
 
-  private normaliseSteps(rawSteps: StepInput[], existing?: StepDefinition[], copying = false): StepDefinition[] {
+  private normaliseSteps(rawSteps: StepInput[], existing?: StepDefinition[], copying = false, authorEdit = false): StepDefinition[] {
     if (!Array.isArray(rawSteps)) {
       throw new TaskEngineError('TASK_INVALID_STEPS', 'steps 必须是数组')
     }
@@ -219,10 +222,13 @@ export class TaskService {
     }
     const seen = new Set<string>()
     const steps: StepDefinition[] = parsed.map((step, index) => {
+      const sameDefinition = (candidate: StepDefinition) => candidate.title === step.title
+        && candidate.instruction === step.instruction && candidate.required === (step.required ?? candidate.required)
+        && (candidate.completionCriteria ?? '') === (step.completionCriteria ?? candidate.completionCriteria ?? '');
       const prior = existing && (step.stepId !== undefined
         ? existing.find(candidate => candidate.stepId === step.stepId)
-        : existing.find(candidate => !seen.has(candidate.stepId) && candidate.title === step.title
-          && candidate.instruction === step.instruction && candidate.required === (step.required !== false)
+        : existing.find(candidate => !seen.has(candidate.stepId) && sameDefinition(candidate)
+          && candidate.required === (step.required !== false)
           && (candidate.completionCriteria ?? '') === (step.completionCriteria ?? '')))
       if (existing && step.stepId !== undefined && (!prior || seen.has(step.stepId))) {
         throw new TaskEngineError('TASK_INVALID_STEPS', '步骤 ID 无效、重复或不属于此任务。')
@@ -233,6 +239,13 @@ export class TaskService {
       let stepId = prior?.stepId ?? newStepId()
       while (seen.has(stepId)) stepId = newStepId()
       seen.add(stepId)
+      let retryPolicy = step.retryPolicy ?? prior?.retryPolicy
+      if (existing && !authorEdit) {
+        const previous = prior?.retryPolicy ?? DEFAULT_RETRY_POLICY
+        const minimum = previous === 'safe_retry' && prior && !sameDefinition(prior) ? DEFAULT_RETRY_POLICY : previous
+        const requested = retryPolicy ?? DEFAULT_RETRY_POLICY
+        retryPolicy = RETRY_POLICIES.indexOf(requested) < RETRY_POLICIES.indexOf(minimum) ? minimum : retryPolicy
+      }
       const definition: StepDefinition = {
         ...prior,
         stepId,
@@ -240,7 +253,7 @@ export class TaskService {
         instruction: step.instruction,
         order: index + 1,
         required: step.required ?? prior?.required ?? true,
-        retryPolicy: prior?.retryPolicy ?? step.retryPolicy,
+        retryPolicy,
       }
       if (step.completionCriteria) definition.completionCriteria = step.completionCriteria
       else if (step.completionCriteria === '' || !prior) delete definition.completionCriteria
@@ -385,7 +398,7 @@ export class TaskService {
     }
 
     let steps: StepDefinition[] | undefined
-    if (input.steps) steps = this.normaliseSteps(input.steps, task.steps)
+    if (input.steps) steps = this.normaliseSteps(input.steps, task.steps, false, input.source === 'board')
     const tags = input.tags === undefined ? undefined : normalizeTaskTags(input.tags)
     const title = input.title?.trim()
     if (title !== undefined && (title.length < 2 || title.length > 80)) {
@@ -470,6 +483,7 @@ export class TaskService {
         { details: { expectedRevision: input.expectedRevision, actualRevision: task.revision } },
       )
     }
+    await this.expireQueuedRuns?.(input.sessionId)
     const active = this.repo.listActiveRunsByTask(task.taskId)
     if (active.length > 0) {
       throw new TaskEngineError(
@@ -485,7 +499,7 @@ export class TaskService {
       delete next.scheduleRef
       return next
     })
-    const archived = ref
+    const archived = ref && ref.state !== 'unlinked'
       ? (await this.ledger.run(
         { action: 'delete', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, taskStatus: 'archived' },
         async () => {
@@ -562,11 +576,12 @@ export class TaskService {
           now,
         })
         const stamp = this.now()
+        const timing = toHostTiming(input.timing, now)
         const ref: ScheduleRef = {
           scheduleId: created.scheduleId,
           timingKind: input.timing.kind,
-          timing: toHostTiming(input.timing, now),
-          nextRunAt: created.entry.scheduledAt,
+          timing,
+          ...scheduleTimingMetadata(timing, created.entry.scheduledAt),
           state: 'active',
           title: `后台任务 · ${task.title}`.slice(0, 120),
           createdAt: stamp,
@@ -627,11 +642,12 @@ export class TaskService {
           throw error
         }
         return this.repo.mutateTask(task.taskId, task.revision, (current) => {
+          const timing = toHostTiming(input.timing, now)
           const nextRef: ScheduleRef = {
             ...ref,
             timingKind: input.timing.kind,
-            timing: toHostTiming(input.timing, now),
-            nextRunAt: live.scheduledAt,
+            timing,
+            ...scheduleTimingMetadata(timing, live.scheduledAt),
             updatedAt: this.now(),
           }
           delete nextRef.lastError
@@ -820,15 +836,25 @@ export class TaskService {
       ? future(hostNext) ? hostNext : future(predicted) ? predicted : undefined
       : undefined
     const test = this.repo.scheduleTestRows(task.taskId, ref.scheduleId).find(item => !item.reusesTestId)
-    const matched = test?.occurrenceKey
-      ? this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId, test.occurrenceKey) : null
     const ownsTarget = live?.target?.kind === 'session' && live.target.sessionId === sessionId
     const receipt = ownsTarget ? live.lastDelivery : undefined
-    const latestDelivery = receipt?.targetSessionId === sessionId && Number.isFinite(Date.parse(receipt.scheduledAt))
-      && Number.isFinite(Date.parse(receipt.deliveredAt)) ? {
-        scheduledAt: receipt.scheduledAt, deliveredAt: receipt.deliveredAt,
-        run: this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId, receipt.scheduledAt),
-      } : null
+    const validReceipt = receipt?.targetSessionId === sessionId && Number.isFinite(Date.parse(receipt.scheduledAt))
+      && Number.isFinite(Date.parse(receipt.deliveredAt)) ? receipt : undefined
+    let latestScheduledRun: RunRecord | null = null
+    let matched: RunRecord | null = null
+    let delivered: RunRecord | null = null
+    for (const row of this.repo.listRunIndexByTask(task.taskId, { limit: Infinity }).rows) {
+      const run = this.repo.getRun(row.runId)
+      if (!run || run.taskOwnerSessionId !== sessionId || run.triggerType !== 'schedule'
+        || run.scheduleId !== ref.scheduleId || run.resumesRunId) continue
+      latestScheduledRun ??= run
+      if (test?.occurrenceKey && run.occurrenceKey === test.occurrenceKey) matched ??= run
+      if (validReceipt && run.occurrenceKey === validReceipt.scheduledAt) delivered ??= run
+      if ((!test?.occurrenceKey || matched) && (!validReceipt || delivered)) break
+    }
+    const latestDelivery = validReceipt ? {
+      scheduledAt: validReceipt.scheduledAt, deliveredAt: validReceipt.deliveredAt, run: delivered,
+    } : null
     const canTest = task.status === 'active' && ref.state === 'active' && live?.status === 'active' && ownsTarget
     return {
       scheduleId: ref.scheduleId, state: ref.state, timingKind: ref.timingKind, timing: ref.timing,
@@ -836,7 +862,7 @@ export class TaskService {
       hostStatus: live?.status ?? (this.schedules.available ? 'unverified' : 'unavailable'),
       hostScheduledAt: live?.scheduledAt ?? null, lastError: ref.lastError ?? null, canTest,
       pastDue: ref.timingKind === 'at' && predicted !== undefined && Date.parse(predicted) <= now.getTime(),
-      latestScheduledRun: this.latestScheduledRun(sessionId, task.taskId, ref.scheduleId),
+      latestScheduledRun,
       latestDelivery,
       latestTest: test ? {
         testId: test.testId, requestStatus: test.requestStatus, requestedAt: test.requestedAt,

@@ -88,13 +88,13 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
           type: 'boolean',
           description: 'true 时创建为 queued，需再调用 task_run_begin 认领；默认直接进入 running。',
         },
-        triggerType: { type: 'string', enum: ['manual', 'schedule'], description: '触发来源，手动执行默认 manual。' },
+        triggerType: { type: 'string', enum: ['manual'], description: '手动执行。定时投递使用 task_run_begin。' },
       },
       args: z.object({
         taskId: z.string().trim().min(4).max(64),
         manualRunId: z.string().trim().min(1).max(200).optional(),
         defer: z.boolean().optional(),
-        triggerType: z.enum(['manual', 'schedule']).optional(),
+        triggerType: z.literal('manual').optional(),
       }),
       output: out({ ...RUN_FIELDS, title: { type: 'string' }, deduplicated: { type: 'boolean' } }),
       render: renderRun,
@@ -104,7 +104,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
           taskId: String(args.taskId),
           manualRunId: args.manualRunId as string | undefined,
           defer: args.defer === true,
-          triggerType: (args.triggerType as 'manual' | 'schedule' | undefined) ?? 'manual',
+          triggerType: 'manual',
           source: 'task_run',
         })
         return { ...runView(result.run, result.steps, !result.deduplicated), deduplicated: result.deduplicated }
@@ -212,7 +212,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
         executionToken: z.string().trim().min(4).max(200).optional(),
         stepId: z.string().trim().min(4).max(64),
         action: z.enum(['started', 'completed', 'failed', 'skipped']),
-        summary: z.string().trim().max(2000).optional(),
+        summary: z.string().trim().optional(),
         error: errorInput.optional(),
       }),
       output: out(
@@ -295,7 +295,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
         runId: z.string().trim().min(4).max(64),
         executionToken: z.string().trim().min(4).max(200).optional(),
         status: z.enum(['succeeded', 'failed', 'blocked', 'interrupted', 'skipped']),
-        summary: z.string().trim().max(2000).optional(),
+        summary: z.string().trim().optional(),
         artifacts: runArtifactsSchema.optional(),
         error: errorInput.optional(),
       }),
@@ -342,18 +342,18 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
     {
       name: 'task_run_history',
       description:
-        '查询某个任务的运行历史（默认每页 20 条，最多 100 条），包含状态、进度、耗时、摘要与步骤状态。'
+        '查询某个任务的运行历史（默认每页 20 条，最多 50 条），包含状态、进度、耗时、摘要与步骤状态。'
         + '只返回保留期内的记录（默认 90 天）。',
       parameters: {
         taskId: { type: 'string', description: '任务 ID。' },
         status: { type: 'string', enum: [...RUN_STATUSES], description: '按运行状态筛选。' },
-        limit: { type: 'integer', description: '每页条数，1–100，默认 20。' },
+        limit: { type: 'integer', description: '每页条数，1–50，默认 20。' },
         cursor: { type: 'string', description: '上一页返回的 nextCursor。' },
       },
       args: z.object({
         taskId: z.string().trim().min(4).max(64),
         status: z.enum(RUN_STATUSES).optional(),
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
         cursor: z.string().max(200).optional(),
       }),
       output: out({

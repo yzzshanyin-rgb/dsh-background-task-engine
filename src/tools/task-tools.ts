@@ -6,7 +6,7 @@
 import { z } from 'zod'
 import type { ContentBlock, ToolDefinitionLike } from '../host.js'
 import type { TaskEngine } from '../services/engine.js'
-import { taskStepInputSchema, type StepInput, type TaskSummaryRow } from '../services/task-service.js'
+import { taskStepInputSchema, type StepInput } from '../services/task-service.js'
 import { buildTool, out, renderGeneric, taskView, TASK_FIELDS, STEPS_ARRAY_SCHEMA, type JsonSchemaNode , isFailure } from './shared.js'
 import { TASK_STATUSES, type TaskRecord } from '../domain/records.js'
 import { oneLine } from '../utils/text.js'
@@ -24,7 +24,7 @@ const STEP_INPUT_SCHEMA: JsonSchemaNode = {
   properties: {
     stepId: { type: 'string', description: '编辑时传回已有步骤 ID 可保留其恢复策略。' },
     retryPolicy: { type: 'string', enum: ['safe_retry', 'verify_before_retry', 'manual_only'],
-      description: '新步骤的恢复策略，已有步骤保留原策略。' },
+      description: '更新时只有定义未变且此前允许安全重试的步骤可保留 safe_retry。看板作者可显式修改。' },
     title: { type: 'string', description: '步骤名称，1–120 字符。' },
     instruction: { type: 'string', description: 'Agent 应完成的明确指令，1–8000 字符。' },
     completionCriteria: { type: 'string', description: '可检查的完成标准；报告 completed 前必须满足。' },
@@ -34,11 +34,14 @@ const STEP_INPUT_SCHEMA: JsonSchemaNode = {
 }
 
 /** Shared task-list renderer: one line per task, name + status + short id. */
-function renderTaskList(items: TaskSummaryRow[], total?: number): ContentBlock[] {
+function renderTaskList(items: Array<Pick<TaskRecord, 'taskId' | 'title' | 'status'> & {
+  lastRunStatus?: string
+  scheduleState?: string
+}>, total?: number): ContentBlock[] {
   if (items.length === 0) return [{ type: 'text', text: '（没有符合条件的任务）' }]
   const lines = items.map((item) => {
-    const schedule = item.schedule ? ` · 定时 ${item.schedule.state}/${item.schedule.timing}` : ''
-    const last = item.lastRun ? ` · 最近 ${item.lastRun.status}` : ' · 尚未运行'
+    const schedule = item.scheduleState ? ` · 定时 ${item.scheduleState}` : ''
+    const last = item.lastRunStatus ? ` · 最近 ${item.lastRunStatus}` : ' · 尚未运行'
     return `${oneLine(item.title, 40)}  ${item.status}  ${shortId(item.taskId)}${schedule}${last}`
   })
   const header = total === undefined ? `${items.length} 个任务` : `${items.length} 个任务（共 ${total}）`
@@ -144,7 +147,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
       render: (_args, value) => {
         const record = value as Record<string, unknown>
         if (record.success === false) return renderGeneric(_args, value)
-        const items = (record.items ?? []) as TaskSummaryRow[]
+        const items = (record.items ?? []) as Parameters<typeof renderTaskList>[0]
         const rendered = renderTaskList(items)
         if (record.nextCursor) {
           rendered.push({ type: 'text', text: `下一页：cursor=${String(record.nextCursor)}` })

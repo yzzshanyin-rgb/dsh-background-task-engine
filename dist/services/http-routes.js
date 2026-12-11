@@ -28,20 +28,21 @@ function createWriteAdmission() {
     const sessions = new Map();
     const capacity = 30;
     const maxSessions = 512;
-    return (session) => {
+    const globalCapacity = 100;
+    let global = { tokens: globalCapacity, at: performance.now() };
+    return (session, cost = 1) => {
         const now = performance.now();
         const previous = sessions.get(session);
         const tokens = previous ? Math.min(capacity, previous.tokens + (now - previous.at) / 100) : capacity;
-        if (tokens < 1 || (!previous && sessions.size >= maxSessions)) {
-            for (const [key, entry] of sessions) {
-                if (now - entry.at >= 3000)
-                    sessions.delete(key);
-            }
-            if (tokens < 1 || sessions.size >= maxSessions) {
-                throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。');
-            }
+        const globalTokens = Math.min(globalCapacity, global.tokens + (now - global.at) / 50);
+        if (tokens < Math.min(cost, capacity) || globalTokens < cost) {
+            throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。');
         }
-        sessions.set(session, { tokens: tokens - 1, at: now });
+        if (!previous && sessions.size >= maxSessions)
+            sessions.delete(sessions.keys().next().value);
+        sessions.delete(session);
+        sessions.set(session, { tokens: tokens - cost, at: now });
+        global = { tokens: globalTokens - cost, at: now };
     };
 }
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -92,7 +93,8 @@ export function admissionVerdict(request) {
     if (Object.keys(request.headers).some(name => /^(?:forwarded|x-forwarded-.+|x-real-ip)$/i.test(name) && request.headers[name] !== undefined)) {
         return { ok: false, status: 403, reason: '看板不接受转发连接' };
     }
-    if (headerValue(request.headers['sec-fetch-site']) === 'cross-site') {
+    const site = headerValue(request.headers['sec-fetch-site']);
+    if (site !== undefined && site !== 'same-origin' && site !== 'none') {
         return { ok: false, status: 403, reason: '拒绝跨站请求' };
     }
     const origin = headerValue(request.headers.origin);
@@ -153,7 +155,7 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
                     const { taskId, revision } = await createBoardTask(active, session, body);
                     return { taskId, revision };
                 }, 640 * 1024) },
-            { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch) },
+            { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch, undefined, body => Array.isArray(body.items) ? Math.max(1, Math.min(50, body.items.length)) : 1) },
             { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
             { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
             { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
@@ -197,13 +199,13 @@ function centerRead(engine, read, requireReady = true) {
         return read(active, session, params);
     });
 }
-function centerWrite(engine, admitWrite, write, maxBytes) {
+function centerWrite(engine, admitWrite, write, maxBytes, cost) {
     return async (req, res) => handle(res, async () => {
         if (req.method !== 'POST')
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST');
         const body = await readBody(req, maxBytes);
         const session = requireSession(typeof body.session === 'string' ? body.session : undefined);
-        admitWrite(session);
+        admitWrite(session, cost?.(body));
         const active = engine();
         await active.waitReady();
         return write(active, session, body);
@@ -445,6 +447,7 @@ function notificationsRoute(engine) {
             const q = query(req);
             const session = requireSession(q.get('session'));
             const active = engine();
+            await active.waitReady();
             const enabled = active.config.enableBoardNotifications.get();
             const now = new Date();
             const limit = clampLimit(q.get('limit'), 20, 50);
@@ -489,7 +492,7 @@ function actionRoute(engine, admitWrite) {
         await handle(res, async () => {
             if (req.method !== 'POST')
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST');
-            const body = await readBody(req, 640 * 1024);
+            const body = await readBody(req, 640 * 1024, operationBodyLimit);
             const session = requireSession(typeof body.session === 'string' ? body.session : undefined);
             const taskId = requireParam(typeof body.taskId === 'string' ? body.taskId : undefined, 'taskId');
             admitWrite(session);
@@ -722,7 +725,14 @@ function clampLimit(raw, fallback, max) {
         return 1;
     return rounded > max ? max : rounded;
 }
-async function readBody(req, maxBytes = 64 * 1024) {
+function operationBodyLimit(body) {
+    if (body.action === 'update-task')
+        return 640 * 1024;
+    if (body.action === 'configure-schedule')
+        return 64 * 1024;
+    return 8 * 1024;
+}
+async function readBody(req, maxBytes = 64 * 1024, limitOf) {
     const chunks = [];
     let length = 0;
     for await (const chunk of req) {
@@ -741,7 +751,10 @@ async function readBody(req, maxBytes = 64 * 1024) {
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请求体必须是 JSON 对象');
         }
-        return parsed;
+        const body = parsed;
+        if (limitOf && length > limitOf(body))
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '此操作的请求体过大');
+        return body;
     }
     catch (error) {
         if (error instanceof TaskEngineError)
@@ -757,7 +770,11 @@ async function handle(res, work) {
     catch (error) {
         const payload = toErrorPayload(error);
         const status = payload.code === 'TASK_RATE_LIMITED' ? 429
-            : payload.code === 'TASK_PERMISSION_DENIED' ? 403 : payload.code.endsWith('NOT_FOUND') ? 404 : 400;
+            : payload.code === 'TASK_PERMISSION_DENIED' ? 403
+                : payload.code.endsWith('NOT_FOUND') ? 404
+                    : ['TASK_REVISION_CONFLICT', 'TASK_ALREADY_RUNNING', 'TASK_REQUEST_CONFLICT', 'TASK_LIVENESS_CHANGED'].includes(payload.code) ? 409
+                        : ['TASK_STORAGE_ERROR', 'TASK_INTERNAL_ERROR'].includes(payload.code) ? 500
+                            : payload.code === 'TASK_SCHEDULE_UNAVAILABLE' ? 503 : 400;
         if (status === 429)
             res.setHeader?.('retry-after', '1');
         writeJson(res, status, { success: false, error: payload });

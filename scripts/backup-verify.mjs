@@ -195,12 +195,29 @@ async function main() {
     const staging = await mkdtemp(join(dirname(storage), '.dsh-task-restore-'))
     const replacement = join(staging, 'replacement.json')
     const rollback = join(staging, 'previous.json')
-    if (current) await writeDurable(rollback, current)
-    await writeDurable(replacement, snapshot)
-    const rechecked = await readTarget(storage)
-    if ((rechecked ? checksum(rechecked) : 'missing') !== targetSha256) throw new Error('目标存储已变化，重新预览后再试')
-    await rename(replacement, storage)
-    return { applied: true, ...preview, rollbackFile: current ? rollback : null }
+    let installed = false
+    try {
+      if (current) await writeDurable(rollback, current)
+      await writeDurable(replacement, snapshot)
+      const rechecked = await readTarget(storage)
+      if ((rechecked ? checksum(rechecked) : 'missing') !== targetSha256) throw new Error('目标存储已变化，重新预览后再试')
+      await rename(replacement, storage)
+      installed = true
+      if (process.platform !== 'win32') {
+        for (const dir of [staging, dirname(storage)]) {
+          const handle = await open(dir, 'r')
+          try { await handle.sync() } finally { await handle.close() }
+        }
+      }
+      return { applied: true, ...preview, rollbackFile: current ? rollback : null }
+    } finally {
+      if (!installed || !current) {
+        for (const file of [replacement, rollback]) {
+          try { await unlink(file) } catch (error) { if (error.code !== 'ENOENT') throw error }
+        }
+        await rmdir(staging)
+      }
+    }
   } finally {
     await lock.close()
     await unlink(lockPath)

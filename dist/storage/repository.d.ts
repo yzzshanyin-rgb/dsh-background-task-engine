@@ -77,6 +77,7 @@ export declare class Repository {
     acknowledgeRunAttention(run: RunRecord, reason: 'failed' | 'interrupted'): Promise<void>;
     mutateRun(runId: string, mutate: (current: RunRecord) => RunRecord): Promise<RunRecord>;
     getStep(runId: string, stepId: string): RunStepRecord | undefined;
+    countStepsForRuns(runIds: ReadonlySet<string>): number;
     listSteps(runId: string): RunStepRecord[];
     putStep(step: RunStepRecord): Promise<void>;
     putSteps(steps: RunStepRecord[]): Promise<void>;
@@ -88,7 +89,8 @@ export declare class Repository {
      * `completed` from overwriting the first one's summary.
      */
     mutateStep(runId: string, stepId: string, mutate: (current: RunStepRecord) => RunStepRecord): Promise<RunStepRecord>;
-    deleteSteps(runId: string): Promise<number>;
+    stepKeysByRun(runIds: ReadonlySet<string>): Map<string, string[]>;
+    deleteSteps(runId: string, keys?: string[]): Promise<number>;
     getIdempotency(taskId: string, key: string): IdempotencyRecord | undefined;
     /**
      * Take the reservation for a key.
@@ -132,10 +134,11 @@ export declare class Repository {
     getScheduleOp(operationId: string): ScheduleOpRecord | undefined;
     putScheduleOp(op: ScheduleOpRecord): Promise<void>;
     listScheduleOps(taskId?: string): ScheduleOpRecord[];
+    pruneScheduleOps(retentionDays: number, limit?: number): Promise<void>;
     listUnsettledScheduleOps(): ScheduleOpRecord[];
     readMetaState(): GlobalState | undefined;
     writeMetaState(state: GlobalState): Promise<void>;
-    deleteRunCascade(run: RunRecord): Promise<{
+    deleteRunCascade(run: RunRecord, stepKeys?: string[]): Promise<{
         stepsDeleted: number;
         runDeleted: boolean;
     }>;

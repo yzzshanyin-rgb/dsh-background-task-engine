@@ -11,6 +11,7 @@
 
 export const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 
+const DAY_MS = 86_400_000;
 const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const;
 
 export interface ZonedParts {
@@ -43,18 +44,25 @@ export function requireTimeZone(timeZone: string | undefined): string {
   return zone;
 }
 
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
 export function zonedParts(timeZone: string, instant: Date): ZonedParts {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    weekday: 'short',
-  });
+  let formatter = formatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      weekday: 'short',
+    });
+    if (formatters.size >= 32) formatters.delete(formatters.keys().next().value!);
+    formatters.set(timeZone, formatter);
+  }
   const parts = formatter.formatToParts(instant);
   const value = (type: string): string => parts.find((part) => part.type === type)?.value ?? '0';
   const weekdayName = value('weekday');
@@ -78,22 +86,31 @@ function offsetMinutes(timeZone: string, instantMs: number): number {
   return (asUtc - instantMs) / 60_000;
 }
 
-/**
- * The UTC instant of a wall-clock time in `timeZone`.
- *
- * Two passes: the first offset is computed at the naive instant, the second at
- * the corrected one, which settles the hours around a DST transition. A time
- * that does not exist (spring forward) lands on the instant after the gap
- * instead of throwing.
- */
-export function zonedWallClockToInstant(
-  timeZone: string,
-  parts: { year: number; month: number; day: number; hour: number; minute: number },
-): Date {
-  const naive = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, 0);
-  let candidate = naive - offsetMinutes(timeZone, naive) * 60_000;
-  candidate = naive - offsetMinutes(timeZone, candidate) * 60_000;
-  return new Date(candidate);
+type WallClock = Pick<ZonedParts, 'year' | 'month' | 'day' | 'hour' | 'minute'> & { second?: number };
+
+function wallClockMillis(parts: WallClock): number {
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second ?? 0);
+}
+
+/** Choose the earlier instant in a fold and move forward by the gap otherwise. */
+export function zonedWallClockToInstant(timeZone: string, parts: WallClock): Date {
+  const naive = wallClockMillis(parts);
+  const offsets = new Set([-DAY_MS, 0, DAY_MS].map(delta => offsetMinutes(timeZone, naive + delta)));
+  const candidates = [...offsets].map(offset => naive - offset * 60_000).sort((a, b) => a - b);
+  const exact = candidates.find(candidate => wallClockMillis(zonedParts(timeZone, new Date(candidate))) === naive);
+  if (exact !== undefined) return new Date(exact);
+  const afterGap = candidates.find(candidate => wallClockMillis(zonedParts(timeZone, new Date(candidate))) > naive);
+  if (afterGap === undefined) throw new Error('无法解析定时规则的本地时间。');
+  return new Date(afterGap);
+}
+
+function calendarTime(date: Date, hour: number, minute: number, second = 0): WallClock {
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), hour, minute, second };
+}
+
+function occurrence(zone: string, parts: WallClock): Date | undefined {
+  const instant = zonedWallClockToInstant(zone, parts);
+  return wallClockMillis(zonedParts(zone, instant)) === wallClockMillis(parts) ? instant : undefined;
 }
 
 function pad(value: number): string {
@@ -122,26 +139,24 @@ export function buildWallClockRrule(
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error('hour 必须是 0–23 的整数');
   if (!Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error('minute 必须是 0–59 的整数');
 
+  if (weeklyDay !== undefined && !Number.isInteger(weeklyDay)) throw new Error('weekday 必须是整数');
   const today = zonedParts(zone, now);
   let anchorDayOffset = 0;
   if (weeklyDay !== undefined) {
     const target = ((weeklyDay % 7) + 7) % 7;
     anchorDayOffset = (target - today.weekday + 7) % 7;
   }
-  const wallClockAtOffset = (days: number) => {
-    const date = new Date(Date.UTC(today.year, today.month - 1, today.day + days));
-    return zonedWallClockToInstant(zone, {
-      year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(),
-      hour, minute,
-    });
-  };
-  let anchor = wallClockAtOffset(anchorDayOffset);
-  if (anchor.getTime() < now.getTime()) {
-    anchor = wallClockAtOffset(anchorDayOffset + (weeklyDay === undefined ? 1 : 7));
-  }
+  // An absent wall-clock slot cannot anchor a recurring rule.
+  const stride = weeklyDay === undefined ? 1 : 7;
+  let localAnchor: WallClock;
+  let anchor: Date | undefined;
+  do {
+    localAnchor = calendarTime(new Date(Date.UTC(today.year, today.month - 1, today.day + anchorDayOffset)), hour, minute);
+    anchor = occurrence(zone, localAnchor);
+    anchorDayOffset += stride;
+  } while (anchor === undefined || anchor.getTime() < now.getTime());
 
-  const localAnchor = zonedParts(zone, anchor);
-  const dayPart = weeklyDay !== undefined ? `;BYDAY=${DAY_CODES[localAnchor.weekday]}` : '';
+  const dayPart = weeklyDay !== undefined ? `;BYDAY=${DAY_CODES[((weeklyDay % 7) + 7) % 7]}` : '';
   const freq = weeklyDay !== undefined ? 'WEEKLY' : 'DAILY';
   const rrule = `DTSTART;TZID=${zone}:${stamp(localAnchor)}\nRRULE:FREQ=${freq}${dayPart}`;
   return { rrule, firstOccurrence: anchor.toISOString() };
@@ -149,45 +164,51 @@ export function buildWallClockRrule(
 
 /** Human description of when a daily/weekly rule next fires, in its own zone. */
 export function describeNextOccurrence(timeZone: string, rrule: string, now: Date = new Date()): string | undefined {
-  const match = /DTSTART;TZID=([^:]+):(\d{8}T\d{4})/.exec(rrule);
-  if (match === null) return undefined;
-  const zone = match[1] ?? timeZone;
-  const text = match[2] ?? '';
-  const year = Number(text.slice(0, 4));
-  const month = Number(text.slice(4, 6));
-  const day = Number(text.slice(6, 8));
-  const hour = Number(text.slice(9, 11));
-  const minute = Number(text.slice(11, 13));
-  if (!isValidTimeZone(zone) || [year, month, day, hour, minute].some((value) => !Number.isFinite(value))) {
-    return undefined;
-  }
+  const match = /^DTSTART(?:;TZID=([^:\r\n]+))?:(\d{8}T\d{6})(Z)?\r?$/m.exec(rrule);
+  if (!match || (match[1] && match[3])) return undefined;
+  const zone = match[3] ? 'UTC' : match[1] ?? timeZone;
+  if (!isValidTimeZone(zone)) return undefined;
+  const stamp = match[2]!;
+  const year = Number(stamp.slice(0, 4));
+  const month = Number(stamp.slice(4, 6));
+  const day = Number(stamp.slice(6, 8));
+  const hour = Number(stamp.slice(9, 11));
+  const minute = Number(stamp.slice(11, 13));
+  const second = Number(stamp.slice(13, 15));
+  const anchor = new Date(Date.UTC(year, month - 1, day));
+  if (anchor.getUTCFullYear() !== year || anchor.getUTCMonth() !== month - 1 || anchor.getUTCDate() !== day
+    || hour > 23 || minute > 59 || second > 59) return undefined;
+
   const rule = /^RRULE:(.+)$/m.exec(rrule)?.[1]?.trim();
   if (!rule) return undefined;
   const fields = new Map(rule.split(';').map(part => part.split('=', 2) as [string, string]));
   const weekly = fields.get('FREQ') === 'WEEKLY';
   if (!weekly && fields.get('FREQ') !== 'DAILY') return undefined;
   if ([...fields.keys()].some(key => !['FREQ', 'INTERVAL', 'BYDAY'].includes(key))) return undefined;
-  const anchor = new Date(Date.UTC(year, month - 1, day));
-  const byDay = fields.get('BYDAY');
-  if (byDay && (!weekly || byDay !== DAY_CODES[anchor.getUTCDay()])) return undefined;
   const interval = Number(fields.get('INTERVAL') ?? 1);
   if (!Number.isSafeInteger(interval) || interval < 1 || interval > 366) return undefined;
-  const stepDays = interval * (weekly ? 7 : 1);
-  const nowLocal = zonedParts(zone, now);
-  const today = Date.UTC(nowLocal.year, nowLocal.month - 1, nowLocal.day);
-  const stepMs = stepDays * 86_400_000;
-  const elapsed = Math.max(0, Math.floor((today - anchor.getTime()) / stepMs));
-  function atOffset(step: number) {
-    const date = new Date(anchor.getTime() + step * stepMs);
-    return zonedWallClockToInstant(zone, { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1,
-      day: date.getUTCDate(), hour, minute });
+  const byDay = fields.get('BYDAY');
+  const toMondayBased = (day: number) => (day + 6) % 7;
+  const anchorDay = toMondayBased(anchor.getUTCDay());
+  const weekdays = byDay ? byDay.split(',').map(code => DAY_CODES.findIndex(day => day === code)) : [];
+  if (byDay && (!weekly || weekdays.some(day => day < 0))) return undefined;
+  const offsets = weekly ? (byDay ? weekdays.map(toMondayBased).sort((a, b) => a - b) : [anchorDay]) : [0];
+  const base = anchor.getTime() - (weekly ? anchorDay * DAY_MS : 0);
+  const period = interval * (weekly ? 7 : 1) * DAY_MS;
+  const local = zonedParts(zone, now);
+  const today = Date.UTC(local.year, local.month - 1, local.day);
+  const elapsed = Math.max(0, Math.floor((today - base) / period));
+  for (let step = elapsed; step <= elapsed + 2; step += 1) {
+    for (const offset of offsets) {
+      const date = new Date(base + step * period + offset * DAY_MS);
+      if (date < anchor) continue;
+      const instant = occurrence(zone, calendarTime(date, hour, minute, second));
+      if (instant && instant >= now) {
+        return `${instant.toISOString()}（${zone} 当地时间 ${pad(hour)}:${pad(minute)}）`;
+      }
+    }
   }
-  let instant: Date;
-  try {
-    instant = atOffset(elapsed);
-    if (instant.getTime() < now.getTime()) instant = atOffset(elapsed + 1);
-  } catch { return undefined; }
-  return `${instant.toISOString()}（${zone} 当地时间 ${pad(hour)}:${pad(minute)}）`;
+  return undefined;
 }
 
 export { DAY_CODES };

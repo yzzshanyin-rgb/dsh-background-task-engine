@@ -72,7 +72,7 @@ function toTiming(input) {
                 ...(input.timeZone ? { timeZone: String(input.timeZone) } : {}),
             };
         default:
-            throw new Error(`不支持的 timing.kind: ${kind}`);
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `不支持的 timing.kind: ${kind}`);
     }
 }
 const scheduleActions = ['create', 'update', 'pause', 'resume', 'delete', 'run_now', 'status', 'reconcile'];
@@ -250,7 +250,7 @@ function scheduleRuleOf(timing, scheduleRule) {
         return toTiming(timing);
     if (scheduleRule)
         return { kind: 'rrule', rrule: scheduleRule };
-    throw new Error('需要提供 timing 或 scheduleRule');
+    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '需要提供 timing 或 scheduleRule');
 }
 async function taskOf(active, sessionId, taskId) {
     return active.taskService.get(sessionId, taskId, { includeRuns: false }).task;

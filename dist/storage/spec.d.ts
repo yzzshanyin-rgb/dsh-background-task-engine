@@ -47,6 +47,7 @@ export interface IntegrityIssue {
     runId?: string;
     stepId?: string;
     taskId?: string;
+    ownerSessionId?: string;
 }
 export interface IntegrityReport {
     ok: boolean;

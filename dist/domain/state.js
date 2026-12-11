@@ -114,6 +114,11 @@ export function failedSteps(steps) {
     return orderedSteps(steps).filter((step) => step.status === 'failed');
 }
 const MINUTE_MS = 60_000;
+export function runTimeoutBase(run) {
+    const startedAt = Date.parse(run.startedAt);
+    const confirmedAt = Date.parse(run.manualAliveAt ?? '');
+    return Number.isFinite(confirmedAt) ? Math.max(startedAt, confirmedAt) : startedAt;
+}
 export function runHealth(run, now, limits) {
     const reasons = [];
     if (isTerminalRun(run.status)) {
@@ -133,7 +138,7 @@ export function runHealth(run, now, limits) {
             health: 'blocked',
             reasons: ['执行被阻塞，等待补充输入或权限。'],
             resumable: true,
-            needsConfirmation: false,
+            needsConfirmation: run.needsUserConfirmation === true,
         };
     }
     const lastSignal = run.manualAliveAt && (!run.lastHeartbeatAt || run.manualAliveAt > run.lastHeartbeatAt)
@@ -156,9 +161,9 @@ export function runHealth(run, now, limits) {
             return { health: 'suspected_stale', reasons, resumable: false, needsConfirmation: true };
         }
     }
-    const ageMinutes = (now.getTime() - Date.parse(run.startedAt)) / MINUTE_MS;
+    const ageMinutes = (now.getTime() - runTimeoutBase(run)) / MINUTE_MS;
     if (Number.isFinite(ageMinutes) && ageMinutes > limits.timeoutMinutes) {
-        reasons.push(`已运行 ${Math.round(ageMinutes)} 分钟，超过配置的运行上限 ${limits.timeoutMinutes} 分钟。`);
+        reasons.push(`距开始或最近一次人工确认已过 ${Math.round(ageMinutes)} 分钟，超过配置的运行上限 ${limits.timeoutMinutes} 分钟。`);
         return { health: 'timeout', reasons, resumable: false, needsConfirmation: false };
     }
     if (run.needsUserConfirmation === true) {

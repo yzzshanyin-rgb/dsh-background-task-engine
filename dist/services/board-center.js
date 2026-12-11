@@ -57,7 +57,7 @@ export async function editBoardTask(engine, sessionId, taskId, action, body) {
         return engine.taskService.update({ sessionId, taskId,
             ...input(z.object({ expectedRevision: revision, favorite: z.boolean() }), body) });
     }
-    return engine.taskService.update({ sessionId, taskId, ...input(update, body) });
+    return engine.taskService.update({ sessionId, taskId, ...input(update, body), source: 'board' });
 }
 export async function applyBatch(engine, sessionId, value) {
     const request = input(batch, value);
@@ -133,7 +133,7 @@ export function boardOverview(engine, sessionId, timeZone, now = new Date()) {
     const counts = {
         running: runs.filter(run => run.status === 'running').length,
         queued: runs.filter(run => run.status === 'queued' && !engine.runService.isQueueExpired(run, now)).length,
-        attention: boardAttention(engine, sessionId, 1).total,
+        attention: boardAttention(engine, sessionId, 1, undefined, runs).total,
         succeeded: runs.filter(run => run.status === 'succeeded' && today(run.finishedAt)).length,
         failed: runs.filter(run => run.status === 'failed' && today(run.finishedAt)).length,
         enabledTasks: tasks.filter(task => task.status === 'active').length,
@@ -178,8 +178,8 @@ export function boardRuns(engine, sessionId, params, limit, now = new Date()) {
         boardRefreshSeconds: engine.config.boardRefreshSeconds.get(),
     };
 }
-export function boardAttention(engine, sessionId, limit, cursor) {
-    const common = engine.runService.attentionPage(sessionId, Infinity);
+export function boardAttention(engine, sessionId, limit, cursor, runs = engine.repository.listRunsByOwner(sessionId)) {
+    const common = engine.runService.attentionPage(sessionId, Infinity, undefined, runs);
     const items = common.items.map(item => ({
         ...item, itemId: item.runId, detail: item.detail ? sanitizeMessage(item.detail) : null,
         priority: ['confirmation', 'blocked'].includes(item.reason) ? 4 : ['suspected_stale', 'timeout'].includes(item.reason) ? 3 : 2,
@@ -190,7 +190,7 @@ export function boardAttention(engine, sessionId, limit, cursor) {
             return 'claim_expired';
         return engine.executionDispatch.projection(run).status === 'unknown' && run.boardRequestId ? 'dispatch_unknown' : 'queued';
     };
-    for (const run of engine.repository.listRunsByOwner(sessionId)) {
+    for (const run of runs) {
         if (run.status !== 'queued' || seen.has(run.runId))
             continue;
         const reason = classifyQueue(run);

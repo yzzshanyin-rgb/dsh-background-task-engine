@@ -55,7 +55,7 @@ window.__ModuleLoader__.load({
       {
         key: 'maxActiveRunsPerOwner',
         label: '会话并发运行上限',
-        hint: '同时排队/运行的执行数',
+        hint: '排队与执行各自的数量上限',
         min: 1,
         max: 20,
         fallback: 3
@@ -79,7 +79,7 @@ window.__ModuleLoader__.load({
       {
         key: 'staleRunAfterMinutes',
         label: '心跳失效判定（分钟）',
-        hint: '启动扫描超过此时长的运行标为中断',
+        hint: '执行中超过此时长没有活动时等待失联核验',
         min: 1,
         max: 1440,
         fallback: 30
@@ -121,9 +121,9 @@ window.__ModuleLoader__.load({
       '.dbte-label{font-weight:500}',
       '.dbte-card .dbte-hint{opacity:.6;font-size:11.5px}',
       '.dbte-card .dbte-row{display:flex;align-items:center;gap:8px}',
-      '.dbte-card .dbte-input{width:100%;min-width:0;box-sizing:border-box;padding:6px 9px;border-radius:8px;border:1px solid rgba(127,127,127,.34);background:rgba(127,127,127,.07);color:inherit;font:inherit;font-variant-numeric:tabular-nums}',
-      '.dbte-card .dbte-input:focus{outline:2px solid rgba(84,150,255,.45);outline-offset:1px;border-color:rgba(84,150,255,.55)}',
-      '.dbte-card .dbte-input:disabled{opacity:.5;cursor:not-allowed}',
+      '.dbte-card .dbte-input,.dbte-card .dbte-select{width:100%;min-width:0;box-sizing:border-box;padding:6px 9px;border-radius:8px;border:1px solid rgba(127,127,127,.34);background:rgba(127,127,127,.07);color:inherit;font:inherit;font-variant-numeric:tabular-nums}',
+      '.dbte-card .dbte-input:focus,.dbte-card .dbte-select:focus{outline:2px solid rgba(84,150,255,.45);outline-offset:1px;border-color:rgba(84,150,255,.55)}',
+      '.dbte-card .dbte-input:disabled,.dbte-card .dbte-select:disabled{opacity:.5;cursor:not-allowed}',
       '.dbte-reset{flex:none;padding:5px 9px;border-radius:8px;border:1px solid rgba(127,127,127,.3);background:transparent;color:inherit;font:inherit;font-size:12px;opacity:.72;cursor:pointer}',
       '.dbte-reset:hover:not(:disabled){opacity:1;border-color:rgba(127,127,127,.5)}',
       '.dbte-reset:disabled{opacity:.35;cursor:not-allowed}',
@@ -582,9 +582,13 @@ window.__ModuleLoader__.load({
      * 认出「当前对话的会话 id」。
      *
      * 宿主把插槽参数留空（renderSlot 传 {}），所以依次尝试：插槽 props、
-     * 启动清单、地址栏、上次手工输入。全都取不到时返回空串，由面板提示用户
+     * 启动清单和地址栏。全都取不到时返回空串，由面板提示用户
      * 粘贴会话 id——宁可显示空态，也不猜一个别人的会话去查数据。
      */
+    function validSessionId(value) {
+      return typeof value === 'string' && /^[A-Za-z0-9_-]{6,128}$/.test(value)
+    }
+
     function detectSessionId(props) {
       var candidates = []
       if (props) {
@@ -597,7 +601,7 @@ window.__ModuleLoader__.load({
       if (typeof window !== 'undefined' && window.location) {
         try {
           var search = new URLSearchParams(window.location.search)
-          candidates.push(search.get('session'), search.get('sessionId'), search.get('s'))
+          candidates.push(search.get('session'), search.get('sessionId'))
           if (window.location.hash) {
             var hash = new URLSearchParams(window.location.hash.replace(/^#/, ''))
             candidates.push(hash.get('session'), hash.get('sessionId'))
@@ -606,10 +610,9 @@ window.__ModuleLoader__.load({
           /* 地址栏不可解析时继续用后面的来源 */
         }
       }
-      candidates.push(storedSession())
       for (var i = 0; i < candidates.length; i++) {
         var value = candidates[i]
-        if (typeof value === 'string' && value.length >= 4) return value
+        if (validSessionId(value)) return value
       }
       return ''
     }
@@ -1328,7 +1331,8 @@ window.__ModuleLoader__.load({
           data.latestSuccessfulRun.summary ? h('p', null, data.latestSuccessfulRun.summary) : null,
           h(RunArtifacts, { items: data.latestSuccessfulRun.artifacts })) : null,
         task.tags?.length ? h('p', { className: 'dbte-meta' }, tr('标签 ','Tags ') + task.tags.join('、')) : null,
-        task.status !== 'archived' ? h(ScheduleEditor, { session: session, task: task, schedule: data.schedule,
+        task.status !== 'archived' ? h(ScheduleEditor, { key: JSON.stringify([task.taskId, data.schedule?.scheduleId, data.schedule?.timing]),
+          session: session, task: task, schedule: data.schedule,
           available: data.scheduleAvailable, refresh: props.onChanged }) : null,
         data.schedule ? h(ScheduleDetails, { key: data.schedule.scheduleId, schedule: data.schedule,
           task: task, session: session, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : h('p', null, '未关联定时'),
@@ -1440,7 +1444,7 @@ window.__ModuleLoader__.load({
           if (!cursor) break
         }
         return { ...data, items: Array.from(items.values()) }
-      }, [props.session, 'attention'], function (data) { return data.hasActiveRuns },
+      }, [props.session, 'attention'], function (data) { return pages === 1 && data.hasActiveRuns },
       props.reloadToken + '/' + pages, function () {
         var node = list.current
         var body = node?.closest('.dbte-board-body')
@@ -1501,7 +1505,7 @@ window.__ModuleLoader__.load({
           return loadTaskPages(session, current, current.pages, signal)
         },
         [session, current.status, current.query.trim(), current.runStatus, current.schedule, current.favorite, current.tag, current.sort],
-        function (data) { return data.items.some(function (row) { return activeRun(row.lastRun) }) },
+        function (data) { return current.pages === 1 && data.items.some(function (row) { return activeRun(row.lastRun) }) },
         props.reloadToken + '/' + current.pages,
         function () {
           var list = listRef.current
@@ -1715,7 +1719,7 @@ window.__ModuleLoader__.load({
             'button',
             {
               className: 'dbte-btn',
-              disabled: draft[0].trim().length < 4,
+              disabled: !validSessionId(draft[0].trim()),
               onClick: function () {
                 props.onSession(draft[0].trim())
               },
@@ -1873,7 +1877,17 @@ window.__ModuleLoader__.load({
       if (!schedule?.timing) return result
       var timing = schedule.timing
       result.kind = timing.kind
-      if (timing.kind === 'rrule') result.rrule = timing.rrule ?? ''
+      if (timing.kind === 'rrule') {
+        result.rrule = timing.rrule ?? ''
+        var rule = /^DTSTART;TZID=([^:\r\n]+):(\d{8})T(\d{2})(\d{2})00\r?\nRRULE:FREQ=(DAILY|WEEKLY)(?:;BYDAY=(SU|MO|TU|WE|TH|FR|SA))?$/.exec(result.rrule)
+        if (rule && (rule[5] === 'WEEKLY') === Boolean(rule[6]) && schedule.timingKind === rule[5].toLowerCase()) {
+          result.kind = rule[5].toLowerCase()
+          result.timeZone = rule[1]
+          result.hour = String(Number(rule[3]))
+          result.minute = String(Number(rule[4]))
+          if (rule[6]) result.dayOfWeek = String(['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'].indexOf(rule[6]))
+        }
+      }
       if (timing.kind === 'at') result.at = timing.at ?? ''
       if (timing.kind === 'every') result.everySeconds = String(timing.every_seconds ?? 3600)
       if (timing.kind === 'cron') {
@@ -2195,8 +2209,10 @@ window.__ModuleLoader__.load({
           return h(React.Fragment, { key: item[0] }, h('dt', null, item[0]), h('dd', null, item[1] ?? tr('未知','Unknown')))
         })), h('p', null, data.storageAvailable ? tr('存储可用','Storage available') : tr('存储不可用','Storage unavailable')),
         data.integrity?.issues?.length ? h('ul', null, data.integrity.issues.map(function (issue, index) {
-          return h('li', { key: index }, [issue.kind, issue.runId, issue.taskId].filter(Boolean).join(' · '))
+          return h('li', { key: index }, [issue.kind, issue.runId, issue.taskId, issue.detail].filter(Boolean).join(' · '))
         })) : null,
+        data.integrity?.totalIssues > data.integrity.issues.length ? h('p', null,
+          tr('已显示部分问题', 'Showing a subset of issues') + ' ' + data.integrity.issues.length + '/' + data.integrity.totalIssues) : null,
         h(CopyPrompt, { label: tr('复制脱敏诊断','Copy redacted diagnostics'), text: JSON.stringify(data, null, 2) }))
           : loaded[0].phase === 'loading' ? h('p', { role: 'status' }, tr('读取诊断…','Loading diagnostics…')) : null)
     }
@@ -2508,8 +2524,10 @@ window.__ModuleLoader__.load({
       var open = React.useState(false)
       var isOpen = open[0]
       var setOpen = open[1]
-      var session = React.useState('')
-      var sessionId = detectSessionId(props) || session[0]
+      var session = React.useState(function () { var saved = storedSession(); return validSessionId(saved) ? saved : '' })
+      var picking = React.useState(false)
+      var detected = detectSessionId(props)
+      var sessionId = session[0] || detected
       var setSessionId = session[1]
 
       React.useEffect(function () {
@@ -2558,11 +2576,19 @@ window.__ModuleLoader__.load({
       function adopt(value) {
         rememberSession(value)
         setSessionId(value)
+        picking[1](false)
+      }
+
+      function changeSession(value) {
+        if (dirty[0] && !window.confirm(tr('放弃未保存的修改？','Discard unsaved changes?'))) return
+        dirty[1](false)
+        if (value === '') { adopt(''); return }
+        picking[1](!picking[0])
       }
 
       var content = null
       if (isOpen) {
-        content = sessionId === ''
+        content = picking[0] || sessionId === ''
           ? h(SessionPrompt, { onSession: adopt })
           : h(BoardPanel, { key: sessionId, session: sessionId, setDirty: dirty[1] })
       }
@@ -2602,6 +2628,9 @@ window.__ModuleLoader__.load({
                   'header',
                   { className: 'dbte-board-header', key: 'header' },
                   h('h2', null, tr('任务管理中心','Task center')),
+                  sessionId ? button(picking[0] ? tr('取消切换','Cancel switch') : tr('切换会话','Switch session'),
+                    function () { changeSession() }) : null,
+                  session[0] ? button(tr('清除手动会话','Clear manual session'), function () { changeSession('') }) : null,
                   h(
                     'button',
                     {

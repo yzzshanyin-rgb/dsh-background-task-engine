@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util'
 const { values } = parseArgs({ options: {
   url: { type: 'string' }, session: { type: 'string' }, task: { type: 'string' }, run: { type: 'string' },
 } })
+if (!values.url) throw new Error('请用 --url 指定隔离宿主的回环 URL')
 const base = new URL(values.url)
 if (!['http:', 'https:'].includes(base.protocol) || !['127.0.0.1', '[::1]', 'localhost'].includes(base.hostname)
   || base.username || base.password || base.search || base.hash || !values.session) {
