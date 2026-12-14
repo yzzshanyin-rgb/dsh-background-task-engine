@@ -312,7 +312,7 @@ export class TaskService {
         const status = input.status;
         const changeSchedule = status !== undefined && status !== task.status
             && ref !== undefined && ref.state !== 'unlinked' && ref.state !== status;
-        const persist = () => this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
+        const persist = (scheduleOperationAt) => this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
             const next = {
                 ...current,
                 revision: current.revision + 1,
@@ -335,13 +335,14 @@ export class TaskService {
             if (status)
                 next.status = status;
             if (changeSchedule)
-                next.scheduleRef = { ...ref, state: status, updatedAt: this.now() };
+                next.scheduleRef = { ...ref, state: status, updatedAt: this.now(),
+                    ...(status === 'active' && scheduleOperationAt ? { acceptOccurrencesFrom: scheduleOperationAt } : {}) };
             return next;
         });
         const updated = changeSchedule
-            ? (await this.ledger.run({ action: status === 'paused' ? 'pause' : 'resume', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, taskStatus: status }, async () => {
+            ? (await this.ledger.run({ action: status === 'paused' ? 'pause' : 'resume', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, taskStatus: status }, async (op) => {
                 await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: status === 'active' }, sessionId: input.sessionId });
-                return persist();
+                return persist(op.createdAt);
             })).result
             : await persist();
         this.audit.record({
@@ -536,11 +537,12 @@ export class TaskService {
             if (live?.status === targetState)
                 return { task, changed: false };
         }
-        const { result: updated } = await this.ledger.run({ action: input.active ? 'resume' : 'pause', task, sessionId: input.sessionId, scheduleId: ref.scheduleId }, async () => {
+        const { result: updated } = await this.ledger.run({ action: input.active ? 'resume' : 'pause', task, sessionId: input.sessionId, scheduleId: ref.scheduleId }, async (op) => {
             await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: input.active }, sessionId: input.sessionId });
             return this.repo.mutateTask(task.taskId, task.revision, (current) => ({
                 ...current,
-                scheduleRef: { ...ref, state: targetState, updatedAt: this.now() },
+                scheduleRef: { ...ref, state: targetState, updatedAt: this.now(),
+                    ...(input.active && ref.state !== 'active' ? { acceptOccurrencesFrom: op.createdAt } : {}) },
                 revision: current.revision + 1,
             }));
         });
@@ -566,7 +568,8 @@ export class TaskService {
         const { result } = await this.ledger.run({ action: 'delete', task, sessionId: input.sessionId, scheduleId: ref.scheduleId }, async () => {
             const removed = await this.schedules.remove(ref.scheduleId, input.sessionId);
             const updated = await this.repo.mutateTask(task.taskId, undefined, (current) => {
-                const next = { ...current, revision: current.revision + 1 };
+                const next = { ...current, revision: current.revision + 1,
+                    retiredScheduleIds: [...new Set([...(current.retiredScheduleIds ?? []), ref.scheduleId])] };
                 delete next.scheduleRef;
                 return next;
             });

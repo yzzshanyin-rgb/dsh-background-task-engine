@@ -34,8 +34,10 @@ export declare function createBoardTask(engine: TaskEngine, sessionId: string, b
         updatedAt: string;
         lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        acceptOccurrencesFrom?: string | undefined;
         timeZone?: string | undefined;
     } | undefined;
+    retiredScheduleIds?: string[] | undefined;
 }>;
 export declare function editBoardTask(engine: TaskEngine, sessionId: string, taskId: string, action: 'update-task' | 'copy-task' | 'set-tags' | 'set-favorite', body: Record<string, unknown>): Promise<{
     taskId: string;
@@ -72,8 +74,10 @@ export declare function editBoardTask(engine: TaskEngine, sessionId: string, tas
         updatedAt: string;
         lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        acceptOccurrencesFrom?: string | undefined;
         timeZone?: string | undefined;
     } | undefined;
+    retiredScheduleIds?: string[] | undefined;
 }>;
 export declare function applyBatch(engine: TaskEngine, sessionId: string, value: unknown): Promise<{
     items: ({
@@ -198,6 +202,10 @@ export declare function boardAttention(engine: TaskEngine, sessionId: string, li
         acknowledgedAt: string;
     } | undefined;
     resumesRunId?: string | undefined;
+    recoveryCheckpoint?: {
+        runId: string;
+        claimed: boolean;
+    } | undefined;
     boardRecoveryPreview?: string | undefined;
     lastHeartbeatAt?: string | undefined;
     leaseExpiresAt?: string | undefined;

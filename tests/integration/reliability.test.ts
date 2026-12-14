@@ -1055,7 +1055,7 @@ describe('v1.2.14 lifecycle and journal regressions', () => {
     await engine.ready
     const task = await engine.taskService.create({ sessionId: SESSION_A, title: '超时核验任务', steps: threeSteps() })
     const { run } = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId })
-    const aged = await engine.repository.mutateRun(run.runId, row => ({ ...row, startedAt: '2000-01-01T00:00:00.000Z' }))
+    const aged = await engine.repository.mutateRun(run.runId, row => ({ ...row, startedAt: '2000-01-01T00:00:00.000Z', claimedAt: '2000-01-01T00:00:01.000Z' }))
     expect(engine.runService.attentionPage(SESSION_A, 20).items).toMatchObject([{ reason: 'timeout' }])
     const preview = engine.runService.livenessPreview(aged)!
     await engine.runService.verifyLiveness({ ...preview, sessionId: SESSION_A, taskId: task.taskId, runId: run.runId,

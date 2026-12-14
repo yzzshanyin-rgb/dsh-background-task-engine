@@ -84,6 +84,7 @@ export declare const scheduleRefSchema: z.ZodObject<{
     updatedAt: z.ZodString;
     lastError: z.ZodOptional<z.ZodString>;
     nextRunAt: z.ZodOptional<z.ZodString>;
+    acceptOccurrencesFrom: z.ZodOptional<z.ZodString>;
     timeZone: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
 export type ScheduleRef = z.infer<typeof scheduleRefSchema>;
@@ -131,8 +132,10 @@ export declare const taskRecordSchema: z.ZodObject<{
         updatedAt: z.ZodString;
         lastError: z.ZodOptional<z.ZodString>;
         nextRunAt: z.ZodOptional<z.ZodString>;
+        acceptOccurrencesFrom: z.ZodOptional<z.ZodString>;
         timeZone: z.ZodOptional<z.ZodString>;
     }, z.core.$strip>>;
+    retiredScheduleIds: z.ZodOptional<z.ZodArray<z.ZodString>>;
     createdAt: z.ZodString;
     updatedAt: z.ZodString;
     schemaVersion: z.ZodNumber;
@@ -275,6 +278,10 @@ export declare const runRecordSchema: z.ZodObject<{
         acknowledgedAt: z.ZodString;
     }, z.core.$strip>>;
     resumesRunId: z.ZodOptional<z.ZodString>;
+    recoveryCheckpoint: z.ZodOptional<z.ZodObject<{
+        runId: z.ZodString;
+        claimed: z.ZodBoolean;
+    }, z.core.$strip>>;
     boardRecoveryPreview: z.ZodOptional<z.ZodString>;
     templateSnapshot: z.ZodObject<{
         revision: z.ZodNumber;

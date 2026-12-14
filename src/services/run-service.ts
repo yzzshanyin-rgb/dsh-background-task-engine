@@ -24,6 +24,7 @@ import {
   failedSteps,
   firstPendingStep,
   isTerminalRun,
+  isClaimExpired,
   occupiesSlot,
   orderedSteps,
   requiredProgress,
@@ -209,8 +210,24 @@ export class RunService {
           throw new TaskEngineError('TASK_INVALID_STEPS', '此任务模板无效，请核对任务步骤。');
         }
       }
-      if (triggerType === 'schedule' && currentTask.scheduleRef && currentTask.scheduleRef.scheduleId !== scheduleId) {
-        throw new TaskEngineError('TASK_PERMISSION_DENIED', '触发规则与任务当前定时关联不一致。');
+      if (triggerType === 'schedule') {
+        const ref = currentTask.scheduleRef;
+        if (ref && ref.scheduleId !== scheduleId) {
+          throw new TaskEngineError('TASK_PERMISSION_DENIED', '触发规则与任务当前定时关联不一致。');
+        }
+        const retired = currentTask.retiredScheduleIds?.includes(scheduleId!)
+          || (!ref && this.repo.listScheduleOps(currentTask.taskId).some(op =>
+            op.ownerSessionId === input.sessionId && op.scheduleId === scheduleId
+              && op.action === 'delete' && op.status === 'succeeded'));
+        if (retired || (ref && ref.state !== 'active')) {
+          throw new TaskEngineError('TASK_PERMISSION_DENIED', '定时规则已停用，不能开始新的运行。');
+        }
+        if (ref?.acceptOccurrencesFrom !== undefined) {
+          const occurrence = Date.parse(occurrenceKey!);
+          if (!Number.isFinite(occurrence) || occurrence < Date.parse(ref.acceptOccurrencesFrom)) {
+            throw new TaskEngineError('TASK_PERMISSION_DENIED', '定时消息早于最近一次恢复规则，或无法核验其触发时间。');
+          }
+        }
       }
       if (currentTask.status === 'archived') {
         throw new TaskEngineError('TASK_PERMISSION_DENIED', `任务 ${currentTask.taskId} 已归档，不能执行。`);
@@ -565,17 +582,33 @@ export class RunService {
   // Recovery
   // -------------------------------------------------------------------------
 
+  private recoverySource(run: RunRecord): RunRecord | undefined {
+    if (!run.resumesRunId || run.resumesRunId === run.runId) return undefined;
+    const source = this.repo.getRun(run.resumesRunId);
+    return source?.taskId === run.taskId && source.taskOwnerSessionId === run.taskOwnerSessionId ? source : undefined;
+  }
+
+  /** Older executed rows need not have claimedAt or a heartbeat. Only a known
+   * unclaimed cancellation/expiry releases a recovery intent for another try. */
+  private claimedRecovery(run: RunRecord): boolean {
+    return run.status !== 'queued' && (Boolean(run.claimedAt || run.lastHeartbeatAt)
+      || (run.status !== 'skipped' && run.interruptionReason !== 'claim_expired'));
+  }
+
   attentionPage(sessionId: string, limit: number, cursor?: string, runs = this.repo.listRunsByOwner(sessionId)) {
     const now = new Date(this.nowIso());
     const claimed = new Set<string>();
     const waiting = new Map<string, string>();
     for (const run of runs) {
-      if (!run.resumesRunId) continue;
-      if (run.status !== 'queued' && run.lastHeartbeatAt) claimed.add(run.resumesRunId);
-      if (run.status === 'queued' && !this.isQueueExpired(run, now)) waiting.set(run.resumesRunId, run.runId);
+      const source = this.recoverySource(run);
+      if (!source) continue;
+      if (this.claimedRecovery(run)) claimed.add(source.runId);
+      if (run.status === 'queued' && !this.isQueueExpired(run, now)) waiting.set(source.runId, run.runId);
     }
     const items = runs.flatMap(run => {
-      if (claimed.has(run.runId)) return [];
+      if (run.recoveryCheckpoint?.claimed || claimed.has(run.runId)) return [];
+      // Expiry of an unclaimed recovery reopens its source, not a second recovery branch.
+      if (run.interruptionReason === 'claim_expired' && run.resumesRunId) return [];
       const reason = this.attentionReason(run, now);
       if (!reason || run.attentionAcknowledged?.reason === reason) return [];
       const priority = reason === 'confirmation' || reason === 'blocked' ? 3
@@ -639,6 +672,7 @@ export class RunService {
     return {
       canResume: plan.problem === undefined,
       reason: plan.problem?.message ?? null,
+      recoveryRunId: plan.successor?.runId ?? null,
       taskRevision: source.taskRevision,
       sourceRunId: source.runId,
       needsConfirmation: plan.needsConfirmation,
@@ -657,13 +691,37 @@ export class RunService {
     const risky = pending.filter((step) => (step.status === 'failed' || step.status === 'running')
       && (step.failureCategory === 'external_side_effect' || (step.retryPolicy ?? DEFAULT_RETRY_POLICY) !== 'safe_retry'));
     const needsConfirmation = risky.length > 0 || source.needsUserConfirmation === true;
+    // The successor row is itself the durable receipt, including for pre-upgrade
+    // runs. Bind new previews to attempts so cancel/expiry invalidates old tabs.
+    const attempts = this.repo.listRunsByTask(source.taskId).filter(run =>
+      run.resumesRunId === source.runId && run.taskOwnerSessionId === source.taskOwnerSessionId);
+    const checkpoint = source.recoveryCheckpoint;
+    const attemptIds = new Set(attempts.map(run => run.runId));
+    if (checkpoint) attemptIds.add(checkpoint.runId);
+    const now = this.now();
+    const successor = attempts.find(run => this.claimedRecovery(run))
+      ?? (!checkpoint?.claimed ? attempts.find(run => run.status === 'queued' && !this.isQueueExpired(run, now)) : undefined);
     const previewVersion = createHash('sha256').update(JSON.stringify([
       task.taskId, task.revision, task.status, source.runId, source.status, source.updatedAt,
       source.summary, source.error, source.needsUserConfirmation,
       sorted.map((step) => [step.stepId, step.title, step.order, step.status, step.attempt, step.retryPolicy, step.updatedAt]),
+      ...(attemptIds.size ? [[...attemptIds].sort()] : []),
     ])).digest('hex');
     let problem: TaskEngineError | undefined;
     try {
+      if (successor || checkpoint?.claimed) {
+        throw new TaskEngineError('TASK_REVISION_CONFLICT', successor
+          ? '已有后续恢复运行，请查看该运行，勿重复执行。'
+          : '此运行已恢复，后续运行历史已清理。如需重新执行，请新建运行。',
+        { relatedRunId: successor?.runId ?? checkpoint?.runId });
+      }
+      if (source.interruptionReason === 'claim_expired' && source.resumesRunId) {
+        const original = this.recoverySource(source);
+        throw new TaskEngineError('TASK_REVISION_CONFLICT', original
+          ? '此恢复未认领已过期，请返回原运行重新预览。'
+          : '此恢复未认领已过期，原运行历史已清理。如需重新执行，请新建运行。',
+        { relatedRunId: original?.runId });
+      }
       if (inspectSnapshotSteps(source.templateSnapshot.steps, sorted).missing.length > 0) {
         throw new TaskEngineError('TASK_STORAGE_ERROR', '旧运行缺少快照步骤，请先核对存储完整性。');
       }
@@ -682,7 +740,7 @@ export class RunService {
       if (!(error instanceof TaskEngineError)) throw error;
       problem = error;
     }
-    return { carried, pending, risky, needsConfirmation, previewVersion, problem };
+    return { carried, pending, risky, needsConfirmation, previewVersion, problem, successor };
   }
 
   /** Keep the source intact and create a new execution from its snapshot. */
@@ -690,7 +748,7 @@ export class RunService {
     return this.ownerLock.runExclusive(input.sessionId, async () => {
       await this.expireQueuedRuns(input.sessionId);
       return this.lock.runExclusive(`run:${input.runId}`, async () => {
-        const source = this.repo.requireOwnedRun(input.runId, input.sessionId);
+        let source = this.repo.requireOwnedRun(input.runId, input.sessionId);
         if (input.board && input.board.taskId !== source.taskId) {
           throw new TaskEngineError('TASK_RUN_NOT_FOUND', '运行不属于指定任务。');
         }
@@ -703,8 +761,17 @@ export class RunService {
           }
           return { run: existing, steps: this.repo.listSteps(existing.runId), deduplicated: true };
         }
+        // Retention can checkpoint and remove a successor during the async
+        // idempotency repair above. Read both sides of the link without a yield.
+        source = this.repo.requireOwnedRun(input.runId, input.sessionId);
         const sourceSteps = this.repo.listSteps(source.runId);
         const plan = this.planRecovery(task, source, sourceSteps, input.board !== undefined);
+        // Another tab may submit the identical confirmed plan with a different
+        // requestId. Return the original receipt; never mint a second execution.
+        if (input.board && plan.successor && plan.successor.boardRecoveryPreview === input.board.previewVersion) {
+          return { run: plan.successor, steps: this.repo.listSteps(plan.successor.runId), deduplicated: true };
+        }
+        if (plan.problem?.code === 'TASK_REVISION_CONFLICT') throw plan.problem;
         if (input.board && input.board.previewVersion !== plan.previewVersion) {
           throw new TaskEngineError('TASK_REVISION_CONFLICT', '恢复计划已有变化，请刷新后重新核对。');
         }
@@ -903,9 +970,7 @@ export class RunService {
   }
 
   isQueueExpired(run: RunRecord | undefined, now: Date): boolean {
-    return run?.status === 'queued' && (run.leaseExpiresAt !== undefined
-      ? Date.parse(run.leaseExpiresAt) <= now.getTime()
-      : isOlderThanMinutes(run.updatedAt, this.config.staleRunAfterMinutes.get(), now.getTime()));
+    return run !== undefined && isClaimExpired(run, now, this.config.staleRunAfterMinutes.get());
   }
 
   async expireQueuedRuns(sessionId?: string): Promise<number> {
@@ -1230,6 +1295,12 @@ export class RunService {
     }
     const stepKeys = expired.length ? this.repo.stepKeysByRun(new Set(expired.map(run => run.runId))) : new Map<string, string[]>();
     for (const run of expired) {
+      // Checkpoint before deleting even the first step. A failed write leaves
+      // the full successor in place; a crash after it leaves both proofs valid.
+      const source = this.recoverySource(run);
+      if (source && !source.recoveryCheckpoint?.claimed) {
+        await this.repo.checkpointRecovery(source.runId, run.runId, this.claimedRecovery(run));
+      }
       const result = await this.repo.deleteRunCascade(run, stepKeys.get(run.runId) ?? []);
       runsDeleted += Number(result.runDeleted);
       stepsDeleted += result.stepsDeleted;

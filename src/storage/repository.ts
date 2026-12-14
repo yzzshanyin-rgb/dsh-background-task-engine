@@ -311,6 +311,14 @@ export class Repository {
     }, 'TASK_STORAGE_ERROR');
   }
 
+  /** Preserve the receipt without changing the source's execution history or liveness. */
+  async checkpointRecovery(sourceId: string, runId: string, claimed: boolean): Promise<void> {
+    await this.write(async () => {
+      await this.runs.update(sourceId, current => current.recoveryCheckpoint?.claimed ? current
+        : runRecordSchema.parse({ ...current, recoveryCheckpoint: { runId, claimed } }));
+    }, 'TASK_STORAGE_ERROR');
+  }
+
   async mutateRun(runId: string, mutate: (current: RunRecord) => RunRecord): Promise<RunRecord> {
     return this.updateOrReject(
       runId,
@@ -596,6 +604,12 @@ export class Repository {
     let deleted = 0;
     for (const op of rows) {
       if (deleted >= limit) break;
+      // Old versions did not write a task-scoped retired ID. Keep that proven
+      // delete until there is durable evidence elsewhere (or the task is archived).
+      if (op.action === 'delete' && op.status === 'succeeded' && op.scheduleId !== undefined) {
+        const task = this.tasks.get(op.taskId);
+        if (task && task.status !== 'archived' && !task.retiredScheduleIds?.includes(op.scheduleId)) continue;
+      }
       const unresolvedAt = oldestUnresolved.get(op.taskId);
       if ((op.status === 'succeeded' || op.status === 'failed') && op.reconciledAt
         && Date.parse(op.reconciledAt) < cutoff && (unresolvedAt === undefined || op.createdAt < unresolvedAt)) {

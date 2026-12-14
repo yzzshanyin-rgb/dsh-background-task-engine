@@ -805,10 +805,10 @@ window.__ModuleLoader__.load({
       return h('div', null,
         h('button', { type: 'button', className: 'dbte-btn', onClick: copy }, props.label),
         result[0] === 'copied'
-          ? h('div', { role: 'status' }, '已复制。粘贴到当前对话并发送，完成后回来看板。')
+          ? h('div', { role: 'status' }, props.copied ?? '已复制。粘贴到当前对话并发送，完成后回来看板。')
           : null,
         result[0] === 'manual'
-          ? h('textarea', { className: 'dbte-prompt', readOnly: true, 'aria-label': '手动复制指令', value: props.text })
+          ? h('textarea', { className: 'dbte-prompt', readOnly: true, 'aria-label': props.manualLabel ?? '手动复制指令', value: props.text })
           : null)
     }
 
@@ -1118,16 +1118,17 @@ window.__ModuleLoader__.load({
       var tracking = test && Date.parse(test.trackUntil) > Date.now()
       var active = test && (test.requestStatus === 'requesting' || activeRun(test.run))
       var needsReview = test && !test.run && test.requestStatus !== 'rejected' && !tracking
-      var canStart = schedule.canTest && !active && (!tracking || test.requestStatus === 'rejected' || test.run)
+      var canStart = schedule.canTest && !props.scheduleDirty && !active && (!tracking || test.requestStatus === 'rejected' || test.run)
       var previousId = needsReview ? test.testId : undefined
       var key = ['dbte-schedule-test', props.session, props.task.taskId, schedule.scheduleId, previousId || ''].join(':')
+      var confirmationKey = JSON.stringify([key, props.task.revision, schedule.state, schedule.timing])
       var labels = {
         requesting: '正在请求宿主', accepted: '已请求宿主试触发', pending: '宿主已有投递等待处理',
         rejected: '宿主拒绝试触发', uncertain: '请求结果待核验',
       }
 
       function submit() {
-        if (submitting.current || !canStart) return
+        if (submitting.current || !canStart || confirmation[0] !== confirmationKey) return
         var requestId = savedRecoveryRequest(key) || (request.current?.key === key ? request.current.id : newRecoveryRequestId())
         request.current = { key: key, id: requestId }
         saveRecoveryRequest(key, requestId)
@@ -1163,7 +1164,7 @@ window.__ModuleLoader__.load({
       return h('section', { 'aria-label': tr('定时', "Schedule") },
         h('div', { className: 'dbte-head' }, h('h4', null, tr('定时', "Schedule")), h('span', { className: 'dbte-spacer' }),
           h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0],
-            onClick: function () { confirmation[1](true) } }, tr('试触发一次', "Test schedule once"))),
+            onClick: function () { confirmation[1](confirmationKey) } }, tr('试触发一次', "Test schedule once"))),
         h('p', null, '规则' + labelOf({ active: '已启用', paused: tr('已暂停', "Paused"), unlinked: '已解除' }, schedule.state) + ' · ' + nextLabel),
         !schedule.canTest ? h('p', { className: 'dbte-meta' }, schedule.hostStatus === 'unavailable'
           ? '宿主未提供 Schedule 服务' : schedule.hostStatus === 'unverified' ? '无法核验宿主规则'
@@ -1186,7 +1187,7 @@ window.__ModuleLoader__.load({
             : !tracking ? ' · 暂未观察到运行，可刷新或核对 DSH 原生定时' : '',
           test.requestStatus === 'accepted' && !test.canCorrelate ? ' · 当前宿主无法关联本次请求' : '') : null,
         error[0] ? h('p', { role: 'alert' }, error[0]) : null,
-        confirmation[0] ? h('div', { className: 'dbte-note' },
+        confirmation[0] === confirmationKey ? h('div', { className: 'dbte-note' },
           h('p', null, '将在会话 ' + props.session + ' 实际执行「' + props.task.title + '」的步骤（版本 ' + props.task.revision + '）。'),
           needsReview ? h('p', null, '请先在原生定时中核对前次请求，前次可能仍会运行。') : null,
           h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: function () { confirmation[1](false) } }, tr('返回', "Back")),
@@ -1331,11 +1332,11 @@ window.__ModuleLoader__.load({
           data.latestSuccessfulRun.summary ? h('p', null, data.latestSuccessfulRun.summary) : null,
           h(RunArtifacts, { items: data.latestSuccessfulRun.artifacts })) : null,
         task.tags?.length ? h('p', { className: 'dbte-meta' }, tr('标签 ','Tags ') + task.tags.join('、')) : null,
-        task.status !== 'archived' ? h(ScheduleEditor, { key: JSON.stringify([task.taskId, data.schedule?.scheduleId, data.schedule?.timing]),
+        h(ScheduleEditor, { key: task.taskId, setDirty: props.setScheduleDirty,
           session: session, task: task, schedule: data.schedule,
-          available: data.scheduleAvailable, refresh: props.onChanged }) : null,
+          available: data.scheduleAvailable, refresh: props.onChanged }),
         data.schedule ? h(ScheduleDetails, { key: data.schedule.scheduleId, schedule: data.schedule,
-          task: task, session: session, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : h('p', null, '未关联定时'),
+          task: task, session: session, scheduleDirty: props.scheduleDirty, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : h('p', null, '未关联定时'),
         h(
           'ul',
           { className: 'dbte-steps' },
@@ -1936,12 +1937,40 @@ window.__ModuleLoader__.load({
 
     function blankStep() { return { title: '', instruction: '', completionCriteria: '', required: true } }
 
-    function TaskForm(props) {
-      var task = props.task
-      var initial = { title: task?.title ?? '', description: task?.description ?? '', tags: (task?.tags ?? []).join(', '),
+    function taskDraft(task) {
+      return { title: task?.title ?? '', description: task?.description ?? '', tags: (task?.tags ?? []).join(', '),
         steps: task?.steps?.map(function (step) { return { ...step } }) ?? [blankStep()] }
-      var draft = React.useState(initial)
-      var value = draft[0]
+    }
+
+    // A step reorder or removal changes the meaning of other step edits. Treat
+    // all steps as one field; never infer a merge by array position.
+    function compareTaskDraft(base, local, latest) {
+      var original = taskDraft(base)
+      var merged = taskDraft(latest)
+      var labels = { title: tr('名称','Name'), description: tr('描述','Description'),
+        tags: tr('标签','Tags'), steps: tr('步骤','Steps') }
+      var changed = []
+      var conflicts = []
+      Object.keys(labels).forEach(function (key) {
+        var before = JSON.stringify(original[key])
+        var mine = JSON.stringify(local[key])
+        var theirs = JSON.stringify(merged[key])
+        if (theirs !== before) changed.push(labels[key])
+        if (mine === before) return
+        if (theirs !== before && mine !== theirs) conflicts.push(labels[key])
+        else merged[key] = local[key]
+      })
+      return { changed: changed, conflicts: conflicts, merged: merged }
+    }
+
+    function TaskForm(props) {
+      // A clean form follows focus refreshes. Once edited, the full template
+      // and its expectedRevision must travel together until an explicit rebase.
+      var draft = React.useState(null)
+      var task = draft[0]?.base ?? props.task
+      var value = draft[0]?.value ?? taskDraft(task)
+      var archived = props.task?.status === 'archived'
+      var diff = task && task.revision !== props.task.revision ? compareTaskDraft(task, value, props.task) : null
       var timing = React.useState(blankTiming)
       var busy = React.useState(false)
       var message = React.useState('')
@@ -1955,7 +1984,16 @@ window.__ModuleLoader__.load({
       function setDraft(next) {
         dirty.current = true
         props.setDirty(true)
-        draft[1](next)
+        draft[1]({ base: task, value: next })
+      }
+      function resolve(merge) {
+        if (pending.current || (merge && (!diff || archived || diff.conflicts.length))) return
+        if (!merge && dirty.current && !window.confirm(tr('放弃草稿并载入最新版本？','Discard your draft and load the latest version?'))) return
+        dirty.current = merge
+        props.setDirty(merge)
+        draft[1](merge ? { base: props.task, value: diff.merged } : null)
+        conflict[1](false)
+        message[1]('')
       }
       function change(key) { return function (next) { setDraft({ ...value, [key]: next }) } }
       function changeStep(index, key, next) {
@@ -1975,7 +2013,7 @@ window.__ModuleLoader__.load({
       }
       async function submit(event) {
         event.preventDefault()
-        if (pending.current) return
+        if (pending.current || archived || diff || conflict[0]) return
         message[1]('')
         var tags = tagsOf(value.tags)
         if (value.title.trim().length < 2 || !value.steps.every(function (step) {
@@ -2014,7 +2052,11 @@ window.__ModuleLoader__.load({
           props.onSaved(result.taskId, scheduleError)
         } catch (error) {
           message[1](error.message)
-          conflict[1](error.code === 'TASK_REVISION_CONFLICT')
+          if (task && error.code === 'TASK_REVISION_CONFLICT') {
+            if (!draft[0]) draft[1]({ base: task, value: value })
+            conflict[1](true)
+            props.refresh()
+          }
         } finally {
           pending.current = false
           busy[1](false)
@@ -2024,14 +2066,25 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbte-head' }, h('h3', null, task ? tr('编辑任务','Edit task') : tr('新建任务','New task')),
           button(tr('返回','Back'), leave, { disabled: busy[0] })),
         message[0] ? h('p', { role: 'alert', className: 'dbte-note', 'data-kind': 'error' }, message[0]) : null,
-        conflict[0] ? h('p', null, tr('已保留输入。请在另一个窗口核对最新版，或返回后重新打开。', 'Your draft is preserved. Check the latest revision in another window, or reopen the editor.')) : null,
-        h('fieldset', { className: 'dbte-form-block', disabled: busy[0] },
+        archived || diff || conflict[0] ? h('section', { role: 'alert', className: 'dbte-note' },
+          h('p', null, archived ? tr('已归档任务为只读。','Archived tasks are read-only.')
+            : tr('任务已在其他位置更新，草稿已保留，尚未保存。','This task changed elsewhere. Your draft is preserved and has not been saved.')),
+          diff?.changed.length ? h('p', null, tr('外部修改：','Changed elsewhere: ') + diff.changed.join(tr('、',', '))) : null,
+          diff?.conflicts.length ? h('p', null, tr('双方都修改了以下内容，请先复制草稿再核对：','Copy your draft before reviewing overlapping edits: ')
+            + diff.conflicts.join(tr('、',', '))) : null,
+          draft[0] ? h(CopyPrompt, { text: JSON.stringify(value, null, 2), label: tr('复制草稿','Copy draft'),
+            manualLabel: tr('手动复制草稿','Copy draft manually'), copied: tr('已复制草稿。','Draft copied.') }) : null,
+          diff && !archived && !diff.conflicts.length ? button(tr('合并修改并检查','Merge and review'),
+            function () { resolve(true) }, { disabled: busy[0] }) : null,
+          diff ? button(tr('载入最新版本','Load latest version'), function () { resolve(false) }, { disabled: busy[0] })
+            : !archived ? button(tr('重新获取最新版本','Retry loading latest version'), props.refresh) : null) : null,
+        h('fieldset', { className: 'dbte-form-block', disabled: busy[0] || archived },
           h('legend', null, tr('基本信息','Task details')),
           inputField(tr('名称','Name'), value.title, change('title'), { autoFocus: true, required: true, minLength: 2, maxLength: 80 }),
           field(tr('描述','Description'), h('textarea', { className: 'dbte-input', rows: 2, value: value.description,
             maxLength: 2000, onChange: function (event) { change('description')(event.target.value) } })),
           inputField(tr('标签（用逗号分隔）','Tags (comma separated)'), value.tags, change('tags'), { maxLength: 250 })),
-        h('fieldset', { className: 'dbte-form-block', disabled: busy[0] },
+        h('fieldset', { className: 'dbte-form-block', disabled: busy[0] || archived },
           h('legend', null, tr('步骤','Steps')),
           value.steps.map(function (step, index) {
             var prefix = tr('步骤 ','Step ') + (index + 1)
@@ -2058,7 +2111,7 @@ window.__ModuleLoader__.load({
         !task && props.scheduleAvailable ? h(TimingFields, { value: timing[0], disabled: busy[0], onChange: function (next) {
           dirty.current = true; props.setDirty(true); timing[1](next)
         } }) : null,
-        h('button', { type: 'submit', className: 'dbte-btn', disabled: busy[0] },
+        h('button', { type: 'submit', className: 'dbte-btn', disabled: busy[0] || archived || !!diff || conflict[0] },
           busy[0] ? tr('保存中…','Saving…') : tr('保存任务','Save task')))
     }
 
@@ -2069,54 +2122,87 @@ window.__ModuleLoader__.load({
       if (!loaded[0].data) return h('section', null, button(tr('返回','Back'), props.onBack),
         readError(loaded[0], loaded[1]) || h('p', { role: 'status' }, tr('读取任务…','Loading task…')))
       var data = loaded[0].data
-      if (data.task.status === 'archived') return h('section', null, button(tr('返回','Back'), props.onBack),
-        h('p', null, tr('已归档任务为只读。','Archived tasks are read-only.')))
-      return h(TaskForm, { ...props, task: data.task, stepLimit: data.stepLimit, scheduleAvailable: data.scheduleAvailable })
+      return h(TaskForm, { ...props, task: data.task, refresh: loaded[1],
+        stepLimit: data.stepLimit, scheduleAvailable: data.scheduleAvailable })
     }
 
     function ScheduleEditor(props) {
-      var draft = React.useState(function () { return editableTiming(props.schedule) })
+      var draft = React.useState(null)
       var message = React.useState(null)
       var busy = React.useState(false)
-      var confirming = React.useState(false)
+      var confirming = React.useState(null)
       var inFlight = React.useRef(false)
       var schedule = props.schedule
-      function change(next) { draft[1](next); message[1](null) }
+      // Exclude volatile delivery data and nextRunAt: a poll is not an edit.
+      var key = JSON.stringify([props.task.revision, schedule?.scheduleId, schedule?.state, schedule?.timing])
+      var dirty = !!draft[0]
+      var value = draft[0]?.value ?? editableTiming(schedule)
+      var archived = props.task.status === 'archived'
+      var stale = dirty && draft[0].key !== key
+      var locked = busy[0] || archived || !props.available || stale
+      React.useEffect(function () {
+        if (!dirty) return
+        props.setDirty(true)
+        return function () { props.setDirty(false) }
+      }, [dirty])
+
+      function change(next) {
+        draft[1]({ key: draft[0]?.key ?? key, revision: draft[0]?.revision ?? props.task.revision, value: next })
+        message[1](null)
+        confirming[1](null)
+      }
+      function discard() {
+        if (inFlight.current || !window.confirm(tr('放弃未保存的定时修改？','Discard unsaved schedule changes?'))) return
+        draft[1](null)
+        message[1](null)
+      }
       function submit(operation) {
-        if (inFlight.current) return
+        var usesDraft = ['create','update','preview'].includes(operation)
+        if (inFlight.current || locked || (usesDraft ? !value.kind : dirty)) return
+        if (operation === 'delete' && confirming[0] !== key) return
         inFlight.current = true
         busy[1](true)
         message[1](null)
         requestJson('/action', undefined, { action: 'configure-schedule', operation: operation,
-          session: props.session, taskId: props.task.taskId, expectedRevision: props.task.revision,
-          confirmed: confirming[0], timing: timingValue(draft[0]) }).then(function (result) {
-          message[1]({ text: operation === 'preview'
-            ? result.nextRunAt ? tr('预计 ', 'Estimated ') + shortTime(result.nextRunAt) : tr('没有可计算的下次时间','No next occurrence could be calculated')
-            : tr('定时计划已更新','Schedule updated') })
-          confirming[1](false)
-          if (operation !== 'preview') props.refresh()
+          session: props.session, taskId: props.task.taskId, expectedRevision: draft[0]?.revision ?? props.task.revision,
+          confirmed: operation === 'delete', timing: usesDraft ? timingValue(value) : undefined }).then(function (result) {
+          confirming[1](null)
+          if (operation === 'preview') {
+            message[1]({ key: key, text: result.nextRunAt
+              ? tr('预计（本地时间）','Estimated (local time) ') + shortTime(result.nextRunAt) + ' · ' + localZone()
+              : tr('没有可计算的下次时间','No next occurrence could be calculated') })
+          } else {
+            draft[1](null)
+            message[1]({ text: tr('定时计划已更新','Schedule updated') })
+            props.refresh()
+          }
         }).catch(function (error) {
           message[1]({ text: error.message, error: true })
-          if (operation !== 'preview') props.refresh()
+          if (operation !== 'preview' || error.code === 'TASK_REVISION_CONFLICT') props.refresh()
         }).finally(function () { inFlight.current = false; busy[1](false) })
       }
+      if (archived && !dirty) return null
       return h('details', { className: 'dbte-form-block' },
-        h('summary', null, tr('管理定时计划','Manage schedule')),
-        !props.available ? h('p', null, tr('宿主未提供定时服务，仍可手动执行。','The host has no Schedule service. Manual runs are available.'))
-          : h('form', { className: 'dbte-form', onSubmit: function (event) {
+        h('summary', null, tr('管理定时计划','Manage schedule'), dirty ? tr(' · 未保存',' · Unsaved') : null),
+        !props.available ? h('p', null, tr('宿主未提供定时服务，仍可手动执行。','The host has no Schedule service. Manual runs are available.')) : null,
+        stale || archived ? h('p', { role: 'alert' }, tr('任务或定时已变更，草稿已保留。请核对最新计划后再编辑。',
+          'The task or schedule changed. Your draft is preserved. Review the latest schedule before editing again.')) : null,
+        props.available || dirty ? h('form', { className: 'dbte-form', onSubmit: function (event) {
             event.preventDefault(); submit(schedule ? 'update' : 'create')
           } },
-          h(TimingFields, { value: draft[0], onChange: change, disabled: busy[0] }),
+          h(TimingFields, { value: value, onChange: change, disabled: locked }),
           h('div', { className: 'dbte-head' },
-            button(tr('预览下次时间','Preview next occurrence'), function () { submit('preview') }, { disabled: busy[0] || !draft[0].kind }),
-            h('button', { type: 'submit', className: 'dbte-btn', disabled: busy[0] || !draft[0].kind }, tr('保存定时','Save schedule')),
+            button(tr('预览下次时间','Preview next occurrence'), function () { submit('preview') }, { disabled: locked || !value.kind }),
+            h('button', { type: 'submit', className: 'dbte-btn', disabled: locked || !value.kind }, tr('保存定时','Save schedule')),
+            dirty ? button(tr('放弃定时修改','Discard schedule changes'), discard, { disabled: busy[0] }) : null,
             schedule ? button(schedule.state === 'paused' ? tr('启用规则','Enable rule') : tr('暂停规则','Pause rule'),
-              function () { submit(schedule.state === 'paused' ? 'resume' : 'pause') }, { disabled: busy[0] }) : null,
-            schedule ? button(tr('删除计划','Delete schedule'), function () { confirming[1](true) }, { disabled: busy[0] }) : null),
-          confirming[0] ? h('div', { className: 'dbte-note' }, tr('删除定时计划？运行历史会保留。','Delete this schedule? Run history stays available.'),
-            button(tr('确认删除','Confirm deletion'), function () { submit('delete') }, { disabled: busy[0] }),
-            button(tr('返回','Back'), function () { confirming[1](false) })) : null,
-          message[0] ? h('p', { role: message[0].error ? 'alert' : 'status' }, message[0].text) : null))
+              function () { submit(schedule.state === 'paused' ? 'resume' : 'pause') }, { disabled: locked || dirty }) : null,
+            schedule ? button(tr('删除计划','Delete schedule'), function () { confirming[1](key) }, { disabled: locked || dirty }) : null),
+          confirming[0] === key ? h('div', { className: 'dbte-note' }, tr('删除定时计划？运行历史会保留。','Delete this schedule? Run history stays available.'),
+            button(tr('确认删除','Confirm deletion'), function () { submit('delete') }, { disabled: locked || dirty }),
+            button(tr('返回','Back'), function () { confirming[1](null) })) : null,
+          message[0] && (!message[0].key || message[0].key === key)
+            ? h('p', { role: message[0].error ? 'alert' : 'status' }, message[0].text) : null) : null)
     }
 
     function dateBoundary(value, end) {
@@ -2141,10 +2227,21 @@ window.__ModuleLoader__.load({
       var snapshot = loaded[0]
       var data = snapshot.data
       function change(key) { return function (value) {
-        filter[1]({ ...values, [key]: value }); cursor[1](undefined); previous[1]([])
+        var next = { ...values, [key]: value }
+        if (key === 'from' || key === 'to' || (key === 'day' && !value)
+          || (key === 'status' && ['queued', 'running'].includes(value))) {
+          delete next.day
+          delete next.timeZone
+        }
+        if (key === 'status') delete next.current
+        filter[1](next); cursor[1](undefined); previous[1]([])
       } }
       return h('section', { 'aria-label': tr('运行历史','Run history') },
         h('div', { className: 'dbte-head' }, h('h3', null, tr('运行历史','Run history')), button(tr('刷新','Refresh'), loaded[1])),
+        h('p', { className: 'dbte-meta' }, values.day === 'today'
+          ? tr('今日按完成时间筛选；选择日期将改按运行创建时间筛选。','Today uses completion time. Selecting dates switches to run creation time.')
+          : tr('日期按运行创建时间筛选。','Dates filter by run creation time.') + ' · ' + localZone()),
+        values.current === '1' ? button(tr('仅未过期 · 清除','Unexpired only · Clear'), function () { change('current')('') }) : null,
         values.day === 'today' ? button(tr('清除今日过滤','Clear today filter') + ' · ' + values.timeZone,
           function () { change('day')('') }) : null,
         h('div', { className: 'dbte-field-row' },
@@ -2162,7 +2259,8 @@ window.__ModuleLoader__.load({
             h('ul', { className: 'dbte-steps' }, data.items.map(function (item) {
               return h('li', { key: item.runId }, button(item.title + ' · ' + runLabel(item) + ' · ' + item.runId,
                 function () { props.onOpen(item, values) }), h('p', { className: 'dbte-meta' },
-                timeView(item.startedAt), ' · ', item.triggerType === 'schedule' ? tr('定时','Schedule') : tr('手动','Manual'),
+                values.day === 'today' ? tr('完成于 ','Finished ') : tr('创建于 ','Created '),
+                timeView(values.day === 'today' ? item.finishedAt : item.startedAt), ' · ', item.triggerType === 'schedule' ? tr('定时','Schedule') : tr('手动','Manual'),
                 item.resumesRunId ? ' · ' + tr('恢复自 ','Resumed from ') + item.resumesRunId : ''))
             })),
         previous[0].length ? button(tr('上一页','Previous'), function () {
@@ -2232,7 +2330,15 @@ window.__ModuleLoader__.load({
     function BoardPanel(props) {
       var stack = React.useState({ view: 'list', taskId: undefined, runId: undefined })
       var route = stack[0]
-      var setRoute = stack[1]
+      var scheduleDirty = React.useRef(false)
+      function setScheduleDirty(next) {
+        scheduleDirty.current = next
+        props.setDirty(next)
+      }
+      function setRoute(next) {
+        if (scheduleDirty.current && !window.confirm(tr('放弃未保存的定时修改？','Discard unsaved schedule changes?'))) return
+        stack[1](next)
+      }
       var listFilter = React.useState({ status: '', query: '', pages: 1 })
       var scheduleFilter = React.useState({ status: '', query: '', pages: 1, schedule: 'any', sort: 'next' })
       var managementPending = React.useRef(false)
@@ -2428,7 +2534,9 @@ window.__ModuleLoader__.load({
         body = h(TaskDetail, {
           session: props.session,
           taskId: route.taskId,
-          busy: busy[0],
+          setScheduleDirty: setScheduleDirty,
+          busy: busy[0] || props.dirty,
+          scheduleDirty: props.dirty,
           reloadToken: reloadToken,
           onBack: function () {
             setRoute(route.back ?? { view: 'list' })
@@ -2590,7 +2698,7 @@ window.__ModuleLoader__.load({
       if (isOpen) {
         content = picking[0] || sessionId === ''
           ? h(SessionPrompt, { onSession: adopt })
-          : h(BoardPanel, { key: sessionId, session: sessionId, setDirty: dirty[1] })
+          : h(BoardPanel, { key: sessionId, session: sessionId, dirty: dirty[0], setDirty: dirty[1] })
       }
 
       return h(

@@ -291,9 +291,29 @@ describe('run health', () => {
     expect(health.needsConfirmation).toBe(true)
   })
 
+  it('measures runtime from claim, and an explicit alive confirmation resets only the timeout origin', () => {
+    const row = { status: 'running' as const, startedAt: '2026-11-26T10:00:00.000Z',
+      claimedAt: '2026-11-26T11:20:00.000Z', lastHeartbeatAt: '2026-11-26T11:59:00.000Z' }
+    expect(runHealth(row, now, limits).health).toBe('normal')
+    const later = new Date('2026-11-26T12:21:00.000Z')
+    expect(runHealth(row, later, limits).health).toBe('timeout')
+    expect(runHealth({ ...row, manualAliveAt: '2026-11-26T12:10:00.000Z' }, later, limits).health).toBe('normal')
+  })
+
+  it('treats a queue lease separately from execution or stale heartbeat', () => {
+    const row = { status: 'queued' as const, startedAt: '2026-11-26T09:00:00.000Z',
+      leaseExpiresAt: now.toISOString() }
+    expect(runHealth(row, new Date(now.getTime() - 1), limits)).toMatchObject({
+      health: 'awaiting_claim', resumable: false, needsConfirmation: false,
+    })
+    expect(runHealth(row, now, limits)).toMatchObject({
+      health: 'claim_expired', resumable: false, needsConfirmation: false,
+    })
+  })
+
   it('labels every health state', () => {
     expect(Object.keys(HEALTH_LABELS).sort()).toEqual(
-      ['awaiting_confirmation', 'blocked', 'finished', 'interrupted', 'normal', 'suspected_stale', 'timeout'].sort(),
+      ['awaiting_claim', 'awaiting_confirmation', 'blocked', 'claim_expired', 'finished', 'interrupted', 'normal', 'suspected_stale', 'timeout'].sort(),
     )
   })
 })

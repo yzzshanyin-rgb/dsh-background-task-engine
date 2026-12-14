@@ -410,7 +410,7 @@ export class TaskService {
     const status = input.status
     const changeSchedule = status !== undefined && status !== task.status
       && ref !== undefined && ref.state !== 'unlinked' && ref.state !== status
-    const persist = () => this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
+    const persist = (scheduleOperationAt?: string) => this.repo.mutateTask(input.taskId, input.expectedRevision, (current) => {
       const next: TaskRecord = {
         ...current,
         revision: current.revision + 1,
@@ -425,15 +425,16 @@ export class TaskService {
       if (tags !== undefined) next.tags = tags
       if (input.favorite !== undefined) next.favorite = input.favorite
       if (status) next.status = status
-      if (changeSchedule) next.scheduleRef = { ...ref, state: status, updatedAt: this.now() }
+      if (changeSchedule) next.scheduleRef = { ...ref, state: status, updatedAt: this.now(),
+        ...(status === 'active' && scheduleOperationAt ? { acceptOccurrencesFrom: scheduleOperationAt } : {}) }
       return next
     })
     const updated = changeSchedule
       ? (await this.ledger.run(
         { action: status === 'paused' ? 'pause' : 'resume', task, sessionId: input.sessionId, scheduleId: ref.scheduleId, taskStatus: status },
-        async () => {
+        async (op) => {
           await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: status === 'active' }, sessionId: input.sessionId })
-          return persist()
+          return persist(op.createdAt)
         },
       )).result
       : await persist()
@@ -693,11 +694,12 @@ export class TaskService {
 
     const { result: updated } = await this.ledger.run(
       { action: input.active ? 'resume' : 'pause', task, sessionId: input.sessionId, scheduleId: ref.scheduleId },
-      async () => {
+      async (op) => {
         await this.schedules.update({ scheduleId: ref.scheduleId, patch: { active: input.active }, sessionId: input.sessionId })
         return this.repo.mutateTask(task.taskId, task.revision, (current) => ({
           ...current,
-          scheduleRef: { ...ref, state: targetState, updatedAt: this.now() },
+          scheduleRef: { ...ref, state: targetState, updatedAt: this.now(),
+            ...(input.active && ref.state !== 'active' ? { acceptOccurrencesFrom: op.createdAt } : {}) },
           revision: current.revision + 1,
         }))
       },
@@ -727,7 +729,8 @@ export class TaskService {
       async () => {
         const removed = await this.schedules.remove(ref.scheduleId, input.sessionId)
         const updated = await this.repo.mutateTask(task.taskId, undefined, (current) => {
-          const next: TaskRecord = { ...current, revision: current.revision + 1 }
+          const next: TaskRecord = { ...current, revision: current.revision + 1,
+            retiredScheduleIds: [...new Set([...(current.retiredScheduleIds ?? []), ref.scheduleId])] }
           delete next.scheduleRef
           return next
         })

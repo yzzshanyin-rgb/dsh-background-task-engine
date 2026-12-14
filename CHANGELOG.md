@@ -4,6 +4,14 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- 排队认领期限与执行超时分开计算。已认领运行从认领或较晚的人工存活确认开始计时；未认领的排队不会被误判为执行方失联。
+- 停用已关联的定时规则后，未见过的迟到投递不启动新运行。恢复后拒绝早于恢复请求的投递；删除记录不随普通台账清理而失效。既有 occurrence 重送仍去重。
+
+- 保留恢复链路的已认领后继标记，即使普通运行被保留期清理也不允许旧预览再次产生执行权。
+- 看板编辑锁定草稿版本，提示外部更新并保留输入；保护未保存的定时草稿，并区分运行发起日期与完成日期。
+
 ## [1.2.14] - 2026-12-11
 
 - 阻塞运行拒绝继续上报和重复终结。中断撤销旧凭证，收尾未确认步骤，并在存储写入恢复后自动补齐。人工确认执行方仍在运行会重新计算超时窗口。

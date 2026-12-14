@@ -274,7 +274,8 @@ export class ScheduleLedger {
                 throw new Error('无法确认删除已完成，请核验宿主规则并重试原操作。');
             }
             await this.repo.mutateTask(task.taskId, task.revision, (current) => {
-                const next = { ...current, revision: current.revision + 1 };
+                const next = { ...current, revision: current.revision + 1,
+                    retiredScheduleIds: [...new Set([...(current.retiredScheduleIds ?? []), id])] };
                 delete next.scheduleRef;
                 return next;
             });
@@ -307,6 +308,8 @@ export class ScheduleLedger {
             }
             else {
                 scheduleRef.state = expectedState;
+                if (op.action === 'resume')
+                    scheduleRef.acceptOccurrencesFrom = op.createdAt;
             }
             return { ...current, scheduleRef, revision: current.revision + 1 };
         });

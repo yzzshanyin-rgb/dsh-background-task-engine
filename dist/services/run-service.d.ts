@@ -172,6 +172,10 @@ export declare class RunService {
         run: RunRecord;
         steps: RunStepRecord[];
     }>;
+    private recoverySource;
+    /** Older executed rows need not have claimedAt or a heartbeat. Only a known
+     * unclaimed cancellation/expiry releases a recovery intent for another try. */
+    private claimedRecovery;
     attentionPage(sessionId: string, limit: number, cursor?: string, runs?: {
         runId: string;
         taskId: string;
@@ -237,6 +241,10 @@ export declare class RunService {
             acknowledgedAt: string;
         } | undefined;
         resumesRunId?: string | undefined;
+        recoveryCheckpoint?: {
+            runId: string;
+            claimed: boolean;
+        } | undefined;
         boardRecoveryPreview?: string | undefined;
         lastHeartbeatAt?: string | undefined;
         leaseExpiresAt?: string | undefined;
@@ -277,6 +285,7 @@ export declare class RunService {
     recoveryPreview(sessionId: string, runId: string): {
         canResume: boolean;
         reason: string | null;
+        recoveryRunId: string | null;
         taskRevision: number;
         sourceRunId: string;
         needsConfirmation: boolean;

@@ -160,8 +160,10 @@ export declare const domainSchemas: {
             updatedAt: import("zod").ZodString;
             lastError: import("zod").ZodOptional<import("zod").ZodString>;
             nextRunAt: import("zod").ZodOptional<import("zod").ZodString>;
+            acceptOccurrencesFrom: import("zod").ZodOptional<import("zod").ZodString>;
             timeZone: import("zod").ZodOptional<import("zod").ZodString>;
         }, import("zod/v4/core").$strip>>;
+        retiredScheduleIds: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodString>>;
         createdAt: import("zod").ZodString;
         updatedAt: import("zod").ZodString;
         schemaVersion: import("zod").ZodNumber;
@@ -248,6 +250,10 @@ export declare const domainSchemas: {
             acknowledgedAt: import("zod").ZodString;
         }, import("zod/v4/core").$strip>>;
         resumesRunId: import("zod").ZodOptional<import("zod").ZodString>;
+        recoveryCheckpoint: import("zod").ZodOptional<import("zod").ZodObject<{
+            runId: import("zod").ZodString;
+            claimed: import("zod").ZodBoolean;
+        }, import("zod/v4/core").$strip>>;
         boardRecoveryPreview: import("zod").ZodOptional<import("zod").ZodString>;
         templateSnapshot: import("zod").ZodObject<{
             revision: import("zod").ZodNumber;

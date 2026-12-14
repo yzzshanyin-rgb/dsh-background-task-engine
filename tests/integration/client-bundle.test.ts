@@ -224,6 +224,8 @@ function createForm(values: Record<string, number>): FakeForm {
 }
 
 interface Harness {
+  focus: () => void
+  outsideClick: () => void
   module: { load: (definition: { id: string; factory: (require: (id: string) => unknown) => unknown }) => void }
   registrations: Array<{ options: Record<string, unknown>; Component: (props: Record<string, unknown>) => TreeNode | null }>
   servedWith: string[]
@@ -242,7 +244,11 @@ function mountClient(
   let definition: { id: string; factory: (require: (id: string) => unknown) => unknown } | undefined
   const storage = new Map<string, string>()
   if (options.session !== undefined) storage.set('dsh-background-task-engine:session', options.session)
+  const focusListeners = new Set<() => void>()
+  const pointerListeners = new Set<(event: { target: object }) => void>()
   const windowStub = {
+    addEventListener(name: string, fn: () => void) { if (name === 'focus') focusListeners.add(fn) },
+    removeEventListener(name: string, fn: () => void) { if (name === 'focus') focusListeners.delete(fn) },
     crypto: globalThis.crypto,
     confirm: options.confirm ?? (() => true),
     sessionStorage: options.sessionStorage ? {
@@ -265,6 +271,8 @@ function mountClient(
   // The bundle installs its stylesheet through `document`; the real shell has
   // one, so the fixture needs the two calls it makes.
   const documentStub = {
+    addEventListener(name: string, fn: (event: { target: object }) => void) { if (name === 'pointerdown') pointerListeners.add(fn) },
+    removeEventListener(name: string, fn: (event: { target: object }) => void) { if (name === 'pointerdown') pointerListeners.delete(fn) },
     baseURI: 'http://127.0.0.1:64574/',
     head: { appendChild: () => undefined },
     createElement: () => ({ setAttribute: () => undefined, remove: () => undefined, textContent: '' }),
@@ -337,7 +345,10 @@ function mountClient(
   expect(exports.inject).toContain('slots')
   exports.apply(ctx)
 
-  return { module: windowStub.__ModuleLoader__, registrations, servedWith, render, React }
+  return { module: windowStub.__ModuleLoader__, registrations, servedWith, render, React,
+    focus() { for (const fn of [...focusListeners]) fn() },
+    outsideClick() { for (const fn of [...pointerListeners]) fn({ target: {} }) },
+  }
 }
 
 const FORM_SCHEMA = {
@@ -902,6 +913,196 @@ describe('task board', () => {
 })
 
 describe('TOP3 task center client', () => {
+  function button(tree: TreeNode | null, label: string) {
+    return findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]!
+  }
+  function click(node: TreeNode) {
+    expect(node.props.disabled).not.toBe(true)
+    ;(node.props.onClick as () => void)()
+  }
+  function change(node: TreeNode, value: string) {
+    ;(node.props.onChange as (event: unknown) => void)({ target: { value } })
+  }
+  function byValue(tree: TreeNode | null, value: string) {
+    return findAll(tree, node => node.props.value === value)[0]!
+  }
+  async function submit(tree: TreeNode | null) {
+    const form = findAll(tree, node => node.type === 'form')[0]!
+    await (form.props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault() {} })
+  }
+  async function editingFixture() {
+    const posts: Array<Record<string, unknown>> = []
+    const confirm = vi.fn(() => false)
+    const clipboard = vi.fn(async (_value: string) => {})
+    const task = { taskId: 'tsk_edit_center', title: '初始名称', revision: 1, status: 'active',
+      steps: [{ stepId: 'step_center', title: '步骤一', required: true, instruction: '核对模板' }] }
+    const schedule = { scheduleId: 'sched_01', state: 'active', canTest: true, timing: { kind: 'every', every_seconds: 600 },
+      nextRunAt: '2026-12-15T00:00:00Z' }
+    const server = { rejected: false, available: true }
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001', confirm, clipboard,
+      fetchImpl: async (url, init) => {
+        if (url.includes('/task-edit?')) return jsonResponse({ task, stepLimit: 10 })
+        if (url.includes('/task?')) return jsonResponse({ task, schedule, scheduleAvailable: server.available, runs: [] })
+        if (url.endsWith('/action')) {
+          const request = JSON.parse((init as { body: string }).body)
+          posts.push(request)
+          if (request.expectedRevision !== task.revision) {
+            return jsonResponse({ error: { code: 'TASK_REVISION_CONFLICT', message: '版本冲突' } }, 400)
+          }
+          if (request.operation === 'preview') return jsonResponse({ nextRunAt: '2026-12-16T00:00:00Z' })
+          if (server.rejected) return jsonResponse({ error: { code: 'TASK_INVALID_ARGUMENTS', message: '计划未保存' } }, 400)
+          if (request.operation === 'update') schedule.timing.every_seconds = request.timing.everySeconds
+          task.revision += 1
+          return jsonResponse({ taskId: task.taskId, revision: task.revision })
+        }
+        return jsonResponse({ items: [{ ...BOARD_FIXTURE.items[0], taskId: task.taskId, title: task.title }] })
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    click(findAll(await render(), node => node.props['data-task-id'] === task.taskId)[0]!)
+    return { harness, render, posts, task, schedule, server, confirm, clipboard }
+  }
+
+  it('never posts a stale template with the revision from a focus refresh; merges independent edits only on request', async () => {
+    const { harness, render, posts, task } = await editingFixture()
+    click(button(await render(), '编辑'))
+    change(byValue(await render(), task.title), '窗口 A 修改名称')
+    task.steps[0]!.instruction = '窗口 B 修改步骤'
+    task.revision += 1
+    harness.focus()
+    const conflicted = await render()
+    expect(textOf(conflicted)).toContain('外部修改：步骤')
+    expect(byValue(conflicted, '窗口 A 修改名称')).toBeDefined()
+    expect(byValue(conflicted, '核对模板')).toBeDefined()
+    expect(button(conflicted, '保存任务').props.disabled).toBe(true)
+    await submit(conflicted)
+    expect(posts).toHaveLength(0)
+    click(button(conflicted, '合并修改并检查'))
+    const merged = await render()
+    expect(posts).toHaveLength(0)
+    expect(byValue(merged, '窗口 B 修改步骤')).toBeDefined()
+    await submit(merged)
+    expect(posts).toMatchObject([{ action: 'update-task', expectedRevision: 2, title: '窗口 A 修改名称',
+      steps: [{ stepId: 'step_center', instruction: '窗口 B 修改步骤' }] }])
+  })
+
+  it('recovers from a server conflict even when saving a clean form before focus refresh', async () => {
+    const { render, task, posts } = await editingFixture()
+    click(button(await render(), '编辑'))
+    const clean = await render()
+    task.title = '外部修改'
+    task.revision += 1
+    await submit(clean)
+    const conflict = await render()
+    expect(posts).toMatchObject([{ expectedRevision: 1 }])
+    expect(textOf(conflict)).toContain('版本冲突')
+    click(button(conflict, '载入最新版本'))
+    const latest = await render()
+    expect(byValue(latest, '外部修改')).toBeDefined()
+    expect(button(latest, '保存任务').props.disabled).toBe(false)
+  })
+
+  it('blocks overlapping changes, confirms discard and keeps archived drafts copyable', async () => {
+    const { harness, render, posts, task, confirm, clipboard } = await editingFixture()
+    click(button(await render(), '编辑'))
+    change(byValue(await render(), task.title), '我的草稿')
+    task.title = '另一窗口的标题'
+    task.revision += 1
+    harness.focus()
+    const conflict = await render()
+    expect(textOf(conflict)).toContain('双方都修改了')
+    expect(button(conflict, '合并修改并检查')).toBeUndefined()
+    click(button(conflict, '载入最新版本'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(byValue(await render(), '我的草稿')).toBeDefined()
+    task.revision += 1
+    task.status = 'archived'
+    harness.focus()
+    const archived = await render()
+    expect(textOf(archived)).toContain('已归档任务为只读')
+    expect(button(archived, '保存任务').props.disabled).toBe(true)
+    await submit(archived)
+    click(button(archived, '复制草稿'))
+    await render()
+    expect(clipboard).toHaveBeenCalledWith(expect.stringContaining('我的草稿'))
+    confirm.mockReturnValue(true)
+    click(button(archived, '载入最新版本'))
+    expect(byValue(await render(), task.title)).toBeDefined()
+    expect(posts).toHaveLength(0)
+  })
+
+  it('guards unsaved schedules on outside click, navigation, session change, preview, and host refresh', async () => {
+    const { harness, render, task, posts, schedule, server, confirm } = await editingFixture()
+    change(byValue(await render(), '600'), '720')
+    expect(button(await render(), '试触发一次').props.disabled).toBe(true)
+    click(button(await render(), '预览下次时间'))
+    const previewed = await render()
+    expect(textOf(previewed)).toContain('预计（本地时间）')
+    expect(posts).toMatchObject([{ operation: 'preview', expectedRevision: 1, timing: { kind: 'every', everySeconds: 720 } }])
+    harness.outsideClick()
+    click(button(await render(), '历史'))
+    click(button(await render(), '切换会话'))
+    click(button(await render(), '返回'))
+    expect(confirm).toHaveBeenCalledTimes(3)
+    schedule.nextRunAt = '2026-12-17T00:00:00Z'
+    harness.focus()
+    expect(button(await render(), '保存定时').props.disabled).toBe(false)
+    schedule.scheduleId = 'sched_02'
+    schedule.timing.every_seconds = 900
+    task.revision += 1
+    harness.focus()
+    const stale = await render()
+    expect(textOf(stale)).toContain('任务或定时已变更')
+    expect(textOf(stale)).not.toContain('预计（本地时间）')
+    expect(byValue(stale, '720')).toBeDefined()
+    expect(button(stale, '保存定时').props.disabled).toBe(true)
+    await submit(stale)
+    expect(posts).toHaveLength(1)
+    server.available = false
+    harness.focus()
+    expect(byValue(await render(), '720')).toBeDefined()
+    server.available = true
+    harness.focus()
+    confirm.mockReturnValue(true)
+    click(button(await render(), '放弃定时修改'))
+    expect(byValue(await render(), '900')).toBeDefined()
+    harness.outsideClick()
+    expect(button(await render(), '保存定时')).toBeUndefined()
+  })
+
+  it('keeps a rejected schedule draft until a successful save and invalidates stale delete confirmation', async () => {
+    const { harness, render, posts, schedule, task, server } = await editingFixture()
+    click(button(await render(), '试触发一次'))
+    expect(button(await render(), '确认试触发')).toBeDefined()
+    click(button(await render(), '删除计划'))
+    expect(button(await render(), '确认删除')).toBeDefined()
+    task.revision += 1
+    harness.focus()
+    expect(button(await render(), '确认试触发')).toBeUndefined()
+    expect(button(await render(), '确认删除')).toBeUndefined()
+    schedule.scheduleId = 'sched_03'
+    harness.focus()
+    change(byValue(await render(), '600'), '840')
+    server.rejected = true
+    await submit(await render())
+    const failed = await render()
+    expect(textOf(failed)).toContain('计划未保存')
+    expect(byValue(failed, '840')).toBeDefined()
+    harness.outsideClick()
+    server.rejected = false
+    await submit(await render())
+    const saved = await render()
+    expect(button(saved, '放弃定时修改')).toBeUndefined()
+    expect(byValue(saved, '840')).toBeDefined()
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toMatchObject({ operation: 'update', expectedRevision: 2, timing: { everySeconds: 840 } })
+    harness.outsideClick()
+    expect(button(await render(), '保存定时')).toBeUndefined()
+  })
+
   it('retains an edited draft when the server rejects its revision and asks before discarding it', async () => {
     const logged: Array<Record<string, unknown>> = []
     const confirm = vi.fn(() => false)
@@ -968,6 +1169,24 @@ describe('TOP3 task center client', () => {
     expect(history.searchParams.get('timeZone')).toBe(overview.searchParams.get('timeZone'))
     expect(history.searchParams.get('day')).toBe('today')
     expect(history.searchParams.get('status')).toBe('succeeded')
+    const today = await render()
+    expect(textOf(today)).toContain('Today uses completion time')
+    change(findAll(today, node => node.type === 'input' && node.props.type === 'date')[0]!, '2026-12-14')
+    expect(textOf(await render())).toContain('Dates filter by run creation time')
+    const range = new URL(urls.filter(url => url.includes('/runs?')).at(-1)!, 'http://localhost')
+    expect(range.searchParams.has('day')).toBe(false)
+    expect(range.searchParams.has('timeZone')).toBe(false)
+    expect(range.searchParams.get('from')).toBe(new Date('2026-12-14T00:00:00').toISOString())
+    expect(range.searchParams.get('status')).toBe('succeeded')
+    click(await render(), 'Overview')
+    click(await render(), 'Awaiting claim · 0')
+    const queued = await render()
+    expect(textOf(queued)).toContain('Unexpired only')
+    change(byValue(queued, 'queued'), 'running')
+    expect(textOf(await render())).not.toContain('Unexpired only')
+    const running = new URL(urls.filter(url => url.includes('/runs?')).at(-1)!, 'http://localhost')
+    expect(running.searchParams.has('current')).toBe(false)
+    expect(running.searchParams.get('status')).toBe('running')
   })
 })
 

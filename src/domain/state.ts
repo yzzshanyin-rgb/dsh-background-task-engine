@@ -151,6 +151,8 @@ export function failedSteps(steps: RunStepRecord[]): RunStepRecord[] {
  */
 export type RunHealth =
   | 'normal'
+  | 'awaiting_claim'
+  | 'claim_expired'
   | 'timeout'
   | 'suspected_stale'
   | 'interrupted'
@@ -161,6 +163,8 @@ export type RunHealth =
 export interface RunHealthInput {
   status: RunStatus;
   startedAt: string;
+  updatedAt?: string;
+  claimedAt?: string;
   lastHeartbeatAt?: string;
   manualAliveAt?: string;
   leaseExpiresAt?: string;
@@ -180,10 +184,19 @@ export interface RunHealthResult {
 
 const MINUTE_MS = 60_000;
 
-export function runTimeoutBase(run: Pick<RunHealthInput, 'startedAt' | 'manualAliveAt'>): number {
-  const startedAt = Date.parse(run.startedAt);
+export function runTimeoutBase(run: Pick<RunHealthInput, 'startedAt' | 'claimedAt' | 'manualAliveAt'>): number {
+  const claimedAt = Date.parse(run.claimedAt ?? '');
+  const executionStart = Number.isFinite(claimedAt) ? claimedAt : Date.parse(run.startedAt);
   const confirmedAt = Date.parse(run.manualAliveAt ?? '');
-  return Number.isFinite(confirmedAt) ? Math.max(startedAt, confirmedAt) : startedAt;
+  return Number.isFinite(confirmedAt) ? Math.max(executionStart, confirmedAt) : executionStart;
+}
+
+/** Queue expiry is not lost executor contact: nothing has been claimed yet. */
+export function isClaimExpired(run: RunHealthInput, now: Date, staleMinutes: number): boolean {
+  if (run.status !== 'queued') return false;
+  return run.leaseExpiresAt !== undefined
+    ? Date.parse(run.leaseExpiresAt) <= now.getTime()
+    : now.getTime() - Date.parse(run.updatedAt ?? run.startedAt) > staleMinutes * MINUTE_MS;
 }
 
 export function runHealth(
@@ -212,6 +225,13 @@ export function runHealth(
     };
   }
 
+  if (run.status === 'queued') {
+    const expired = isClaimExpired(run, now, limits.staleMinutes);
+    return { health: expired ? 'claim_expired' : 'awaiting_claim',
+      reasons: expired ? ['排队运行超过认领期限，尚未开始执行。'] : [],
+      resumable: false, needsConfirmation: false };
+  }
+
   const lastSignal = run.manualAliveAt && (!run.lastHeartbeatAt || run.manualAliveAt > run.lastHeartbeatAt)
     ? run.manualAliveAt : run.lastHeartbeatAt;
   if (run.staleDetectedAt && (!lastSignal || run.staleDetectedAt >= lastSignal)) {
@@ -237,7 +257,7 @@ export function runHealth(
 
   const ageMinutes = (now.getTime() - runTimeoutBase(run)) / MINUTE_MS;
   if (Number.isFinite(ageMinutes) && ageMinutes > limits.timeoutMinutes) {
-    reasons.push(`距开始或最近一次人工确认已过 ${Math.round(ageMinutes)} 分钟，超过配置的运行上限 ${limits.timeoutMinutes} 分钟。`);
+    reasons.push(`距认领（旧记录为开始）或最近一次人工确认已过 ${Math.round(ageMinutes)} 分钟，超过配置的运行上限 ${limits.timeoutMinutes} 分钟。`);
     return { health: 'timeout', reasons, resumable: false, needsConfirmation: false };
   }
 
@@ -250,6 +270,8 @@ export function runHealth(
 
 export const HEALTH_LABELS: Record<RunHealth, string> = {
   normal: '运行中',
+  awaiting_claim: '等待认领',
+  claim_expired: '认领已过期',
   timeout: '已超时',
   suspected_stale: '疑似失联',
   interrupted: '已中断',

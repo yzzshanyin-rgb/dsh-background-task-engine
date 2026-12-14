@@ -68,10 +68,12 @@ export declare function failedSteps(steps: RunStepRecord[]): RunStepRecord[];
  * are derived on read and never persisted as the run's status, because "the
  * heartbeat stopped" is not the same fact as "the work stopped".
  */
-export type RunHealth = 'normal' | 'timeout' | 'suspected_stale' | 'interrupted' | 'awaiting_confirmation' | 'blocked' | 'finished';
+export type RunHealth = 'normal' | 'awaiting_claim' | 'claim_expired' | 'timeout' | 'suspected_stale' | 'interrupted' | 'awaiting_confirmation' | 'blocked' | 'finished';
 export interface RunHealthInput {
     status: RunStatus;
     startedAt: string;
+    updatedAt?: string;
+    claimedAt?: string;
     lastHeartbeatAt?: string;
     manualAliveAt?: string;
     leaseExpiresAt?: string;
@@ -87,7 +89,9 @@ export interface RunHealthResult {
     /** True when resuming would repeat work that may already have taken effect. */
     needsConfirmation: boolean;
 }
-export declare function runTimeoutBase(run: Pick<RunHealthInput, 'startedAt' | 'manualAliveAt'>): number;
+export declare function runTimeoutBase(run: Pick<RunHealthInput, 'startedAt' | 'claimedAt' | 'manualAliveAt'>): number;
+/** Queue expiry is not lost executor contact: nothing has been claimed yet. */
+export declare function isClaimExpired(run: RunHealthInput, now: Date, staleMinutes: number): boolean;
 export declare function runHealth(run: RunHealthInput, now: Date, limits: {
     timeoutMinutes: number;
     staleMinutes: number;

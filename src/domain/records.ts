@@ -111,6 +111,8 @@ export const scheduleRefSchema = z.object({
   lastError: z.string().max(2000).optional(),
   /** Wall clock the next occurrence is expected at, when the host reports one. */
   nextRunAt: timestampSchema.optional(),
+  /** After reactivating a paused managed rule, do not accept earlier deliveries. */
+  acceptOccurrencesFrom: timestampSchema.optional(),
   /** IANA zone the timing was authored in; the host keeps it per timing kind. */
   timeZone: z.string().max(64).optional(),
 });
@@ -131,6 +133,8 @@ export const taskRecordSchema = z.object({
   ownerSessionId: z.string().min(1).max(128),
   steps: z.array(stepDefinitionSchema).min(1).max(10),
   scheduleRef: scheduleRefSchema.optional(),
+  /** Durable, task-scoped evidence; schedule operation history can be pruned. */
+  retiredScheduleIds: z.array(z.string().min(1).max(128)).optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   schemaVersion: z.number().int().min(0),
@@ -232,6 +236,8 @@ export const runRecordSchema = z.object({
     acknowledgedAt: timestampSchema,
   }).optional(),
   resumesRunId: idSchema.optional(),
+  /** Compact recovery receipt retained on the source when a successor ages out. */
+  recoveryCheckpoint: z.object({ runId: idSchema, claimed: z.boolean() }).optional(),
   /** Version of a recovery plan confirmed on the task board. */
   boardRecoveryPreview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   templateSnapshot: templateSnapshotSchema,

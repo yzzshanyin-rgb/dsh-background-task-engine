@@ -278,6 +278,10 @@ export declare class TaskService {
                 acknowledgedAt: string;
             } | undefined;
             resumesRunId?: string | undefined;
+            recoveryCheckpoint?: {
+                runId: string;
+                claimed: boolean;
+            } | undefined;
             boardRecoveryPreview?: string | undefined;
             lastHeartbeatAt?: string | undefined;
             leaseExpiresAt?: string | undefined;
@@ -362,6 +366,10 @@ export declare class TaskService {
                     acknowledgedAt: string;
                 } | undefined;
                 resumesRunId?: string | undefined;
+                recoveryCheckpoint?: {
+                    runId: string;
+                    claimed: boolean;
+                } | undefined;
                 boardRecoveryPreview?: string | undefined;
                 lastHeartbeatAt?: string | undefined;
                 leaseExpiresAt?: string | undefined;
@@ -448,6 +456,10 @@ export declare class TaskService {
                     acknowledgedAt: string;
                 } | undefined;
                 resumesRunId?: string | undefined;
+                recoveryCheckpoint?: {
+                    runId: string;
+                    claimed: boolean;
+                } | undefined;
                 boardRecoveryPreview?: string | undefined;
                 lastHeartbeatAt?: string | undefined;
                 leaseExpiresAt?: string | undefined;

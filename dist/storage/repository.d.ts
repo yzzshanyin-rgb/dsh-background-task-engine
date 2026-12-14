@@ -75,6 +75,8 @@ export declare class Repository {
     listActiveRunsByTask(taskId: string): ActiveRunRecord[];
     insertRun(run: RunRecord): Promise<void>;
     acknowledgeRunAttention(run: RunRecord, reason: 'failed' | 'interrupted'): Promise<void>;
+    /** Preserve the receipt without changing the source's execution history or liveness. */
+    checkpointRecovery(sourceId: string, runId: string, claimed: boolean): Promise<void>;
     mutateRun(runId: string, mutate: (current: RunRecord) => RunRecord): Promise<RunRecord>;
     getStep(runId: string, stepId: string): RunStepRecord | undefined;
     countStepsForRuns(runIds: ReadonlySet<string>): number;

@@ -189,7 +189,7 @@ export function registerUiRoutes(
       { path: `${ROUTE_PREFIX}/diagnostics`, handler: centerRead(engine, (active, session) => boardDiagnostics(active, session), false) },
       { path: `${ROUTE_PREFIX}/task-edit`, handler: centerRead(engine, (active, session, q) => {
         const task = active.repository.requireOwnedTask(requireParam(q.get('taskId'), 'taskId'), session)
-        const { boardCreation: _receipt, ownerSessionId: _owner, ...definition } = task
+        const { boardCreation: _receipt, ownerSessionId: _owner, retiredScheduleIds: _retired, ...definition } = task
         return { task: definition, stepLimit: active.config.maxStepsPerTask.get(), scheduleAvailable: active.scheduleAdapter.available }
       }) },
       { path: `${ROUTE_PREFIX}/task-create`, handler: centerWrite(engine, admitWrite, async (active, session, body) => {
@@ -446,9 +446,10 @@ function runRoute(engine: () => TaskEngine) {
       await active.waitReady()
       const run = active.repository.requireOwnedRun(runId, session)
       const steps = await active.runService.stepsOf(runId)
+      const resumePreview = active.runService.recoveryPreview(session, runId)
       return {
         boardRefreshSeconds: active.config.boardRefreshSeconds.get(),
-        run: summarizeRun(active, run, new Date()),
+        run: { ...summarizeRun(active, run, new Date()), resumable: resumePreview?.canResume === true },
         steps: steps
           .slice()
           .sort((a, b) => a.order - b.order)
@@ -460,7 +461,7 @@ function runRoute(engine: () => TaskEngine) {
           .map(item => ({ runId: item.runId, status: item.status })),
         recovery: run.recoveryConfirmation ? { ...run.recoveryConfirmation,
           confirmationNote: boardText(run.recoveryConfirmation.confirmationNote) } : null,
-        resumePreview: active.runService.recoveryPreview(session, runId),
+        resumePreview,
         livenessPreview: active.runService.livenessPreview(run) ?? null,
       }
     })
