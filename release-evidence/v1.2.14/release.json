@@ -1,1 +1,6 @@
-{"version":"1.2.14","status":"candidate"}
+{
+  "version": "1.2.14",
+  "status": "published",
+  "commit": "add51e71e257ea380cd6e7a6622b4ce119bc2695",
+  "releasedOn": "2026-12-14"
+}

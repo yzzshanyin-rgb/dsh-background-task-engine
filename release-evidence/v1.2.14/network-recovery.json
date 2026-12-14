@@ -1,0 +1,11 @@
+{
+  "due": "2026-12-14T02:18:31.306Z",
+  "failedConnections": 6,
+  "deliveries": 1,
+  "runs": 0,
+  "successes": 0,
+  "received": 1,
+  "recovery": "explicit-replay",
+  "finishedAt": "2026-12-14T02:19:05.575Z",
+  "successesAfterRecovery": 1
+}

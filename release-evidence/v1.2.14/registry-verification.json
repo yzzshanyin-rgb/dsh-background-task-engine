@@ -1,0 +1,20 @@
+{
+  "version": "1.2.14",
+  "integrity": "sha512-B3H+8bSSwREH0VG23o4c5m7wT2ox0C/iDdwvv/6pzvNTkL5omgYxKD2j7FzH5+QmjG75hN+nzJlUQpnDvlXeLg==",
+  "verifiedAt": "2026-12-14T02:42:24.145Z",
+  "install": {
+    "installed": "1.2.14",
+    "dsh": "0.3.0-rc.1",
+    "storage": true,
+    "boardTaskCreated": true,
+    "duplicateRequestReused": true,
+    "otherSessionHidden": true,
+    "crossOriginDenied": true
+  },
+  "catalog": {
+    "index": "https://awesome-dsh-plugin.com/plugins.json",
+    "version": "1.2.13",
+    "npm": "dsh-background-task-engine",
+    "checkedAt": "2026-12-14T02:42:17.401Z"
+  }
+}

@@ -1,0 +1,509 @@
+{
+  "version": "1.2.14",
+  "commit": "add51e71e257ea380cd6e7a6622b4ce119bc2695",
+  "dshVersion": "0.3.0-rc.1",
+  "nodeVersion": "24.22.3",
+  "verifiedAt": "2026-12-14T02:34:52.140Z",
+  "profile": "isolated",
+  "execution": "model-agent",
+  "manual": {
+    "runId": "run_8v3yht70t4y3zp0qwmj0",
+    "claimedAt": "2026-12-14T02:11:46.867Z",
+    "finishedAt": "2026-12-14T02:11:49.343Z",
+    "status": "succeeded",
+    "steps": [
+      {
+        "stepId": "stp_sa7brgjagp0h9g8p",
+        "startedAt": "2026-12-14T02:11:47.669Z",
+        "finishedAt": "2026-12-14T02:11:48.546Z",
+        "status": "completed"
+      }
+    ]
+  },
+  "occurrences": [
+    {
+      "runId": "run_jswkszr7vxv7hbz8t03f",
+      "claimedAt": "2026-12-14T02:12:48.099Z",
+      "finishedAt": "2026-12-14T02:12:51.335Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:12:49.143Z",
+          "finishedAt": "2026-12-14T02:12:50.556Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:12:46.202Z",
+      "deliveredAt": "2026-12-14T02:12:46.219Z",
+      "receivedAt": "2026-12-14T02:12:46.233Z",
+      "replayRunId": "run_jswkszr7vxv7hbz8t03f",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_wt1dgkznsya9jyzqncdz",
+      "claimedAt": "2026-12-14T02:13:47.616Z",
+      "finishedAt": "2026-12-14T02:13:50.731Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:13:48.999Z",
+          "finishedAt": "2026-12-14T02:13:49.883Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:13:46.202Z",
+      "deliveredAt": "2026-12-14T02:13:46.219Z",
+      "receivedAt": "2026-12-14T02:13:46.229Z",
+      "replayRunId": "run_wt1dgkznsya9jyzqncdz",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_b44346fh74t5my5e1r38",
+      "claimedAt": "2026-12-14T02:14:48.361Z",
+      "finishedAt": "2026-12-14T02:14:51.516Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:14:49.651Z",
+          "finishedAt": "2026-12-14T02:14:50.481Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:14:46.202Z",
+      "deliveredAt": "2026-12-14T02:14:46.218Z",
+      "receivedAt": "2026-12-14T02:14:46.229Z",
+      "replayRunId": "run_b44346fh74t5my5e1r38",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_hxzmsqern13ny8yn8mdf",
+      "claimedAt": "2026-12-14T02:15:01.905Z",
+      "finishedAt": "2026-12-14T02:15:05.673Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_x3nfpxna951kndfe",
+          "startedAt": "2026-12-14T02:15:02.893Z",
+          "finishedAt": "2026-12-14T02:15:04.285Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-28b325a9-e328-4681-94a7-da78d6000cd0",
+      "occurrenceKey": "2026-12-14T02:15:00.000Z",
+      "deliveredAt": "2026-12-14T02:15:00.016Z",
+      "receivedAt": "2026-12-14T02:15:00.026Z",
+      "replayRunId": "run_hxzmsqern13ny8yn8mdf",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_ab1ccyfy1y5mmy5ff56v",
+      "claimedAt": "2026-12-14T02:15:48.339Z",
+      "finishedAt": "2026-12-14T02:15:51.478Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:15:49.243Z",
+          "finishedAt": "2026-12-14T02:15:50.555Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:15:46.202Z",
+      "deliveredAt": "2026-12-14T02:15:46.218Z",
+      "receivedAt": "2026-12-14T02:15:46.228Z",
+      "replayRunId": "run_ab1ccyfy1y5mmy5ff56v",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_k7gsqseam5xw83qwcyhe",
+      "claimedAt": "2026-12-14T02:16:48.345Z",
+      "finishedAt": "2026-12-14T02:16:50.989Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:16:49.195Z",
+          "finishedAt": "2026-12-14T02:16:50.133Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:16:46.202Z",
+      "deliveredAt": "2026-12-14T02:16:46.218Z",
+      "receivedAt": "2026-12-14T02:16:46.228Z",
+      "replayRunId": "run_k7gsqseam5xw83qwcyhe",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_sfd46nhcenajd9h6kcdp",
+      "claimedAt": "2026-12-14T02:17:48.057Z",
+      "finishedAt": "2026-12-14T02:17:51.225Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:17:49.010Z",
+          "finishedAt": "2026-12-14T02:17:49.915Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:17:46.202Z",
+      "deliveredAt": "2026-12-14T02:17:46.215Z",
+      "receivedAt": "2026-12-14T02:17:46.226Z",
+      "replayRunId": "run_sfd46nhcenajd9h6kcdp",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_v6ybp05nwkqmngd7rp03",
+      "claimedAt": "2026-12-14T02:18:49.017Z",
+      "finishedAt": "2026-12-14T02:18:52.158Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:18:50.048Z",
+          "finishedAt": "2026-12-14T02:18:51.219Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:18:46.202Z",
+      "deliveredAt": "2026-12-14T02:18:46.217Z",
+      "receivedAt": "2026-12-14T02:18:46.226Z",
+      "replayRunId": "run_v6ybp05nwkqmngd7rp03",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_y3xv2md109q4903g1c06",
+      "claimedAt": "2026-12-14T02:19:49.503Z",
+      "finishedAt": "2026-12-14T02:19:52.735Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:19:50.614Z",
+          "finishedAt": "2026-12-14T02:19:51.692Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:19:46.202Z",
+      "deliveredAt": "2026-12-14T02:19:46.217Z",
+      "receivedAt": "2026-12-14T02:19:46.227Z",
+      "replayRunId": "run_y3xv2md109q4903g1c06",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_6pt3np2fdcyx6wfksp98",
+      "claimedAt": "2026-12-14T02:20:47.631Z",
+      "finishedAt": "2026-12-14T02:20:50.943Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:20:48.754Z",
+          "finishedAt": "2026-12-14T02:20:49.852Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:20:46.202Z",
+      "deliveredAt": "2026-12-14T02:20:46.215Z",
+      "receivedAt": "2026-12-14T02:20:46.225Z",
+      "replayRunId": "run_6pt3np2fdcyx6wfksp98",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_56recztrzmx4zr1j3hvg",
+      "claimedAt": "2026-12-14T02:21:47.322Z",
+      "finishedAt": "2026-12-14T02:21:50.242Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:21:48.427Z",
+          "finishedAt": "2026-12-14T02:21:49.307Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:21:46.202Z",
+      "deliveredAt": "2026-12-14T02:21:46.217Z",
+      "receivedAt": "2026-12-14T02:21:46.228Z",
+      "replayRunId": "run_56recztrzmx4zr1j3hvg",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_8vdkret0b9d8ft4hpcyk",
+      "claimedAt": "2026-12-14T02:22:47.425Z",
+      "finishedAt": "2026-12-14T02:22:50.555Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:22:48.432Z",
+          "finishedAt": "2026-12-14T02:22:49.448Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:22:46.202Z",
+      "deliveredAt": "2026-12-14T02:22:46.221Z",
+      "receivedAt": "2026-12-14T02:22:46.232Z",
+      "replayRunId": "run_8vdkret0b9d8ft4hpcyk",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_077xjfpsm9r498ftn34b",
+      "claimedAt": "2026-12-14T02:23:47.641Z",
+      "finishedAt": "2026-12-14T02:23:50.690Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:23:48.640Z",
+          "finishedAt": "2026-12-14T02:23:49.576Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:23:46.202Z",
+      "deliveredAt": "2026-12-14T02:23:46.218Z",
+      "receivedAt": "2026-12-14T02:23:46.228Z",
+      "replayRunId": "run_077xjfpsm9r498ftn34b",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_tf859mc729yyhdpbd82e",
+      "claimedAt": "2026-12-14T02:24:48.117Z",
+      "finishedAt": "2026-12-14T02:24:51.357Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:24:49.341Z",
+          "finishedAt": "2026-12-14T02:24:50.231Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:24:46.202Z",
+      "deliveredAt": "2026-12-14T02:24:46.217Z",
+      "receivedAt": "2026-12-14T02:24:46.227Z",
+      "replayRunId": "run_tf859mc729yyhdpbd82e",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_bs6vfmqyqzdjynd87jpw",
+      "claimedAt": "2026-12-14T02:25:47.703Z",
+      "finishedAt": "2026-12-14T02:25:51.061Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:25:48.842Z",
+          "finishedAt": "2026-12-14T02:25:49.776Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:25:46.202Z",
+      "deliveredAt": "2026-12-14T02:25:46.218Z",
+      "receivedAt": "2026-12-14T02:25:46.229Z",
+      "replayRunId": "run_bs6vfmqyqzdjynd87jpw",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_9vxzhpg0n26jth2rr0kt",
+      "claimedAt": "2026-12-14T02:26:47.931Z",
+      "finishedAt": "2026-12-14T02:26:51.301Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:26:49.053Z",
+          "finishedAt": "2026-12-14T02:26:50.306Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:26:46.202Z",
+      "deliveredAt": "2026-12-14T02:26:46.220Z",
+      "receivedAt": "2026-12-14T02:26:46.230Z",
+      "replayRunId": "run_9vxzhpg0n26jth2rr0kt",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_j5qn4vaazee5y5ftqs1v",
+      "claimedAt": "2026-12-14T02:27:47.767Z",
+      "finishedAt": "2026-12-14T02:27:51.318Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:27:49.279Z",
+          "finishedAt": "2026-12-14T02:27:50.318Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:27:46.202Z",
+      "deliveredAt": "2026-12-14T02:27:46.218Z",
+      "receivedAt": "2026-12-14T02:27:46.228Z",
+      "replayRunId": "run_j5qn4vaazee5y5ftqs1v",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_ybawg1xvvhtebgqd7thh",
+      "claimedAt": "2026-12-14T02:28:47.692Z",
+      "finishedAt": "2026-12-14T02:28:50.983Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:28:48.835Z",
+          "finishedAt": "2026-12-14T02:28:50.067Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:28:46.202Z",
+      "deliveredAt": "2026-12-14T02:28:46.218Z",
+      "receivedAt": "2026-12-14T02:28:46.228Z",
+      "replayRunId": "run_ybawg1xvvhtebgqd7thh",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_7c40457k1hfh70hvz5zh",
+      "claimedAt": "2026-12-14T02:29:47.791Z",
+      "finishedAt": "2026-12-14T02:29:50.882Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:29:48.897Z",
+          "finishedAt": "2026-12-14T02:29:49.959Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:29:46.202Z",
+      "deliveredAt": "2026-12-14T02:29:46.217Z",
+      "receivedAt": "2026-12-14T02:29:46.227Z",
+      "replayRunId": "run_7c40457k1hfh70hvz5zh",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_sc0c5egdem1017d0t6ct",
+      "claimedAt": "2026-12-14T02:30:47.552Z",
+      "finishedAt": "2026-12-14T02:30:50.853Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:30:48.746Z",
+          "finishedAt": "2026-12-14T02:30:49.829Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:30:46.202Z",
+      "deliveredAt": "2026-12-14T02:30:46.216Z",
+      "receivedAt": "2026-12-14T02:30:46.227Z",
+      "replayRunId": "run_sc0c5egdem1017d0t6ct",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_zdrjabb8f45cwzwkg7ge",
+      "claimedAt": "2026-12-14T02:31:48.257Z",
+      "finishedAt": "2026-12-14T02:31:52.338Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:31:49.465Z",
+          "finishedAt": "2026-12-14T02:31:50.932Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:31:46.202Z",
+      "deliveredAt": "2026-12-14T02:31:46.216Z",
+      "receivedAt": "2026-12-14T02:31:46.227Z",
+      "replayRunId": "run_zdrjabb8f45cwzwkg7ge",
+      "deduplicated": true,
+      "extraExecutions": 0
+    },
+    {
+      "runId": "run_ga1kxd4cpj8cvxq8rhrg",
+      "claimedAt": "2026-12-14T02:34:05.991Z",
+      "finishedAt": "2026-12-14T02:34:09.428Z",
+      "status": "succeeded",
+      "steps": [
+        {
+          "stepId": "stp_sa7brgjagp0h9g8p",
+          "startedAt": "2026-12-14T02:34:07.264Z",
+          "finishedAt": "2026-12-14T02:34:08.247Z",
+          "status": "completed"
+        }
+      ],
+      "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+      "occurrenceKey": "2026-12-14T02:34:04.459Z",
+      "deliveredAt": "2026-12-14T02:34:04.477Z",
+      "receivedAt": "2026-12-14T02:34:04.490Z",
+      "replayRunId": "run_ga1kxd4cpj8cvxq8rhrg",
+      "deduplicated": true,
+      "extraExecutions": 0
+    }
+  ],
+  "paused": {
+    "scheduleId": "schedule-3007b28a-d9b6-4c34-9244-8189f5b56709",
+    "expectedAt": "2026-12-14T02:32:46.202Z",
+    "checkedAt": "2026-12-14T02:32:58.205Z",
+    "deliveries": 0
+  },
+  "agentUnavailable": {
+    "scheduleId": "schedule-651547ad-aeb2-4004-b61c-3c5fca2edbaf",
+    "stage": "unknown",
+    "checkedAt": "2026-12-14T02:15:43.672Z",
+    "finishedAt": null
+  },
+  "restart": {
+    "stoppedAt": "2026-12-14T02:32:58.302Z",
+    "restartedAt": "2026-12-14T02:33:03.368Z",
+    "runId": "run_ga1kxd4cpj8cvxq8rhrg"
+  },
+  "timeZone": {
+    "name": "America/Los_Angeles",
+    "expectedAt": "2026-12-14T02:15:00.000Z",
+    "runId": "run_hxzmsqern13ny8yn8mdf"
+  }
+}
