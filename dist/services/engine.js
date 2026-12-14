@@ -263,6 +263,8 @@ export class TaskEngine {
                 return issue.ownerSessionId === sessionId;
             const run = issue.runId === undefined ? undefined : repo.getRun(issue.runId);
             const task = issue.taskId === undefined ? undefined : repo.getTask(issue.taskId);
+            if (run && repo.getTask(run.taskId)?.ownerSessionId !== run.taskOwnerSessionId)
+                return false;
             return (run?.taskOwnerSessionId ?? task?.ownerSessionId) === sessionId;
         });
         const runs = repo.listRunsByOwner(sessionId);

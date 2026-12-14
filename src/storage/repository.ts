@@ -62,7 +62,7 @@ export class Repository {
   readonly meta: KvTableLike<GlobalState>;
 
   constructor(
-    private readonly domain: DomainLike,
+    readonly domain: DomainLike,
     private readonly now: () => Date,
   ) {
     this.tasks = domain.table<TaskRecord>(TABLES.tasks);

@@ -1,10 +1,3 @@
-/**
- * Task template service: create / list / get / update / archive and the
- * Schedule linkage (PRD 4.2, 5.1, FR-001, FR-002, FR-003).
- *
- * All persistence goes through Repository; all state changes are audited; every
- * entry point takes the caller SessionId and verifies ownership first.
- */
 import { z } from 'zod';
 import type { EngineConfig } from '../config.js';
 import { type RunRecord, type ScheduleRef, type TaskRecord, type TaskStatus } from '../domain/records.js';

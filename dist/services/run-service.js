@@ -1,3 +1,5 @@
+import { occurrenceIdentity, sameCanonicalOccurrence, PREFIX, parseInstant, looksLikeTime } from '../utils/occurrence.js';
+import { inspectOccurrences, identity, original } from '../storage/occurrences.js';
 /**
  * Run lifecycle: creation, heartbeats, step reports, finishing, recovery.
  *
@@ -37,6 +39,7 @@ export class RunService {
     lock = new KeyedMutex();
     scanCursors = new Map();
     lastScans = new Map();
+    occurrences;
     conflictedKeys = new Set();
     constructor(repo, config, audit, now, ownerLock = new KeyedMutex(), engineInstanceId, executorLiveness) {
         this.repo = repo;
@@ -66,8 +69,8 @@ export class RunService {
         }
         if ((trigger.taskId && input.taskId && trigger.taskId !== input.taskId)
             || (trigger.scheduleId && input.scheduleId && trigger.scheduleId !== input.scheduleId)
-            || (trigger.occurrenceKey && input.occurrenceKey && trigger.occurrenceKey !== input.occurrenceKey)
-            || (trigger.scheduleId && input.triggerType === 'manual')) {
+            || (trigger.occurrenceKey && input.occurrenceKey && !sameCanonicalOccurrence(trigger.occurrenceKey, input.occurrenceKey))
+            || ((trigger.scheduleId || input.scheduleId) && input.triggerType === 'manual')) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '显式触发参数与定时投递原文不一致。');
         }
         const scheduleId = trigger.scheduleId ?? input.scheduleId;
@@ -76,20 +79,38 @@ export class RunService {
         if (triggerType === 'schedule' && (!scheduleId || !occurrenceKey)) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '定时运行必须提供规则 ID 和本次触发标识。批量消息需指定对应任务。');
         }
-        const idempotencyKey = input.board
-            ? BOARD_START_KEY + input.board.requestId
-            : this.idempotencyKeyFor({ scheduleId, occurrenceKey, manualRunId: input.manualRunId, idempotencyKey: input.idempotencyKey });
-        if (!input.board && (idempotencyKey?.startsWith(BOARD_RECOVERY_KEY) || idempotencyKey?.startsWith(BOARD_START_KEY))) {
-            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该幂等键前缀保留给看板恢复。');
+        if (triggerType === 'schedule' && occurrenceKey && looksLikeTime(occurrenceKey) && !parseInstant(occurrenceKey)) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '定时触发时间格式无效，请提供带时区的有效时间。');
+        }
+        const idempotencyKey = triggerType === 'schedule'
+            ? occurrenceIdentity(input.sessionId, taskId, scheduleId, occurrenceKey)
+            : input.board ? BOARD_START_KEY + input.board.requestId
+                : this.idempotencyKeyFor(input);
+        if (!input.board && triggerType !== 'schedule' && (idempotencyKey?.startsWith(PREFIX)
+            || idempotencyKey?.startsWith(BOARD_RECOVERY_KEY) || idempotencyKey?.startsWith(BOARD_START_KEY))) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该幂等键前缀已保留。');
         }
         // Check and reserve capacity across every task owned by this session.
         return this.ownerLock.runExclusive(input.sessionId, async () => {
+            const currentTask = this.repo.requireOwnedTask(taskId, input.sessionId);
+            const key = idempotencyKey;
+            if (triggerType === 'schedule') {
+                const index = this.occurrences;
+                const id = index.byKey.get(key);
+                const match = id && this.repo.getRun(id);
+                if (index.conflicts.has(key) || (id && (!match || identity(match) !== key || index.unsafe.has(id)))) {
+                    throw this.scheduleConflict();
+                }
+                if (match)
+                    return { run: { ...match, executionToken: undefined }, steps: this.repo.listSteps(match.runId), deduplicated: true };
+                if (index.frozen.has(taskId))
+                    throw this.scheduleConflict();
+            }
             await this.opportunisticScan(input.sessionId);
             await this.expireQueuedRuns(input.sessionId);
-            const currentTask = this.repo.requireOwnedTask(taskId, input.sessionId);
             const existing = await this.findIdempotentRun(currentTask, idempotencyKey);
             if (existing !== undefined) {
-                return { run: existing, steps: this.repo.listSteps(existing.runId), deduplicated: true };
+                return { run: { ...existing, executionToken: undefined }, steps: this.repo.listSteps(existing.runId), deduplicated: true };
             }
             if (input.board) {
                 if (currentTask.revision !== input.board.expectedRevision) {
@@ -168,7 +189,16 @@ export class RunService {
                 executionGeneration: 1,
                 needsUserConfirmation: false,
             };
-            await this.persistCreation(run, steps);
+            try {
+                await this.persistCreation(run, steps);
+            }
+            catch (error) {
+                if (triggerType === 'schedule')
+                    this.occurrences.conflicts.add(key);
+                throw error;
+            }
+            if (triggerType === 'schedule')
+                this.occurrences.byKey.set(key, runId);
             this.audit.record({
                 name: 'task.run.started',
                 taskId: run.taskId,
@@ -723,8 +753,11 @@ export class RunService {
     }
     /** Repair derived rows once storage is open and before callers can start runs. */
     async recoverCreations() {
+        this.occurrences = inspectOccurrences(this.repo.domain);
         const groups = new Map();
         for (const run of this.repo.listRuns()) {
+            if (this.occurrences.unsafe.has(run.runId))
+                continue;
             await this.repairRunIndexes(run);
             if (!run.idempotencyKey)
                 continue;
@@ -734,6 +767,10 @@ export class RunService {
             groups.set(key, group);
         }
         for (const [key, row] of [...this.repo.idempotency.entries()]) {
+            if (this.occurrences.unsafeRows.has(key)) {
+                groups.delete(key);
+                continue;
+            }
             if (key !== idempotencyKeyOf(row.taskId, row.idempotencyKey))
                 continue;
             await this.recoverIdempotency(row.taskId, row.idempotencyKey, groups.get(key) ?? []);
@@ -743,6 +780,7 @@ export class RunService {
             const run = group[0];
             await this.recoverIdempotency(run.taskId, run.idempotencyKey, group);
         }
+        this.occurrences = inspectOccurrences(this.repo.domain);
         for (const [key] of [...this.repo.activeRuns.entries()]) {
             if (this.repo.getRun(key) === undefined)
                 await this.repo.activeRuns.delete(key);
@@ -752,6 +790,9 @@ export class RunService {
             if (run === undefined || key !== runIndexKey(run.taskId, run.startedAt, run.runId))
                 await this.repo.runIndex.delete(key);
         }
+    }
+    scheduleConflict() {
+        return new TaskEngineError('TASK_STORAGE_ERROR', '定时记录存在冲突，请人工核对。', { retryable: false });
     }
     async repairRunIndexes(run) {
         if (occupiesSlot(run.status))
@@ -774,7 +815,8 @@ export class RunService {
         }
         if (run === undefined) {
             if (existing?.state === 'reserved' && existing.runId !== undefined) {
-                const steps = this.repo.listSteps(existing.runId);
+                const orphanKeys = this.occurrences.orphanSteps.get(existing.runId);
+                const steps = orphanKeys ? orphanKeys.map(k => this.repo.steps.get(k)) : [];
                 const sourceId = key.startsWith(BOARD_RECOVERY_KEY) ? key.slice(BOARD_RECOVERY_KEY.length, key.lastIndexOf(':')) : undefined;
                 const isCreationStep = (step) => {
                     if (step.taskId !== taskId || step.runId !== existing.runId)
@@ -789,7 +831,7 @@ export class RunService {
                     this.conflictedKeys.add(idempotencyKeyOf(taskId, key));
                     return undefined;
                 }
-                await this.repo.deleteSteps(existing.runId);
+                await this.repo.deleteSteps(existing.runId, orphanKeys ?? []);
             }
             if (existing !== undefined)
                 await this.repo.releaseIdempotency(taskId, key);
@@ -1183,11 +1225,6 @@ export class RunService {
     // Internals
     // -------------------------------------------------------------------------
     idempotencyKeyFor(input) {
-        if (input.scheduleId !== undefined && input.scheduleId !== '' && input.occurrenceKey) {
-            const key = `schedule:${input.scheduleId}:${input.occurrenceKey}`;
-            // Retain existing keys when they fit and avoid truncation collisions for long host IDs.
-            return key.length <= 300 ? key : 'schedule:sha256:' + createHash('sha256').update(key).digest('hex');
-        }
         if (input.idempotencyKey !== undefined && input.idempotencyKey !== '')
             return input.idempotencyKey.slice(0, 300);
         if (input.manualRunId !== undefined && input.manualRunId !== '')
@@ -1237,7 +1274,7 @@ export class RunService {
         const storageKey = idempotencyKeyOf(task.taskId, key);
         const assertNoConflict = () => {
             if (this.conflictedKeys.has(storageKey)) {
-                throw new TaskEngineError('TASK_STORAGE_ERROR', '此触发键关联的运行记录存在冲突，请检查引擎完整性诊断后再试。');
+                throw new TaskEngineError('TASK_STORAGE_ERROR', '此触发键关联的运行记录存在冲突，请检查引擎完整性诊断后再试。', { retryable: false });
             }
         };
         assertNoConflict();
@@ -1276,7 +1313,9 @@ export class RunService {
                 await this.repo.commitIdempotency(run.taskId, run.idempotencyKey, run.runId);
         }
         catch (error) {
-            await this.rollbackCreation(run);
+            // An uncertain scheduled write must survive until startup inspection.
+            if (!original(run))
+                await this.rollbackCreation(run);
             throw error;
         }
     }

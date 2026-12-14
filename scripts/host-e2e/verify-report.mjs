@@ -1,9 +1,10 @@
+import { compareTimes, parseInstant, occurrenceIdentity } from '../../dist/utils/occurrence.js'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 
 const version = z.string().regex(/^v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/)
-const instant = z.iso.datetime({ offset: true })
+const instant = z.iso.datetime({ offset: true }).refine(value => !!parseInstant(value))
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{4,100}$/)
 const completed = z.strictObject({
   runId: identifier,
@@ -38,7 +39,7 @@ const schema = z.strictObject({
 })
 
 function ordered(...times) {
-  return times.every((time, index) => index === 0 || Date.parse(times[index - 1]) <= Date.parse(time))
+  return times.every((time, index) => index === 0 || compareTimes(times[index - 1], time) <= 0)
 }
 
 export function verifyReport(value, { expectedVersion, commit }) {
@@ -64,7 +65,7 @@ export function verifyReport(value, { expectedVersion, commit }) {
     }
     if (!ordered(run.finishedAt, report.verifiedAt)) throw new Error('验收时间早于终态')
     if ('scheduleId' in run) {
-      const key = run.scheduleId + '/' + new Date(run.occurrenceKey).toISOString()
+      const key = occurrenceIdentity('report','report',run.scheduleId,run.occurrenceKey)
       if (triggerKeys.has(key) || run.replayRunId !== run.runId
         || !ordered(run.occurrenceKey, run.receivedAt, run.claimedAt)
         || !ordered(run.occurrenceKey, run.deliveredAt, report.verifiedAt)) {
@@ -81,7 +82,7 @@ export function verifyReport(value, { expectedVersion, commit }) {
   }
   const zoned = report.occurrences.find(run => run.runId === report.timeZone.runId)
   new Intl.DateTimeFormat('en', { timeZone: report.timeZone.name })
-  if (!zoned || Date.parse(zoned.occurrenceKey) !== Date.parse(report.timeZone.expectedAt)) {
+  if (!zoned || compareTimes(zoned.occurrenceKey, report.timeZone.expectedAt) !== 0) {
     throw new Error('时区场景缺少与计划时间一致的实际投递')
   }
   return { version: expectedVersion, commit, dshVersion: report.dshVersion,

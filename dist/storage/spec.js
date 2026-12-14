@@ -1,12 +1,4 @@
-/**
- * Domain declaration and schema migrations.
- *
- * The storage domain has no transaction log and no automatic migration runner:
- * `compatibleVersions` only relaxes reading. Everything a new version needs is
- * therefore done by explicit, repeatable migrations that record themselves in
- * the ledger before the next one runs, and that leave rows untouched when they
- * are already at the target shape.
- */
+import { inspectOccurrences } from './occurrences.js';
 import { DOMAIN_NAME, SCHEMA_VERSION, TABLES, globalStateSchema, activeRunRecordSchema, boardRunRequestSchema, engineInstanceSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, scheduleTestSchema, stepKey, taskRecordSchema, } from '../domain/records.js';
 import { inspectSnapshotSteps, isTerminalRun, occupiesSlot } from '../domain/state.js';
 /** The host rejects unit and table names that are not `snake_case`. */
@@ -151,7 +143,8 @@ const v2Liveness = {
 const v2Indexes = {
     id: 'v2-build-indexes',
     description: '从运行记录重建幂等表、活动运行索引与按任务运行索引',
-    apply: async ({ table }) => {
+    apply: async ({ table, domain }) => {
+        const protectedKeys = inspectOccurrences(domain).unsafeRows;
         const runs = table(TABLES.runs);
         const idempotency = table(TABLES.idempotency);
         const active = table(TABLES.activeRuns);
@@ -192,11 +185,11 @@ const v2Indexes = {
             });
         }
         for (const key of [...idempotency.keys()]) {
-            if (!wantedIdempotency.has(key))
+            if (!protectedKeys.has(key) && !wantedIdempotency.has(key))
                 await idempotency.delete(key);
         }
         for (const [key, fact] of wantedIdempotency) {
-            if (conflictingKeys.has(key))
+            if (protectedKeys.has(key) || conflictingKeys.has(key))
                 continue;
             const row = idempotencyRecordSchema.parse({
                 taskId: fact.taskId,
@@ -265,7 +258,7 @@ export function verifyIntegrity(domain) {
     const active = domain.table(TABLES.activeRuns);
     const index = domain.table(TABLES.runIndex);
     const idempotency = domain.table(TABLES.idempotency);
-    const issues = [];
+    const issues = inspectOccurrences(domain).issues;
     const runIds = new Set();
     const firstRunByKey = new Map();
     // One pass over the step table, bucketed by run: the run loop below must not

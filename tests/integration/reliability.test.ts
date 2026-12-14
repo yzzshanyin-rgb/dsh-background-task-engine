@@ -1241,3 +1241,26 @@ describe('schedule journal retention and supersession', () => {
     expect(ids?.at(-1)).toBe(`sched_${MAX_RETIRED_SCHEDULE_IDS + 24}`)
   })
 })
+
+describe('E01 canonical schedule delivery',()=>{
+  it('grants one credential across offsets, terminal replay and engine restart',async()=>{
+    const {engine,domain}=buildEngine()
+    await engine.ready
+    const task=await engine.taskService.create({sessionId:SESSION_A,title:'巡检',steps:threeSteps()})
+    const times=['2026-12-14T00:00:00Z','2026-12-13T16:00:00-08:00','2026-12-14T08:00:00.000+08:00','2026-12-14T00:00:00.000000000Z']
+    const input={sessionId:SESSION_A,taskId:task.taskId,scheduleId:'native-1'}
+    const results=await Promise.all(Array.from({length:20},(_,i)=>engine.runService.start({...input,occurrenceKey:times[i%4]})))
+    expect(new Set(results.map(r=>r.run.runId)).size).toBe(1)
+    expect(results.filter(r=>r.run.executionToken)).toHaveLength(1)
+    expect(engine.repository.listRuns()).toHaveLength(1)
+    expect(engine.repository.listSteps(results[0]!.run.runId)).toHaveLength(3)
+    const run=results[0]!.run
+    await engine.runService.finish({sessionId:SESSION_A,runId:run.runId,executionToken:run.executionToken,status:'interrupted',summary:'test'})
+    await engine.dispose()
+    const next=buildEngine({},domain).engine
+    await next.ready
+    expect(await next.runService.start({...input,occurrenceKey:times[1]})).toMatchObject({deduplicated:true,run:{runId:run.runId}})
+    await expect(next.runService.start({...input,occurrenceKey:'2026-02-30T00:00:00Z'})).rejects.toMatchObject({code:'TASK_INVALID_ARGUMENTS'})
+    await next.dispose()
+  })
+})

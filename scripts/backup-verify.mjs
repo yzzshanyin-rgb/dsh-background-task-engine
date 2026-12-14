@@ -3,8 +3,8 @@ import { link, lstat, mkdtemp, open, readFile, rename, rmdir, unlink } from 'nod
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { DOMAIN_NAME, SCHEMA_VERSION, TABLES, idempotencyKeyOf, stepKey } from '../dist/domain/records.js'
-import { createDomainSpec, verifyIntegrity } from '../dist/storage/spec.js'
+import { DOMAIN_NAME, SCHEMA_VERSION, TABLES, stepKey } from '../dist/domain/records.js'
+import { createDomainSpec, verifyIntegrity, runMigrations, MIGRATIONS } from '../dist/storage/spec.js'
 
 const coreTables = [TABLES.tasks, TABLES.runs, TABLES.steps]
 const checksum = (buffer) => createHash('sha256').update(buffer).digest('hex')
@@ -34,7 +34,7 @@ function parseJson(text, label) {
   return data
 }
 
-function inspect(buffer, engine) {
+async function inspect(buffer, engine) {
   const { unit, tables } = parseJson(buffer.toString('utf8'), '存储文件') ?? {}
   const meta = tables?.meta?.global?.schemaVersion
   const allowedVersions = engine === '1' ? [1] : [1, SCHEMA_VERSION]
@@ -62,22 +62,19 @@ function inspect(buffer, engine) {
   const tasks = table(TABLES.tasks)
   const runs = table(TABLES.runs)
   const steps = table(TABLES.steps)
-  const seenKeys = new Set()
+  let contradictoryOwner = false
   const stepIdsByRun = new Map()
   let activeRuns = 0
   for (const [key, task] of tasks) {
     if (task?.taskId !== key || typeof task.ownerSessionId !== 'string') throw new Error('任务主键或所有者无效')
   }
   for (const [key, run] of runs) {
-    if (run?.runId !== key || !tasks.has(run.taskId) || tasks.get(run.taskId).ownerSessionId !== run.taskOwnerSessionId) {
+    if (run?.runId !== key || !tasks.has(run.taskId)) {
       throw new Error('运行主键、任务引用或所有者无效')
     }
+    if (tasks.get(run.taskId).ownerSessionId !== run.taskOwnerSessionId) contradictoryOwner = true
     if (run.status === 'queued' || run.status === 'running') activeRuns++
-    if (run.idempotencyKey) {
-      const runKey = idempotencyKeyOf(run.taskId, run.idempotencyKey)
-      if (seenKeys.has(runKey)) throw new Error('存在重复运行幂等键')
-      seenKeys.add(runKey)
-    }
+
     const wanted = run.templateSnapshot?.steps?.map(step => step.stepId)
     if (!Array.isArray(wanted) || new Set(wanted).size !== wanted.length) throw new Error('运行快照步骤无效')
     stepIdsByRun.set(key, new Set(wanted))
@@ -87,9 +84,18 @@ function inspect(buffer, engine) {
       || !stepIdsByRun.get(step.runId)?.delete(step.stepId)) throw new Error('步骤主键或运行引用无效')
   }
   if ([...stepIdsByRun.values()].some(ids => ids.size)) throw new Error('运行快照缺少步骤记录')
-  const issues = schemaVersion === SCHEMA_VERSION
-    ? verifyIntegrity({ table }).issues.map(({ kind, severity }) => ({ kind, severity })) : []
-  return { schemaVersion, storageVersion: unit.version, counts: { tasks: tasks.size, runs: runs.size, steps: steps.size,
+  // Only migrate the in-memory copy. The original bytes remain immutable.
+  const domain = { table(name) {
+    if (!views.has(name)) views.set(name, new Map())
+    const rows = views.get(name)
+    rows.put = (key,value) => rows.set(key,value)
+    rows.update = (key,fn) => rows.set(key,fn(rows.get(key)))
+    return rows
+  } }
+  if (schemaVersion === 1) await runMigrations(domain, MIGRATIONS, () => new Date())
+  const issues = verifyIntegrity(domain).issues.map(({ kind, severity }) => ({kind,severity}))
+  const blockedByConflict = contradictoryOwner || issues.some(i => i.severity === 'manual')
+  return { schemaVersion, blockedByConflict, storageVersion: unit.version, counts: { tasks: tasks.size, runs: runs.size, steps: steps.size,
     idempotency: table(TABLES.idempotency).size, scheduleOps: table(TABLES.scheduleOps).size, activeRuns }, issues }
 }
 
@@ -162,7 +168,7 @@ async function main() {
     if (!values.offline) throw new Error('停止宿主写入后显式传入 --offline')
     const storage = resolve(required(values.storage, 'storage'))
     const snapshot = await readRegular(storage)
-    const facts = inspect(snapshot, engine)
+    const facts = await inspect(snapshot, engine)
     const sha256 = checksum(snapshot)
     const pluginVersion = values['plugin-version'] ?? JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version
     const dshVersion = required(values['dsh-version'], 'dsh-version')
@@ -193,20 +199,21 @@ async function main() {
   const snapshot = Buffer.from(envelope.snapshot, 'base64')
   const sha256 = checksum(snapshot)
   if (snapshot.toString('base64') !== envelope.snapshot || sha256 !== envelope.sha256) throw new Error('备份 SHA-256 校验失败')
-  const facts = inspect(snapshot, engine)
+  const facts = await inspect(snapshot, engine)
   if (facts.schemaVersion !== envelope.schemaVersion) throw new Error('备份声明的 schema 与文件不一致')
   if (action === 'verify') return { sha256, ...facts }
   const storage = resolve(required(values.storage, 'storage'))
   if (storage === backup) throw new Error('备份路径和目标存储路径必须不同')
   const current = await readTarget(storage)
   const targetSha256 = current ? checksum(current) : 'missing'
-  const currentFacts = current ? inspect(current, String(SCHEMA_VERSION)) : null
+  const currentFacts = current ? await inspect(current, String(SCHEMA_VERSION)) : null
   const preview = { sha256, ...facts, targetSha256, targetCounts: currentFacts?.counts ?? null,
     blockedByActiveRuns: (currentFacts?.counts.activeRuns ?? 0) > 0 }
   if (!values.apply) return { dryRun: true, ...preview }
   if (!values.offline || values.confirm !== sha256 || values['confirm-target'] !== targetSha256) {
     throw new Error('请先 dry-run，停止宿主，再确认源和目标的校验值')
   }
+  if (facts.blockedByConflict) throw new Error('备份包含未解决的记录冲突，请先人工核对')
   if (preview.blockedByActiveRuns) throw new Error('目标存在排队或执行中的运行，禁止覆盖')
   const lockPath = storage + '.restore.lock'
   const lock = await open(lockPath, 'wx', 0o600)

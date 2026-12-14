@@ -1,3 +1,4 @@
+import { sameCanonicalOccurrence } from '../utils/occurrence.js';
 /**
  * Task template service: create / list / get / update / archive and the
  * Schedule linkage (PRD 4.2, 5.1, FR-001, FR-002, FR-003).
@@ -655,7 +656,7 @@ export class TaskService {
             .map(row => this.repo.getRun(row.runId))
             .find(run => run?.taskOwnerSessionId === sessionId && run.triggerType === 'schedule'
             && run.scheduleId === scheduleId && !run.resumesRunId
-            && (occurrenceKey === undefined || run.occurrenceKey === occurrenceKey)) ?? null;
+            && (occurrenceKey === undefined || sameCanonicalOccurrence(run.occurrenceKey, occurrenceKey))) ?? null;
     }
     async boardSchedule(sessionId, task) {
         const ref = task.scheduleRef;
@@ -683,9 +684,9 @@ export class TaskService {
                 || run.scheduleId !== ref.scheduleId || run.resumesRunId)
                 continue;
             latestScheduledRun ??= run;
-            if (test?.occurrenceKey && run.occurrenceKey === test.occurrenceKey)
+            if (test?.occurrenceKey && sameCanonicalOccurrence(run.occurrenceKey, test.occurrenceKey))
                 matched ??= run;
-            if (validReceipt && run.occurrenceKey === validReceipt.scheduledAt)
+            if (validReceipt && sameCanonicalOccurrence(run.occurrenceKey, validReceipt.scheduledAt))
                 delivered ??= run;
             if ((!test?.occurrenceKey || matched) && (!validReceipt || delivered))
                 break;

@@ -14,7 +14,7 @@ export interface MutateOptions {
     now: () => Date;
 }
 export declare class Repository {
-    private readonly domain;
+    readonly domain: DomainLike;
     private readonly now;
     readonly tasks: KvTableLike<TaskRecord>;
     readonly runs: KvTableLike<RunRecord>;

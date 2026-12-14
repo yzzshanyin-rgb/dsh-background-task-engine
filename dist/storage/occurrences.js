@@ -1,0 +1,98 @@
+import { TABLES, idempotencyKeyOf, stepKey } from '../domain/records.js';
+import { PREFIX, occurrenceIdentity, looksLikeTime, parseInstant } from '../utils/occurrence.js';
+export const original = (r) => r.triggerType === 'schedule' && !r.resumesRunId;
+export function identity(r) {
+    return original(r) && r.scheduleId && r.occurrenceKey
+        ? occurrenceIdentity(r.taskOwnerSessionId, r.taskId, r.scheduleId, r.occurrenceKey) : undefined;
+}
+// Durable evidence is authoritative. Never infer a schedule ID by splitting a legacy key.
+export function inspectOccurrences(domain) {
+    const tasks = domain.table(TABLES.tasks);
+    const runs = domain.table(TABLES.runs);
+    const idem = domain.table(TABLES.idempotency);
+    const steps = domain.table(TABLES.steps);
+    const byKey = new Map(), conflicts = new Set(), frozen = new Set();
+    const unsafe = new Set(), unsafeRows = new Set();
+    const issues = [];
+    const counts = new Map(), badSteps = new Set();
+    const orphanSteps = new Map();
+    const raw = new Map();
+    function flag(taskId, r, rowKey, exact) {
+        const task = tasks.get(taskId);
+        const owner = task?.ownerSessionId;
+        const key = exact ?? (r && r.taskOwnerSessionId === owner ? identity(r) : undefined);
+        if (key)
+            conflicts.add(key);
+        else
+            frozen.add(taskId);
+        if (rowKey)
+            unsafeRows.add(rowKey);
+        if (r) {
+            unsafe.add(r.runId);
+            if (r.idempotencyKey)
+                unsafeRows.add(idempotencyKeyOf(taskId, r.idempotencyKey));
+        }
+        issues.push({ kind: 'idempotency-drift', severity: 'manual', detail: '定时触发身份或执行记录不一致，请人工核对。',
+            ...(owner && (!r || (owner === r.taskOwnerSessionId && r.sessionId === owner)) ? { taskId, ownerSessionId: owner } : {}) });
+    }
+    for (const [key, s] of steps.entries()) {
+        const r = runs.get(s.runId);
+        if (!r) {
+            const bucket = orphanSteps.get(s.runId) ?? [];
+            bucket.push(key);
+            orphanSteps.set(s.runId, bucket);
+        }
+        if (key !== stepKey(s.runId, s.stepId) || (r ? s.taskId !== r.taskId :
+            s.status !== 'pending' || s.attempt !== 0 || s.startedAt || s.finishedAt))
+            badSteps.add(s.runId);
+        counts.set(s.runId, (counts.get(s.runId) ?? 0) + 1);
+    }
+    for (const [pk, r] of runs.entries()) {
+        if (r.idempotencyKey)
+            raw.set(idempotencyKeyOf(r.taskId, r.idempotencyKey), r);
+        if (!original(r))
+            continue;
+        const id = identity(r);
+        const task = tasks.get(r.taskId);
+        const previous = id && byKey.get(id);
+        if (previous) {
+            flag(r.taskId, r);
+            flag(r.taskId, runs.get(previous));
+        }
+        else if (id)
+            byKey.set(id, r.runId);
+        if (!id || pk !== r.runId || !task || r.taskOwnerSessionId !== task.ownerSessionId || r.sessionId !== task.ownerSessionId
+            || (r.idempotencyKey?.startsWith(PREFIX) && id !== r.idempotencyKey)
+            || (!parseInstant(r.occurrenceKey) && (looksLikeTime(r.occurrenceKey ?? '') || task.scheduleRef?.scheduleId === r.scheduleId))
+            || !parseInstant(r.finishedAt ?? r.updatedAt)
+            || badSteps.has(r.runId) || counts.get(r.runId) !== r.templateSnapshot.steps.length
+            || r.templateSnapshot.steps.some(s => !steps.get(stepKey(r.runId, s.stepId))))
+            flag(r.taskId, r);
+    }
+    for (const [pk, row] of idem.entries()) {
+        const r = (row.runId ? runs.get(row.runId) : undefined) ?? raw.get(pk);
+        if (!originalOrSchedule(r, row))
+            continue;
+        const owner = tasks.get(row.taskId)?.ownerSessionId;
+        const malformed = pk !== idempotencyKeyOf(row.taskId, row.idempotencyKey) || owner !== row.ownerSessionId;
+        if (r) {
+            if (malformed || r.taskId !== row.taskId || r.idempotencyKey !== row.idempotencyKey ||
+                (row.runId && row.runId !== r.runId) || (row.state === 'committed' && !row.runId)) {
+                flag(r.taskId, r, pk);
+                if (row.taskId !== r.taskId)
+                    flag(row.taskId, undefined, pk);
+            }
+        }
+        else {
+            const orphan = row.runId && orphanSteps.get(row.runId);
+            const clean = row.runId && !badSteps.has(row.runId) && (!orphan || orphan.every(k => steps.get(k)?.taskId === row.taskId));
+            if (malformed || row.state !== 'reserved' || !clean || !row.idempotencyKey.startsWith(PREFIX)) {
+                flag(row.taskId, undefined, pk, !malformed && row.idempotencyKey.startsWith(PREFIX) ? row.idempotencyKey : undefined);
+            }
+        }
+    }
+    return { byKey, conflicts, frozen, unsafe, unsafeRows, issues, orphanSteps };
+}
+function originalOrSchedule(run, row) {
+    return run ? original(run) : row.idempotencyKey.startsWith('schedule:');
+}

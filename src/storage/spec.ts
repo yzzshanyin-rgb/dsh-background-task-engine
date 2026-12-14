@@ -1,3 +1,4 @@
+import { inspectOccurrences } from './occurrences.js'
 /**
  * Domain declaration and schema migrations.
  *
@@ -209,7 +210,8 @@ const v2Liveness: Migration = {
 const v2Indexes: Migration = {
   id: 'v2-build-indexes',
   description: '从运行记录重建幂等表、活动运行索引与按任务运行索引',
-  apply: async ({ table }) => {
+  apply: async ({ table, domain }) => {
+    const protectedKeys = inspectOccurrences(domain).unsafeRows;
     const runs = table<RunRecord>(TABLES.runs);
     const idempotency = table(TABLES.idempotency);
     const active = table(TABLES.activeRuns);
@@ -252,10 +254,10 @@ const v2Indexes: Migration = {
     }
 
     for (const key of [...idempotency.keys()]) {
-      if (!wantedIdempotency.has(key)) await idempotency.delete(key);
+      if (!protectedKeys.has(key) && !wantedIdempotency.has(key)) await idempotency.delete(key);
     }
     for (const [key, fact] of wantedIdempotency) {
-      if (conflictingKeys.has(key)) continue;
+      if (protectedKeys.has(key) || conflictingKeys.has(key)) continue;
       const row = idempotencyRecordSchema.parse({
         taskId: fact.taskId,
         idempotencyKey: fact.key,
@@ -350,7 +352,7 @@ export function verifyIntegrity(domain: DomainLike): IntegrityReport {
   const index = domain.table<RunIndexRecord>(TABLES.runIndex);
   const idempotency = domain.table(TABLES.idempotency);
 
-  const issues: IntegrityIssue[] = [];
+  const issues: IntegrityIssue[] = inspectOccurrences(domain).issues;
   const runIds = new Set<string>();
   const firstRunByKey = new Map<string, RunRecord>();
   // One pass over the step table, bucketed by run: the run loop below must not

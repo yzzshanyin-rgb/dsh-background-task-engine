@@ -1,17 +1,3 @@
-/**
- * Run lifecycle: creation, heartbeats, step reports, finishing, recovery.
- *
- * Two rules shape this file.
- *
- * 1. A run is created inside one serialized critical section: the idempotency
- *    lookup, the concurrency count, the reservation and the insert are one
- *    sequence, and the reservation survives a crash. A bare "check then write"
- *    is exactly the race the PRD calls out.
- * 2. A run's cached progress is never the source of truth. Every mutation
- *    recomputes it from the step rows, and a read that finds drift repairs it,
- *    so a step write that outlived a failed summary write heals on the next
- *    touch instead of leaving a run that can never finish.
- */
 import type { LivenessDecision, RunRecord, RunStepRecord, StepError, FailureCategory, RunArtifact } from '../domain/records.js';
 import { runIndexKey } from '../domain/records.js';
 import { orderedSteps, runTransitionProblem } from '../domain/state.js';
@@ -123,6 +109,7 @@ export declare class RunService {
     private readonly lock;
     private readonly scanCursors;
     private readonly lastScans;
+    private occurrences;
     private readonly conflictedKeys;
     constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, now: () => Date, ownerLock?: KeyedMutex, engineInstanceId?: string | undefined, executorLiveness?: ExecutorLivenessAdapter | undefined);
     /**
@@ -309,6 +296,7 @@ export declare class RunService {
     resume(input: ResumeInput): Promise<StartRunResult>;
     /** Repair derived rows once storage is open and before callers can start runs. */
     recoverCreations(): Promise<void>;
+    private scheduleConflict;
     private repairRunIndexes;
     private recoverIdempotency;
     cancelQueued(sessionId: string, taskId: string, runId: string): Promise<RunRecord>;
