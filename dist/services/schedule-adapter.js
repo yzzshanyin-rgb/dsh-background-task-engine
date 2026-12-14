@@ -226,7 +226,13 @@ export function previewSchedule(input, now, count = 1) {
             if (!t)
                 throw Error('一次性时间无效');
             const text = new Date(Number(t.epochSeconds) * 1000).toISOString().slice(0, 19);
-            nextRunAt = text + '.' + String(t.nanos).padStart(9, '0').replace(/^(\d{3}\d*?)0+$/, '$1') + 'Z';
+            nextRunAt =
+                text +
+                    '.' +
+                    String(t.nanos)
+                        .padStart(9, '0')
+                        .replace(/^(\d{3}\d*?)0+$/, '$1') +
+                    'Z';
             add(nextRunAt, 'UTC', 'at');
             if (!occurrences.length)
                 unavailableReason = 'past_due_at';
@@ -249,8 +255,8 @@ export function previewSchedule(input, now, count = 1) {
                 const local = zonedParts(zone, next);
                 if (parts.slice(0, 2).every(p => /^\d+$/.test(p))) {
                     const requested = { ...local, hour: Number(parts[1]), minute: Number(parts[0]) };
-                    if ((requested.hour !== local.hour || requested.minute !== local.minute)
-                        && zonedWallClockToInstant(zone, requested).getTime() === next.getTime())
+                    if ((requested.hour !== local.hour || requested.minute !== local.minute) &&
+                        zonedWallClockToInstant(zone, requested).getTime() === next.getTime())
                         warnings.add('dst_gap_shifted');
                     if (isFirstFold(zone, next))
                         warnings.add('dst_fold_first');
@@ -259,7 +265,9 @@ export function previewSchedule(input, now, count = 1) {
             }
         }
         else {
-            const rule = input.kind === 'rrule' ? input.rrule.trim() : buildWallClockRrule(input.timeZone ?? DEFAULT_TIME_ZONE, input.hour, input.minute, input.kind === 'weekly' ? input.dayOfWeek : undefined, now, warnings).rrule;
+            const rule = input.kind === 'rrule'
+                ? input.rrule.trim()
+                : buildWallClockRrule(input.timeZone ?? DEFAULT_TIME_ZONE, input.hour, input.minute, input.kind === 'weekly' ? input.dayOfWeek : undefined, now, warnings).rrule;
             const zone = /TZID=([^:\r\n]+)/i.exec(rule)?.[1];
             if (zone)
                 requireTimeZone(zone);
@@ -277,7 +285,13 @@ export function previewSchedule(input, now, count = 1) {
     catch (error) {
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', error instanceof Error ? error.message : '定时预览参数无效。');
     }
-    return { asOf, nextRunAt: nextRunAt ?? occurrences[0]?.atUtc ?? null, occurrences, warnings: [...warnings], unavailableReason };
+    return {
+        asOf,
+        nextRunAt: nextRunAt ?? occurrences[0]?.atUtc ?? null,
+        occurrences,
+        warnings: [...warnings],
+        unavailableReason,
+    };
 }
 export function describeTiming(timing) {
     const value = timing;

@@ -131,14 +131,23 @@ export class TaskEngine {
     const ledger = meta.appliedMigrations
     if (ledger['floor-v1-complete']) return
     const targets = repo.listTasks().filter(t => t.scheduleRef)
-    const stamp = ledger['floor-v1-anchor'] ?? daysAgoIso(this.config.historyRetentionDays.get(), Date.parse(this.now()))
-    if (!parseInstant(stamp)) throw new TaskEngineError('TASK_STORAGE_ERROR','升级保护时间无效')
+    const stamp =
+      ledger['floor-v1-anchor'] ?? daysAgoIso(this.config.historyRetentionDays.get(), Date.parse(this.now()))
+    if (!parseInstant(stamp)) throw new TaskEngineError('TASK_STORAGE_ERROR', '升级保护时间无效')
     if (!ledger['floor-v1-anchor']) {
-      this.ctx.logger?.info?.('[background-task-engine] 首次建立定时保护下界 / Initial replay floor: ' + stamp + ', rules=' + targets.length)
-      await repo.writeMetaState({...meta,appliedMigrations:{...ledger,'floor-v1-anchor':stamp}})
+      this.ctx.logger?.info?.(
+        '[background-task-engine] 首次建立定时保护下界 / Initial replay floor: ' +
+          stamp +
+          ', rules=' +
+          targets.length,
+      )
+      await repo.writeMetaState({ ...meta, appliedMigrations: { ...ledger, 'floor-v1-anchor': stamp } })
     }
     for (const task of targets) await repo.protectSchedule(task.taskId, task.scheduleRef!.scheduleId, stamp)
-    await repo.writeMetaState({...meta,appliedMigrations:{...ledger,'floor-v1-anchor':stamp,'floor-v1-complete':this.now()}})
+    await repo.writeMetaState({
+      ...meta,
+      appliedMigrations: { ...ledger, 'floor-v1-anchor': stamp, 'floor-v1-complete': this.now() },
+    })
   }
 
   private async init(): Promise<void> {

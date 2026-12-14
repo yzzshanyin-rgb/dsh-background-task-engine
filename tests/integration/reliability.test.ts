@@ -1242,100 +1242,329 @@ describe('schedule journal retention and supersession', () => {
   })
 })
 
-describe('E01 canonical schedule delivery',()=>{
-  it('grants one credential across offsets, terminal replay and engine restart',async()=>{
-    const {engine,domain}=buildEngine()
+describe('E01 canonical schedule delivery', () => {
+  it('grants one credential across offsets, terminal replay and engine restart', async () => {
+    const { engine, domain } = buildEngine()
     await engine.ready
-    const task=await engine.taskService.create({sessionId:SESSION_A,title:'巡检',steps:threeSteps()})
-    const times=['2026-12-14T00:00:00Z','2026-12-13T16:00:00-08:00','2026-12-14T08:00:00.000+08:00','2026-12-14T00:00:00.000000000Z']
-    const input={sessionId:SESSION_A,taskId:task.taskId,scheduleId:'native-1'}
-    const results=await Promise.all(Array.from({length:20},(_,i)=>engine.runService.start({...input,occurrenceKey:times[i%4]})))
-    expect(new Set(results.map(r=>r.run.runId)).size).toBe(1)
-    expect(results.filter(r=>r.run.executionToken)).toHaveLength(1)
+    const task = await engine.taskService.create({ sessionId: SESSION_A, title: '巡检', steps: threeSteps() })
+    const times = [
+      '2026-12-14T00:00:00Z',
+      '2026-12-13T16:00:00-08:00',
+      '2026-12-14T08:00:00.000+08:00',
+      '2026-12-14T00:00:00.000000000Z',
+    ]
+    const input = { sessionId: SESSION_A, taskId: task.taskId, scheduleId: 'native-1' }
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => engine.runService.start({ ...input, occurrenceKey: times[i % 4] })),
+    )
+    expect(new Set(results.map(r => r.run.runId)).size).toBe(1)
+    expect(results.filter(r => r.run.executionToken)).toHaveLength(1)
     expect(engine.repository.listRuns()).toHaveLength(1)
     expect(engine.repository.listSteps(results[0]!.run.runId)).toHaveLength(3)
-    const run=results[0]!.run
-    await engine.runService.finish({sessionId:SESSION_A,runId:run.runId,executionToken:run.executionToken,status:'interrupted',summary:'test'})
+    const run = results[0]!.run
+    await engine.runService.finish({
+      sessionId: SESSION_A,
+      runId: run.runId,
+      executionToken: run.executionToken,
+      status: 'interrupted',
+      summary: 'test',
+    })
     await engine.dispose()
-    const next=buildEngine({},domain).engine
+    const next = buildEngine({}, domain).engine
     await next.ready
-    expect(await next.runService.start({...input,occurrenceKey:times[1]})).toMatchObject({deduplicated:true,run:{runId:run.runId}})
-    await expect(next.runService.start({...input,occurrenceKey:'2026-02-30T00:00:00Z'})).rejects.toMatchObject({code:'TASK_INVALID_ARGUMENTS'})
+    expect(await next.runService.start({ ...input, occurrenceKey: times[1] })).toMatchObject({
+      deduplicated: true,
+      run: { runId: run.runId },
+    })
+    await expect(next.runService.start({ ...input, occurrenceKey: '2026-02-30T00:00:00Z' })).rejects.toMatchObject(
+      { code: 'TASK_INVALID_ARGUMENTS' },
+    )
     await next.dispose()
   })
 })
 
-describe('E02 replay floor',()=>{
-  it('advances only on deletion and survives a longer retention period',async()=>{
+describe('E02 replay floor', () => {
+  it('advances only on deletion and survives a longer retention period', async () => {
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     try {
-      const {engine,domain}=buildEngine()
+      const { engine, domain } = buildEngine()
       await engine.ready
-      const task=await engine.taskService.create({sessionId:SESSION_A,title:'周期巡检',steps:threeSteps()})
-      const base={sessionId:SESSION_A,taskId:task.taskId}
-      const rule=await engine.taskService.scheduleCreate({...base,timing:{kind:'every',everySeconds:60}})
-      const input={...base,scheduleId:rule.scheduleId,occurrenceKey:'2026-01-01T00:00:00Z',defer:true}
-      const {run}=await engine.runService.start(input)
-      await engine.runService.cancelQueued(SESSION_A,task.taskId,run.runId)
-      const before=engine.repository.requireTask(task.taskId)
-      for(const day of [89,90]){
-        vi.setSystemTime(new Date(Date.UTC(2026,0,1+day)))
+      const task = await engine.taskService.create({
+        sessionId: SESSION_A,
+        title: '周期巡检',
+        steps: threeSteps(),
+      })
+      const base = { sessionId: SESSION_A, taskId: task.taskId }
+      const rule = await engine.taskService.scheduleCreate({
+        ...base,
+        timing: { kind: 'every', everySeconds: 60 },
+      })
+      const input = { ...base, scheduleId: rule.scheduleId, occurrenceKey: '2026-01-01T00:00:00Z', defer: true }
+      const { run } = await engine.runService.start(input)
+      await engine.runService.cancelQueued(SESSION_A, task.taskId, run.runId)
+      const before = engine.repository.requireTask(task.taskId)
+      for (const day of [89, 90]) {
+        vi.setSystemTime(new Date(Date.UTC(2026, 0, 1 + day)))
         expect((await engine.runService.prune()).runsDeleted).toBe(0)
       }
       vi.setSystemTime(new Date('2026-04-02T00:00:00Z'))
-      vi.spyOn(engine.repository.tasks,'update').mockRejectedValueOnce(new Error('interrupted'))
+      vi.spyOn(engine.repository.tasks, 'update').mockRejectedValueOnce(new Error('interrupted'))
       await expect(engine.runService.prune()).rejects.toThrow()
       expect(engine.repository.listSteps(run.runId)).toHaveLength(3)
       expect((await engine.runService.prune()).runsDeleted).toBe(1)
-      expect(engine.repository.requireTask(task.taskId)).toMatchObject({updatedAt:before.updatedAt,revision:before.revision,
-        scheduleRef:{replayFloorAt:'2026-01-02T00:00:00.000Z'}})
+      expect(engine.repository.requireTask(task.taskId)).toMatchObject({
+        updatedAt: before.updatedAt,
+        revision: before.revision,
+        scheduleRef: { replayFloorAt: '2026-01-02T00:00:00.000Z' },
+      })
       await engine.dispose()
-      const next=buildEngine({historyRetentionDays:365},domain).engine
+      const next = buildEngine({ historyRetentionDays: 365 }, domain).engine
       await next.ready
-      for(const occurrenceKey of [input.occurrenceKey,'2026-01-01T23:59:59.999999999Z','legacy-key']){
-        await expect(next.runService.start({...input,occurrenceKey})).rejects.toMatchObject({code:'TASK_PERMISSION_DENIED',retryable:false})
+      for (const occurrenceKey of [input.occurrenceKey, '2026-01-01T23:59:59.999999999Z', 'legacy-key']) {
+        await expect(next.runService.start({ ...input, occurrenceKey })).rejects.toMatchObject({
+          code: 'TASK_PERMISSION_DENIED',
+          retryable: false,
+        })
       }
-      expect((await next.runService.start({...input,occurrenceKey:'2026-01-02T00:00:00Z'})).deduplicated).toBe(false)
+      expect((await next.runService.start({ ...input, occurrenceKey: '2026-01-02T00:00:00Z' })).deduplicated).toBe(
+        false,
+      )
       await next.dispose()
-    }finally{vi.useRealTimers()}
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
 describe('scheduled creation crash evidence', () => {
-  it.each(['putSteps','insertRun','putRunIndex','commitIdempotency'] as const)('recovers after failure before %s',async method=>{
-    const {engine,domain}=buildEngine()
+  it.each(['putSteps', 'insertRun', 'putRunIndex', 'commitIdempotency'] as const)(
+    'recovers after failure before %s',
+    async method => {
+      const { engine, domain } = buildEngine()
+      await engine.ready
+      const task = await engine.taskService.create({
+        sessionId: SESSION_A,
+        title: '写入中断',
+        steps: threeSteps(),
+      })
+      const input = {
+        sessionId: SESSION_A,
+        taskId: task.taskId,
+        scheduleId: 'rule-native',
+        occurrenceKey: '2026-12-14T00:00:00Z',
+        defer: true,
+      }
+      vi.spyOn(engine.repository, method).mockRejectedValueOnce(new Error('simulated crash'))
+      await expect(engine.runService.start(input)).rejects.toThrow()
+      await expect(engine.runService.start(input)).rejects.toMatchObject({
+        code: 'TASK_STORAGE_ERROR',
+        retryable: false,
+      })
+      await engine.dispose()
+      const next = buildEngine({}, domain).engine
+      await next.ready
+      const result = await next.runService.start({ ...input, occurrenceKey: '2026-12-14T08:00:00+08:00' })
+      expect(result.deduplicated).toBe(method === 'putRunIndex' || method === 'commitIdempotency')
+      expect(next.repository.listRuns()).toHaveLength(1)
+      expect(next.repository.listSteps(result.run.runId)).toHaveLength(3)
+      expect(next.recheckIntegrity()?.ok).toBe(true)
+      await next.dispose()
+    },
+  )
+  it('keeps ambiguous legacy evidence and limits the freeze to scheduled starts for this task', async () => {
+    const { engine, domain } = buildEngine()
     await engine.ready
-    const task=await engine.taskService.create({sessionId:SESSION_A,title:'写入中断',steps:threeSteps()})
-    const input={sessionId:SESSION_A,taskId:task.taskId,scheduleId:'rule-native',occurrenceKey:'2026-12-14T00:00:00Z',defer:true}
-    vi.spyOn(engine.repository,method).mockRejectedValueOnce(new Error('simulated crash'))
-    await expect(engine.runService.start(input)).rejects.toThrow()
-    await expect(engine.runService.start(input)).rejects.toMatchObject({code:'TASK_STORAGE_ERROR',retryable:false})
+    const task = await engine.taskService.create({
+      sessionId: SESSION_A,
+      title: '旧占位核验',
+      steps: threeSteps(),
+    })
+    const key = 'schedule:sha256:legacy'
+    const at = new Date().toISOString()
+    await engine.repository.reserveIdempotency({
+      taskId: task.taskId,
+      key,
+      ownerSessionId: SESSION_A,
+      at,
+      runId: 'run_orphan',
+    })
     await engine.dispose()
-    const next=buildEngine({},domain).engine
+    const next = buildEngine({}, domain).engine
     await next.ready
-    const result=await next.runService.start({...input,occurrenceKey:'2026-12-14T08:00:00+08:00'})
-    expect(result.deduplicated).toBe(method==='putRunIndex'||method==='commitIdempotency')
-    expect(next.repository.listRuns()).toHaveLength(1)
-    expect(next.repository.listSteps(result.run.runId)).toHaveLength(3)
-    expect(next.recheckIntegrity()?.ok).toBe(true)
-    await next.dispose()
-  })
-  it('keeps ambiguous legacy evidence and limits the freeze to scheduled starts for this task',async()=>{
-    const {engine,domain}=buildEngine()
-    await engine.ready
-    const task=await engine.taskService.create({sessionId:SESSION_A,title:'旧占位核验',steps:threeSteps()})
-    const key='schedule:sha256:legacy'
-    const at=new Date().toISOString()
-    await engine.repository.reserveIdempotency({taskId:task.taskId,key,ownerSessionId:SESSION_A,at,runId:'run_orphan'})
-    await engine.dispose()
-    const next=buildEngine({},domain).engine
-    await next.ready
-    const input={sessionId:SESSION_A,taskId:task.taskId}
-    await expect(next.runService.start({...input,scheduleId:'native',occurrenceKey:at})).rejects.toMatchObject({code:'TASK_STORAGE_ERROR',retryable:false})
-    expect(next.repository.getIdempotency(task.taskId,key)).toBeDefined()
-    expect(next.recheckIntegrity(SESSION_A)?.issues).toContainEqual(expect.objectContaining({kind:'idempotency-drift',severity:'manual'}))
+    const input = { sessionId: SESSION_A, taskId: task.taskId }
+    await expect(
+      next.runService.start({ ...input, scheduleId: 'native', occurrenceKey: at }),
+    ).rejects.toMatchObject({ code: 'TASK_STORAGE_ERROR', retryable: false })
+    expect(next.repository.getIdempotency(task.taskId, key)).toBeDefined()
+    expect(next.recheckIntegrity(SESSION_A)?.issues).toContainEqual(
+      expect.objectContaining({ kind: 'idempotency-drift', severity: 'manual' }),
+    )
     expect(next.recheckIntegrity(SESSION_B)?.issues).toEqual([])
     expect((await next.runService.start(input)).deduplicated).toBe(false)
     await next.dispose()
   })
+})
+
+describe('historical schedule evidence', () => {
+  it.each(['legacy', 'duplicate', 'ambiguous', 'misdirected'] as const)(
+    'preserves %s evidence on restart',
+    async mode => {
+      const { engine, domain } = buildEngine()
+      await engine.ready
+      const task = await engine.taskService.create({
+        sessionId: SESSION_A,
+        title: '历史数据',
+        steps: threeSteps(),
+      })
+      const input = {
+        sessionId: SESSION_A,
+        taskId: task.taskId,
+        scheduleId: 'legacy-rule',
+        occurrenceKey: '2026-12-14T00:00:00Z',
+        defer: true,
+      }
+      const repo = engine.repository
+      const { run } = await engine.runService.start(input)
+      await engine.runService.cancelQueued(SESSION_A, task.taskId, run.runId)
+      const row = repo.requireRun(run.runId)
+      if (mode === 'misdirected') {
+        const manual = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId, defer: true })
+        await repo.idempotency.update(idempotencyKeyOf(task.taskId, run.idempotencyKey!), r => ({
+          ...r,
+          runId: manual.run.runId,
+        }))
+      } else {
+        const old = {
+          ...row,
+          idempotencyKey: 'schedule:legacy-raw',
+          occurrenceKey: mode === 'ambiguous' ? '2026-12-14T00:00:00.0000000000Z' : '2026-12-14T08:00:00+08:00',
+        }
+        if (mode === 'duplicate') {
+          const copy = { ...old, runId: 'run_legacy_conflict' }
+          await repo.insertRun(copy)
+          await repo.putSteps(repo.listSteps(run.runId).map(s => ({ ...s, runId: copy.runId })))
+        } else {
+          await repo.releaseIdempotency(task.taskId, run.idempotencyKey!)
+          await repo.runs.update(run.runId, () => old)
+        }
+      }
+      await engine.dispose()
+      const next = buildEngine({}, domain).engine
+      await next.ready
+      try {
+        if (mode === 'legacy') {
+          expect(await next.runService.start(input)).toMatchObject({
+            deduplicated: true,
+            run: { runId: run.runId, executionToken: undefined },
+          })
+        } else {
+          await expect(next.runService.start(input)).rejects.toMatchObject({
+            code: 'TASK_STORAGE_ERROR',
+            retryable: false,
+          })
+          expect(
+            next.recheckIntegrity()?.issues.some(i => i.kind === 'idempotency-drift' && i.severity === 'manual'),
+          ).toBe(true)
+          expect(next.recheckIntegrity(SESSION_B)?.issues).toHaveLength(0)
+        }
+        expect(next.repository.listRuns()).toHaveLength(mode === 'legacy' || mode === 'ambiguous' ? 1 : 2)
+      } finally {
+        await next.dispose()
+      }
+    },
+  )
+
+  it('finishes a partial cascade after restart even when retention increased', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    try {
+      const { engine, domain } = buildEngine()
+      await engine.ready
+      const task = await engine.taskService.create({
+        sessionId: SESSION_A,
+        title: '清理中断',
+        steps: threeSteps(),
+      })
+      const base = { sessionId: SESSION_A, taskId: task.taskId }
+      const rule = await engine.taskService.scheduleCreate({
+        ...base,
+        timing: { kind: 'every', everySeconds: 60 },
+      })
+      const input = { ...base, scheduleId: rule.scheduleId, occurrenceKey: '2026-01-01T00:00:00Z', defer: true }
+      const { run } = await engine.runService.start(input)
+      await engine.runService.cancelQueued(SESSION_A, task.taskId, run.runId)
+      vi.setSystemTime(new Date('2026-04-02T00:00:00Z'))
+      vi.spyOn(engine.repository, 'deleteRunIndex').mockRejectedValueOnce(new Error('crash'))
+      await expect(engine.runService.prune()).rejects.toThrow()
+      expect(engine.repository.listSteps(run.runId)).toHaveLength(0)
+      expect(engine.repository.requireRun(run.runId).pruneCutoff).toBe('2026-01-02T00:00:00.000Z')
+      await engine.dispose()
+      const next = buildEngine({ historyRetentionDays: 365 }, domain).engine
+      await next.ready
+      expect(next.repository.listRuns()).toHaveLength(0)
+      expect(next.repository.idempotency.size).toBe(0)
+      await expect(next.runService.start(input)).rejects.toMatchObject({
+        code: 'TASK_PERMISSION_DENIED',
+        retryable: false,
+      })
+      await next.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+it('E02 resumes the schema 2 anchor and keeps the larger floor across stale rule writes', async () => {
+  const { engine, domain } = buildEngine()
+  await engine.ready
+  const task = await engine.taskService.create({ sessionId: SESSION_A, title: '旧版升级', steps: threeSteps() })
+  const base = { sessionId: SESSION_A, taskId: task.taskId }
+  const rule = await engine.taskService.scheduleCreate({ ...base, timing: { kind: 'every', everySeconds: 60 } })
+  const before = engine.repository.requireTask(task.taskId)
+  const anchor = '2026-01-01T00:00:00.000Z'
+  const meta = engine.repository.readMetaState()!
+  const ledger = { ...meta.appliedMigrations }
+  delete ledger['floor-v1-complete']
+  await engine.repository.writeMetaState({ ...meta, appliedMigrations: { ...ledger, 'floor-v1-anchor': anchor } })
+  await engine.dispose()
+  const next = buildEngine({ historyRetentionDays: 1 }, domain).engine
+  await next.ready
+  const repo = next.repository
+  expect(repo.requireTask(task.taskId)).toMatchObject({
+    revision: before.revision,
+    updatedAt: before.updatedAt,
+    scheduleRef: { replayFloorAt: anchor },
+  })
+  await repo.protectSchedule(task.taskId, rule.scheduleId, '2026-01-02T00:00:00.000Z')
+  await repo.mutateTask(task.taskId, before.revision, current => ({
+    ...current,
+    title: '新标题',
+    scheduleRef: before.scheduleRef,
+  }))
+  expect(repo.requireTask(task.taskId).scheduleRef?.replayFloorAt).toBe('2026-01-02T00:00:00.000Z')
+  await expect(repo.protectSchedule(task.taskId, 'other-rule', '2026-01-03T00:00:00Z')).rejects.toMatchObject({
+    code: 'TASK_REVISION_CONFLICT',
+  })
+  await next.dispose()
+})
+
+it('E01 denies a direct queued claim when the reservation contradicts the original owner', async () => {
+  const {engine,domain} = buildEngine()
+  await engine.ready
+  const {taskId} = await engine.taskService.create({sessionId:SESSION_A,title:'核对排队记录',steps:threeSteps()})
+  const {run} = await engine.runService.start({
+    sessionId:SESSION_A,taskId,scheduleId:'rule-1',occurrenceKey:new Date().toISOString(),defer:true,
+  })
+  const key = idempotencyKeyOf(taskId, run.idempotencyKey!)
+  await engine.repository.idempotency.update(key, row => ({...row,ownerSessionId:SESSION_B}))
+  await engine.dispose()
+  const next = buildEngine({},domain).engine
+  await next.ready
+  try {
+    await expect(next.runService.begin({sessionId:SESSION_A,runId:run.runId})).rejects.toMatchObject({
+      code:'TASK_STORAGE_ERROR',retryable:false,
+    })
+    expect(next.repository.requireRun(run.runId).executionToken).toBeUndefined()
+    expect(next.repository.idempotency.get(key)?.ownerSessionId).toBe(SESSION_B)
+    expect(next.recheckIntegrity(SESSION_B)?.issues).toHaveLength(0)
+  } finally { await next.dispose() }
 })

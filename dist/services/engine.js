@@ -100,12 +100,18 @@ export class TaskEngine {
         if (!parseInstant(stamp))
             throw new TaskEngineError('TASK_STORAGE_ERROR', '升级保护时间无效');
         if (!ledger['floor-v1-anchor']) {
-            this.ctx.logger?.info?.('[background-task-engine] 首次建立定时保护下界 / Initial replay floor: ' + stamp + ', rules=' + targets.length);
+            this.ctx.logger?.info?.('[background-task-engine] 首次建立定时保护下界 / Initial replay floor: ' +
+                stamp +
+                ', rules=' +
+                targets.length);
             await repo.writeMetaState({ ...meta, appliedMigrations: { ...ledger, 'floor-v1-anchor': stamp } });
         }
         for (const task of targets)
             await repo.protectSchedule(task.taskId, task.scheduleRef.scheduleId, stamp);
-        await repo.writeMetaState({ ...meta, appliedMigrations: { ...ledger, 'floor-v1-anchor': stamp, 'floor-v1-complete': this.now() } });
+        await repo.writeMetaState({
+            ...meta,
+            appliedMigrations: { ...ledger, 'floor-v1-anchor': stamp, 'floor-v1-complete': this.now() },
+        });
     }
     async init() {
         const facility = this.ctx.storageDomain;

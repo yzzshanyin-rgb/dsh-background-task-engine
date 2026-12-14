@@ -11,7 +11,7 @@
  *   14.6 registration and missing-StorageDomain behaviour
  */
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SESSION_A, SESSION_B, THREE_STEPS, createHarness, errorCode, expectOk, type Harness, executionTokenFor } from '../helpers/harness.js'
 
 async function createTask(harness: Harness, session = SESSION_A, overrides: Record<string, unknown> = {}) {
@@ -510,7 +510,9 @@ describe('schedule linkage (PRD 14.3)', () => {
     expect(run.status).toBe('running')
   })
 
-  it('identifies task and occurrence from a scheduled delivery and dedupes repeats', async () => {
+  it('identifies task and occurrence from a scheduled delivery and dedupes repeats', async ({onTestFinished}) => {
+    vi.setSystemTime(new Date('2026-11-26T01:00:00Z'))
+    onTestFinished(() => vi.useRealTimers())
     const task = await createTask(harness)
     expectOk(
       await harness.call('task_schedule', SESSION_A, {
@@ -539,6 +541,16 @@ describe('schedule linkage (PRD 14.3)', () => {
       triggerPayload: delivery('2026-11-26T01:00:00.000Z'), occurrenceKey: 'wrong-occurrence',
     })
     expect(errorCode(conflict)).toBe('TASK_INVALID_ARGUMENTS')
+
+    const equivalent = expectOk(await harness.call('task_run_begin', SESSION_A, {
+      triggerPayload: delivery('2026-11-26T01:00:00.000Z'), occurrenceKey: '2026-11-26T09:00:00.000000000+08:00',
+    }))
+    expect(equivalent).toMatchObject({ runId: first.runId, deduplicated: true })
+    expect(equivalent).not.toHaveProperty('executionToken')
+    const changed = await harness.call('task_run_begin', SESSION_A, {
+      triggerPayload: delivery('2026-11-26T01:00:00.000Z'), occurrenceKey: '2026-11-26T09:00:00.000000001+08:00',
+    })
+    expect(errorCode(changed)).toBe('TASK_INVALID_ARGUMENTS')
 
     // Caller-specific keys must not split the authoritative schedule occurrence.
     const payload = delivery('2026-11-26T01:00:00.000Z')
@@ -748,16 +760,65 @@ describe('isolation, concurrency and safety (PRD 14.5)', () => {
   })
 })
 
-it('E04 rejects legacy whole-run skipped at the tool and service without touching the run',async()=>{
-  const h=createHarness()
-  try{
-    const task=await createTask(h)
-    const result=expectOk(await h.call('task_run',SESSION_A,{taskId:task.taskId}))
-    const engine=(await import('../../src/index.js')).engineOf(h.ctx)!
-    const run=engine.repository.requireRun(String(result.runId))
-    const args={runId:run.runId,executionToken:run.executionToken,status:'skipped'}
-    expect(errorCode(await h.call('task_run_finish',SESSION_A,args))).toBe('TASK_INVALID_ARGUMENTS')
-    await expect(engine.runService.finish({...args,sessionId:SESSION_A,status:'skipped' as never})).rejects.toMatchObject({code:'TASK_INVALID_ARGUMENTS',retryable:false})
+it('E04 rejects legacy whole-run skipped at the tool and service without touching the run', async () => {
+  const h = createHarness()
+  try {
+    const task = await createTask(h)
+    const result = expectOk(await h.call('task_run', SESSION_A, { taskId: task.taskId }))
+    const engine = (await import('../../src/index.js')).engineOf(h.ctx)!
+    const run = engine.repository.requireRun(String(result.runId))
+    const args = { runId: run.runId, executionToken: run.executionToken, status: 'skipped' }
+    expect(errorCode(await h.call('task_run_finish', SESSION_A, args))).toBe('TASK_INVALID_ARGUMENTS')
+    await expect(
+      engine.runService.finish({ ...args, sessionId: SESSION_A, status: 'skipped' as never }),
+    ).rejects.toMatchObject({ code: 'TASK_INVALID_ARGUMENTS', retryable: false })
     expect(engine.repository.requireRun(run.runId)).toEqual(run)
-  }finally{await h.dispose()}
+  } finally {
+    await h.dispose()
+  }
+})
+
+it.each(['service', 'tool'])('E04 enforces the finish matrix via %s', async path => {
+  const h = createHarness()
+  try {
+    const engine = (await import('../../src/index.js')).engineOf(h.ctx)!
+    for (const state of ['queued', 'blocked', 'terminal']) {
+      for (const status of ['succeeded', 'failed', 'blocked', 'interrupted'] as const) {
+        const task = await createTask(h)
+        const { run } = await engine.runService.start({
+          sessionId: SESSION_A,
+          taskId: String(task.taskId),
+          defer: state === 'queued',
+        })
+        const args = { runId: run.runId, executionToken: run.executionToken, summary: 'waiting' }
+        if (state !== 'queued') {
+          await engine.runService.finish({
+            ...args,
+            sessionId: SESSION_A,
+            status: state === 'blocked' ? 'blocked' : 'interrupted',
+          })
+        }
+        const expected =
+          state === 'terminal'
+            ? 'TASK_RUN_ALREADY_FINISHED'
+            : state === 'blocked' && (status === 'failed' || status === 'interrupted')
+              ? null
+              : 'TASK_STEP_ORDER_INVALID'
+        const input = { ...args, status, error: { code: 'FAIL', message: 'test' } }
+        if (path === 'tool') {
+          const result = await h.call('task_run_finish', SESSION_A, input)
+          if (expected) expect(errorCode(result)).toBe(expected)
+          else expectOk(result)
+        } else {
+          const result = engine.runService.finish({ ...input, sessionId: SESSION_A })
+          if (expected) await expect(result).rejects.toMatchObject({ code: expected })
+          else expect((await result).run.status).toBe(status)
+        }
+        if (state === 'queued') await engine.runService.cancelQueued(SESSION_A, run.taskId, run.runId)
+        expect(engine.repository.activeRuns.size).toBe(0)
+      }
+    }
+  } finally {
+    await h.dispose()
+  }
 })

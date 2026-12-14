@@ -856,7 +856,7 @@ describe('board schedule tests', () => {
       schedule.entries.set(scheduleId, { ...live, lastDelivery: { scheduledAt, deliveredAt: scheduledAt, targetSessionId: SESSION_A } })
       expect((await read()).body.schedule).toMatchObject({ latestDelivery: { scheduledAt, deliveredAt: scheduledAt, run: null } })
       const started = await engine.runService.start({ sessionId: SESSION_A, taskId: task.taskId,
-        triggerType: 'schedule', scheduleId, occurrenceKey: scheduledAt })
+        triggerType: 'schedule', scheduleId, occurrenceKey: scheduledAt.replace('Z','000000+00:00') })
       expect((await read()).body.schedule).toMatchObject({ latestDelivery: { run: { runId: started.run.runId, status: 'running' } } })
     } finally { await engine.dispose() }
   })
@@ -982,96 +982,208 @@ describe('session attention', () => {
   })
 })
 
-it('E03 reviews a lost acknowledgement without resending and binds a retry to one confirmation',async()=>{
-  const schedule=new FakeSchedule()
-  const {engine,taskId,routes}=await build(schedule)
-  const now=Date.now()
-  try{
+it('E03 reviews a lost acknowledgement without resending and binds a retry to one confirmation', async () => {
+  const schedule = new FakeSchedule()
+  const { engine, taskId, routes } = await build(schedule)
+  const now = Date.now()
+  try {
     vi.setSystemTime(now)
-    const rule=await engine.taskService.scheduleCreate({sessionId:SESSION_A,taskId,timing:{kind:'every',everySeconds:60}})
-    const body={session:SESSION_A,taskId,scheduleId:rule.scheduleId,expectedRevision:rule.revision,confirmed:true,requestId:'test_early_01'}
-    const post=(extra={})=>call(routes,'/action',{method:'POST',body:{...body,action:'schedule-test',...extra}})
-    const table=engine.repository.scheduleTests
-    vi.spyOn(table,'update').mockRejectedValueOnce(new Error('lost receipt'))
+    const rule = await engine.taskService.scheduleCreate({
+      sessionId: SESSION_A,
+      taskId,
+      timing: { kind: 'every', everySeconds: 60 },
+    })
+    const body = {
+      session: SESSION_A,
+      taskId,
+      scheduleId: rule.scheduleId,
+      expectedRevision: rule.revision,
+      confirmed: true,
+      requestId: 'test_early_01',
+    }
+    const post = (extra = {}) =>
+      call(routes, '/action', { method: 'POST', body: { ...body, action: 'schedule-test', ...extra } })
+    const table = engine.repository.scheduleTests
+    vi.spyOn(table, 'update').mockRejectedValueOnce(new Error('lost receipt'))
     await post()
-    const test=engine.repository.scheduleTestRows(taskId,rule.scheduleId)[0]!
+    const test = engine.repository.scheduleTestRows(taskId, rule.scheduleId)[0]!
     expect(test.requestStatus).toBe('requesting')
-    const review={action:'review-schedule-test',previousTestId:test.testId}
-    vi.setSystemTime(now+119000)
-    expect((await post(review)).body).toMatchObject({requestStatus:'uncertain',reviewToken:null})
-    vi.setSystemTime(now+120000)
-    const result=await post(review)
+    const review = { action: 'review-schedule-test', previousTestId: test.testId }
+    vi.setSystemTime(now + 119000)
+    expect((await post(review)).body).toMatchObject({ requestStatus: 'uncertain', reviewToken: null })
+    vi.setSystemTime(now + 120000)
+    const result = await post(review)
     expect(result.body.reviewToken).toEqual(expect.any(String))
-    expect(schedule.calls.filter(c=>c.op==='run')).toHaveLength(1)
-    const send={previousTestId:test.testId,reviewToken:result.body.reviewToken,requestId:'second_request_1'}
+    expect(schedule.calls.filter(c => c.op === 'run')).toHaveLength(1)
+    vi.setSystemTime(now + 420000)
+    const expired = await post({
+      previousTestId: test.testId,
+      reviewToken: result.body.reviewToken,
+      requestId: 'expired_token_1',
+    })
+    expect(expired.body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
+    expect(schedule.calls.filter(c => c.op === 'run')).toHaveLength(1)
+    const fresh = await post(review)
+    const send = {
+      previousTestId: test.testId,
+      reviewToken: fresh.body.reviewToken,
+      requestId: 'second_request_1',
+    }
     await post(send)
     await post(send)
-    await post({...send,requestId:'expired_intent_2'})
-    expect(schedule.calls.filter(c=>c.op==='run')).toHaveLength(2)
-  } finally {vi.useRealTimers();await engine.dispose()}
+    await post({ ...send, requestId: 'expired_intent_2' })
+    expect(schedule.calls.filter(c => c.op === 'run')).toHaveLength(2)
+  } finally {
+    vi.useRealTimers()
+    await engine.dispose()
+  }
 })
 
-it('E03 never reissues an in-flight request at 130 seconds and does not query the host from attention',async()=>{
-  const schedule=new FakeSchedule()
-  const {engine,routes,taskId}=await build(schedule)
-  const at=Date.now()
-  const delayed=Promise.withResolvers<{id:string}>()
-  try{
+it('E03 never reissues an in-flight request at 130 seconds and does not query the host from attention', async () => {
+  const schedule = new FakeSchedule()
+  const { engine, routes, taskId } = await build(schedule)
+  const at = Date.now()
+  const delayed = Promise.withResolvers<{ id: string }>()
+  try {
     vi.setSystemTime(at)
-    const rule=await engine.taskService.scheduleCreate({sessionId:SESSION_A,taskId,timing:{kind:'every',everySeconds:60}})
-    const send=vi.spyOn(schedule,'run').mockImplementation(()=>delayed.promise)
-    const body={session:SESSION_A,taskId,action:'schedule-test',confirmed:true,scheduleId:rule.scheduleId,expectedRevision:rule.revision,requestId:'inflight_01'}
-    const pending=call(routes,'/action',{method:'POST',body})
-    await vi.waitFor(()=>expect(send).toHaveBeenCalledTimes(1))
-    vi.setSystemTime(at+130000)
-    const first=engine.repository.scheduleTestRows(taskId,rule.scheduleId)[0]!
-    const review=await call(routes,'/action',{method:'POST',body:{...body,action:'review-schedule-test',previousTestId:first.testId}})
-    expect(review.body).toMatchObject({error:{code:'TASK_REVISION_CONFLICT'}})
-    await call(routes,'/action',{method:'POST',body:{...body,requestId:'inflight_02'}})
+    const rule = await engine.taskService.scheduleCreate({
+      sessionId: SESSION_A,
+      taskId,
+      timing: { kind: 'every', everySeconds: 60 },
+    })
+    const send = vi.spyOn(schedule, 'run').mockImplementation(() => delayed.promise)
+    const body = {
+      session: SESSION_A,
+      taskId,
+      action: 'schedule-test',
+      confirmed: true,
+      scheduleId: rule.scheduleId,
+      expectedRevision: rule.revision,
+      requestId: 'inflight_01',
+    }
+    const pending = call(routes, '/action', { method: 'POST', body })
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    vi.setSystemTime(at + 130000)
+    const first = engine.repository.scheduleTestRows(taskId, rule.scheduleId)[0]!
+    const review = await call(routes, '/action', {
+      method: 'POST',
+      body: { ...body, action: 'review-schedule-test', previousTestId: first.testId },
+    })
+    expect(review.body).toMatchObject({ error: { code: 'TASK_REVISION_CONFLICT' } })
+    await call(routes, '/action', { method: 'POST', body: { ...body, requestId: 'inflight_02' } })
     expect(send).toHaveBeenCalledTimes(1)
-    const reads=vi.spyOn(schedule,'view')
-    await call(routes,'/attention?scope=all&session='+SESSION_A)
-    await call(routes,'/overview?session='+SESSION_A)
+    const reads = vi.spyOn(schedule, 'view')
+    await call(routes, '/attention?scope=all&session=' + SESSION_A)
+    await call(routes, '/overview?session=' + SESSION_A)
     expect(reads).not.toHaveBeenCalled()
-    delayed.resolve({id:rule.scheduleId})
+    delayed.resolve({ id: rule.scheduleId })
     await pending
-    const res=await call(routes,'/attention?scope=all&session='+SESSION_A)
-    expect((res.body.items as any[]).filter(x=>x.reason==='schedule_test_review')).toHaveLength(1)
+    const res = await call(routes, '/attention?scope=all&session=' + SESSION_A)
+    expect((res.body.items as any[]).filter(x => x.reason === 'schedule_test_review')).toHaveLength(1)
     expect(reads).not.toHaveBeenCalled()
-  }finally{delayed.resolve({id:''});vi.useRealTimers();await engine.dispose()}
+  } finally {
+    delayed.resolve({ id: '' })
+    vi.useRealTimers()
+    await engine.dispose()
+  }
 })
 
-it('E05 reads only owned batch snapshots with one local lookup per id',async()=>{
-  const schedule=new FakeSchedule()
-  const {engine,routes,taskId}=await build(schedule)
-  try{
-    const read=vi.spyOn(schedule,'view')
-    const query=(taskIds:string[],session=SESSION_A)=>call(routes,'/batch-status',{method:'POST',body:{taskIds,session}})
-    expect((await query([taskId,taskId])).status).toBe(400)
-    const result=await query([taskId,'tsk_missing'])
-    expect(result.body.items).toMatchObject([{taskId,current:{revision:1,status:'active',tags:[]},scheduleReviewRequired:false},
-      {taskId:'tsk_missing',current:null}])
+it('E05 reads only owned batch snapshots with one local lookup per id', async () => {
+  const schedule = new FakeSchedule()
+  const { engine, routes, taskId } = await build(schedule)
+  try {
+    const read = vi.spyOn(schedule, 'view')
+    const query = (taskIds: string[], session = SESSION_A) =>
+      call(routes, '/batch-status', { method: 'POST', body: { taskIds, session } })
+    expect((await query([taskId, taskId])).status).toBe(400)
+    const result = await query([taskId, 'tsk_missing'])
+    expect(result.body.items).toMatchObject([
+      { taskId, current: { revision: 1, status: 'active', tags: [] }, scheduleReviewRequired: false },
+      { taskId: 'tsk_missing', current: null },
+    ])
     expect(JSON.stringify(result.body)).not.toContain('title')
-    expect((await query([taskId],SESSION_B)).body.items).toEqual([{taskId,current:null,scheduleReviewRequired:false}])
+    expect((await query([taskId], SESSION_B)).body.items).toEqual([
+      { taskId, current: null, scheduleReviewRequired: false },
+    ])
     expect(read).not.toHaveBeenCalled()
-    const conflict=await call(routes,'/batch-action',{method:'POST',body:{session:SESSION_A,action:'pause',items:[{taskId,expectedRevision:9}]}})
-    expect(conflict.body.items).toMatchObject([{taskId,success:false,current:{revision:1},error:{code:'TASK_REVISION_CONFLICT'}}])
-  }finally{await engine.dispose()}
+    const conflict = await call(routes, '/batch-action', {
+      method: 'POST',
+      body: { session: SESSION_A, action: 'pause', items: [{ taskId, expectedRevision: 9 }] },
+    })
+    expect(conflict.body.items).toMatchObject([
+      { taskId, success: false, current: { revision: 1 }, error: { code: 'TASK_REVISION_CONFLICT' } },
+    ])
+  } finally {
+    await engine.dispose()
+  }
 })
 
-it('E07 previews three times without writing or contacting the host',async()=>{
-  const schedule=new FakeSchedule()
-  const {engine,routes,taskId}=await build(schedule)
-  try{
-    const snapshot=engine.repository.requireTask(taskId)
-    const before=schedule.calls.length
-    const preview=(count?:number)=>call(routes,'/action',{method:'POST',body:{session:SESSION_A,taskId,
-      action:'configure-schedule',operation:'preview',expectedRevision:snapshot.revision,count,timing:{kind:'every',everySeconds:60}}})
+it('E07 previews three times without writing or contacting the host', async () => {
+  const schedule = new FakeSchedule()
+  const { engine, routes, taskId } = await build(schedule)
+  try {
+    const snapshot = engine.repository.requireTask(taskId)
+    const before = schedule.calls.length
+    const preview = (count?: number) =>
+      call(routes, '/action', {
+        method: 'POST',
+        body: {
+          session: SESSION_A,
+          taskId,
+          action: 'configure-schedule',
+          operation: 'preview',
+          expectedRevision: snapshot.revision,
+          count,
+          timing: { kind: 'every', everySeconds: 60 },
+        },
+      })
     expect((await preview()).body.occurrences).toHaveLength(1)
     expect((await preview(3)).body.occurrences).toHaveLength(3)
     expect((await preview(4)).status).toBe(400)
     expect((await preview(1.5)).status).toBe(400)
     expect(schedule.calls.length).toBe(before)
     expect(engine.repository.requireTask(taskId)).toEqual(snapshot)
-  }finally{await engine.dispose()}
+  } finally {
+    await engine.dispose()
+  }
+})
+
+it.each(['missing', 'rpc', 'foreign'])('E03 disables tests when the host rule is %s', async kind => {
+  const schedule = new FakeSchedule()
+  const { engine, taskId, routes } = await build(schedule)
+  try {
+    const { scheduleId, revision } = await engine.taskService.scheduleCreate({
+      sessionId: SESSION_A,
+      taskId,
+      timing: { kind: 'every', everySeconds: 60 },
+    })
+    const live = schedule.entries.get(scheduleId)!
+    if (kind === 'missing') schedule.entries.delete(scheduleId)
+    if (kind === 'foreign')
+      schedule.entries.set(scheduleId, { ...live, target: { kind: 'session', sessionId: SESSION_B } })
+    if (kind === 'rpc') vi.spyOn(schedule, 'view').mockRejectedValue(new Error('rpc'))
+    const detail = await call(routes, `/task?session=${SESSION_A}&taskId=${taskId}`)
+    expect(detail.body.schedule).toMatchObject({
+      hostStatus: kind === 'missing' ? 'missing' : 'unverified',
+      canTest: false,
+      latestDelivery: null,
+    })
+    expect(JSON.stringify(detail.body)).not.toContain(SESSION_B)
+    const response = await call(routes, '/action', {
+      method: 'POST',
+      body: {
+        session: SESSION_A,
+        taskId,
+        scheduleId,
+        action: 'schedule-test',
+        expectedRevision: revision,
+        requestId: 'test_host_00',
+        confirmed: true,
+      },
+    })
+    expect(response.status).toBe(403)
+    expect(schedule.calls.filter(c => c.op === 'run')).toHaveLength(0)
+  } finally {
+    await engine.dispose()
+  }
 })

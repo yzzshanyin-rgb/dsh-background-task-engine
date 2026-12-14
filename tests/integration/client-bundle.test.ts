@@ -1488,123 +1488,213 @@ describe('audit UI and session priority regressions', () => {
   })
 })
 
-describe('E05/E06 board operations',()=>{
-  function setup(fetchImpl:(url:string,init?:any)=>Promise<unknown>){
-    const harness=mountClient(createForm(DEFAULTS),[ROW_ID],{session:'sess_alpha_0001',fetchImpl})
-    const {Component}=registrationsFor(harness,'conversation.composer.dock')[0]!
-    const render=async()=>{
-      if(!vi.isFakeTimers())return settle(harness,Component,{})
-      harness.render(Component,{})
+describe('E05/E06 board operations', () => {
+  function setup(fetchImpl: (url: string, init?: any) => Promise<unknown>) {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], { session: 'sess_alpha_0001', fetchImpl })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = async () => {
+      if (!vi.isFakeTimers()) return settle(harness, Component, {})
+      harness.render(Component, {})
       await vi.advanceTimersByTimeAsync(0)
-      return harness.render(Component,{})
+      return harness.render(Component, {})
     }
-    const button=(tree:TreeNode|null,name:string)=>findAll(tree,n=>n.type==='button'&&textOf(n).startsWith(name))[0]!.props as any
-    const select=async(i:number)=>{(findAll(await render(),n=>n.props.type==='checkbox')[i]!.props.onChange as Function)()}
-    return {render,button,select}
+    const button = (tree: TreeNode | null, name: string) =>
+      findAll(tree, n => n.type === 'button' && textOf(n).startsWith(name))[0]!.props as any
+    const select = async (i: number) => {
+      ;(findAll(await render(), n => n.props.type === 'checkbox')[i]!.props.onChange as Function)()
+    }
+    return { render, button, select }
   }
 
-  it('isolates two unresolved rows and only sends newly confirmed revisions',async()=>{
-    const rows=Array.from({length:20},(_,i)=>({...BOARD_FIXTURE.items[0],taskId:'tsk_'+i,title:'sample '+i}))
-    const writes:any[]=[], checks:any[]=[]
-    const {render,select,button}=setup(async(url,init)=>{
-      if(url.endsWith('/batch-action')){
-        const body=JSON.parse(init.body)
+  it('isolates two unresolved rows and only sends newly confirmed revisions', async () => {
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      ...BOARD_FIXTURE.items[0],
+      taskId: 'tsk_' + i,
+      title: 'sample ' + i,
+    }))
+    const writes: any[] = [],
+      checks: any[] = []
+    const { render, select, button } = setup(async (url, init) => {
+      if (url.endsWith('/batch-action')) {
+        const body = JSON.parse(init.body)
         writes.push(body)
-        return jsonResponse({items:body.items.map(({taskId}:any,i:number)=>i<18?{taskId,success:true}:
-          {taskId,success:false,error:{code:i===18?'TASK_REVISION_CONFLICT':'TASK_ALREADY_RUNNING'}})})
+        return jsonResponse({
+          items: body.items.map(({ taskId }: any, i: number) =>
+            i < 18
+              ? { taskId, success: true }
+              : {
+                  taskId,
+                  success: false,
+                  error: { code: i === 18 ? 'TASK_REVISION_CONFLICT' : 'TASK_ALREADY_RUNNING' },
+                },
+          ),
+        })
       }
-      if(url.endsWith('/batch-status')){
-        const ids=JSON.parse(init.body).taskIds
+      if (url.endsWith('/batch-status')) {
+        const ids = JSON.parse(init.body).taskIds
         checks.push(ids)
-        return jsonResponse({items:ids.map((taskId:string)=>({taskId,current:{revision:3,status:'active',tags:[]},scheduleReviewRequired:false}))})
+        return jsonResponse({
+          items: ids.map((taskId: string) => ({
+            taskId,
+            current: { revision: 3, status: 'active', tags: [] },
+            scheduleReviewRequired: false,
+          })),
+        })
       }
-      return jsonResponse({items:rows})
+      return jsonResponse({ items: rows })
     })
-    toggleBoard(await render(),true)
-    for(let i=0;i<20;i++)await select(i)
-    const click=button(await render(),'执行批量操作').onClick
-    click();click()
+    toggleBoard(await render(), true)
+    for (let i = 0; i < 20; i++) await select(i)
+    const click = button(await render(), '执行批量操作').onClick
+    click()
+    click()
     expect(textOf(await render())).toContain('成功 18 项，需处理 2')
-    button(await render(),'核对当前状态').onClick()
-    button(await render(),'确认重试').onClick()
+    button(await render(), '核对当前状态').onClick()
+    button(await render(), '确认重试').onClick()
     await render()
-    expect(checks).toEqual([['tsk_18','tsk_19']])
+    expect(checks).toEqual([['tsk_18', 'tsk_19']])
     expect(writes).toHaveLength(2)
-    expect(writes[1].items).toEqual([{taskId:'tsk_18',expectedRevision:3}])
+    expect(writes[1].items).toEqual([{ taskId: 'tsk_18', expectedRevision: 3 }])
   })
 
-  it('retains unknown rows on a malformed 429 and never retries on timeout',async()=>{
+  it('checks fifty selected IDs across pages once after a disconnect without assuming attribution', async () => {
+    const writes: string[][] = [],
+      checks: string[][] = []
+    const { render, select, button } = setup(async (url, init) => {
+      if (url.endsWith('/batch-action')) {
+        writes.push(JSON.parse(init.body).items.map((row: { taskId: string }) => row.taskId))
+        throw new Error('disconnected')
+      }
+      if (url.endsWith('/batch-status')) {
+        const ids: string[] = JSON.parse(init.body).taskIds
+        checks.push(ids)
+        return jsonResponse({
+          items: ids
+            .slice(0, 49)
+            .map((taskId, i) => ({
+              taskId,
+              current: i === 2 ? null : { revision: 3, status: i === 0 ? 'paused' : 'active', tags: [] },
+              scheduleReviewRequired: i === 1,
+            })),
+        })
+      }
+      const page = Number(new URL(url, 'http://localhost').searchParams.get('cursor') || 1)
+      return jsonResponse({
+        items: Array.from({ length: 20 }, (_, i) => ({
+          ...BOARD_FIXTURE.items[0],
+          taskId: 'tsk_' + (20 * (page - 1) + i),
+        })),
+        nextCursor: page < 3 ? String(page + 1) : null,
+      })
+    })
+    toggleBoard(await render(), true)
+    for (let i = 0; i < 50; i++) {
+      if (i === 20 || i === 40) button(await render(), '加载更多').onClick()
+      await select(i)
+    }
+    button(await render(), '执行批量操作').onClick()
+    const check = button(await render(), '核对当前状态').onClick
+    check()
+    check()
+    const tree = await render()
+    expect(textOf(tree)).toContain('当前已是目标状态')
+    expect(textOf(tree)).toContain('结果未知')
+    expect(textOf(tree)).toContain('请先核对定时台账')
+    expect(findAll(tree, n => n.type === 'button' && textOf(n).startsWith('确认另起操作'))).toHaveLength(46)
+    expect(writes).toEqual([Array.from({ length: 50 }, (_, i) => 'tsk_' + i)])
+    expect(checks).toEqual(writes)
+  })
+
+  it('retains unknown rows on a malformed 429 and never retries on timeout', async () => {
     vi.useFakeTimers()
-    try{
-      let posts=0
-      const {render,select,button}=setup(async url=>{
-        if(url.endsWith('/batch-action')){
+    try {
+      let posts = 0
+      const { render, select, button } = setup(async url => {
+        if (url.endsWith('/batch-action')) {
           posts++
-          return {...jsonResponse({},429,{'retry-after':'invalid'}),text:async()=>'<error>'}
+          return { ...jsonResponse({}, 429, { 'retry-after': 'invalid' }), text: async () => '<error>' }
         }
         return jsonResponse(BOARD_FIXTURE)
       })
-      toggleBoard(await render(),true)
+      toggleBoard(await render(), true)
       await select(0)
-      button(await render(),'执行批量操作').onClick()
+      button(await render(), '执行批量操作').onClick()
       expect(textOf(await render())).toContain('结果未知')
-      expect(button(await render(),'核对当前状态').disabled).toBe(true)
-      for(let i=0;i<3;i++){await vi.advanceTimersByTimeAsync(1000);await render()}
-      expect(button(await render(),'核对当前状态').disabled).toBe(false)
+      expect(button(await render(), '核对当前状态').disabled).toBe(true)
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(1000)
+        await render()
+      }
+      expect(button(await render(), '核对当前状态').disabled).toBe(false)
       expect(posts).toBe(1)
-    }finally{vi.useRealTimers()}
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
-it.each(['tasks','attention'])('E06 reads five pages of %s exactly once',async endpoint=>{
-  const reads:number[]=[]
-  const harness=mountClient(createForm(DEFAULTS),[ROW_ID],{
-    session:'sess_alpha_0001',
-    fetchImpl:async url=>{
-      if(!url.includes('/'+endpoint+'?'))return jsonResponse(BOARD_FIXTURE)
-      const page=Number(new URL(url,'http://localhost').searchParams.get('cursor')||1)
+it.each(['tasks', 'attention'])('E06 reads five pages of %s exactly once', async endpoint => {
+  const reads: number[] = []
+  const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+    session: 'sess_alpha_0001',
+    fetchImpl: async url => {
+      if (!url.includes('/' + endpoint + '?')) return jsonResponse(BOARD_FIXTURE)
+      const page = Number(new URL(url, 'http://localhost').searchParams.get('cursor') || 1)
       reads.push(page)
-      return jsonResponse({items:Array.from({length:20},(_,i)=>({
-        ...BOARD_FIXTURE.items[0],taskId:'tsk_'+page+'_'+i,itemId:'attention_'+page+'_'+i,
-        reason:'failed',primaryAction:'view-task',enteredAt:'2026-12-14T00:00:00Z'})),
-        nextCursor:page===5?null:String(page+1),total:100})
-    }
+      return jsonResponse({
+        items: Array.from({ length: 20 }, (_, i) => ({
+          ...BOARD_FIXTURE.items[0],
+          taskId: 'tsk_' + page + '_' + i,
+          itemId: 'attention_' + page + '_' + i,
+          reason: 'failed',
+          primaryAction: 'view-task',
+          enteredAt: '2026-12-14T00:00:00Z',
+        })),
+        nextCursor: page === 5 ? null : String(page + 1),
+        total: 100,
+      })
+    },
   })
-  const {Component}=registrationsFor(harness,'conversation.composer.dock')[0]!
-  const render=()=>settle(harness,Component,{})
-  const button=async(name:string)=>findAll(await render(),n=>n.type==='button'&&textOf(n)===name)[0]!.props.onClick as Function
-  toggleBoard(await render(),true)
-  if(endpoint==='attention')(await button('待处理'))()
-  for(let i=1;i<5;i++){
-    const more=await button('加载更多')
-    more();more()
+  const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+  const render = () => settle(harness, Component, {})
+  const button = async (name: string) =>
+    findAll(await render(), n => n.type === 'button' && textOf(n) === name)[0]!.props.onClick as Function
+  toggleBoard(await render(), true)
+  if (endpoint === 'attention') (await button('待处理'))()
+  for (let i = 1; i < 5; i++) {
+    const more = await button('加载更多')
+    more()
+    more()
   }
-  const tree=await render()
-  expect(reads).toEqual([1,2,3,4,5])
-  expect(findAll(tree,n=>!!n.props[endpoint==='tasks'?'data-task-id':'data-attention-id'])).toHaveLength(100)
+  const tree = await render()
+  expect(reads).toEqual([1, 2, 3, 4, 5])
+  expect(findAll(tree, n => !!n.props[endpoint === 'tasks' ? 'data-task-id' : 'data-attention-id'])).toHaveLength(
+    100,
+  )
 })
 
-it('E06 retries just the failed cursor, keeps newer revisions and stops a cursor loop',async()=>{
-  const reads:number[]=[]
-  const harness=mountClient(createForm(DEFAULTS),[ROW_ID],{
-    session:'sess_alpha_0001',
-    fetchImpl:async url=>{
-      const page=Number(new URL(url,'http://localhost').searchParams.get('cursor')||1)
+it('E06 retries just the failed cursor, keeps newer revisions and stops a cursor loop', async () => {
+  const reads: number[] = []
+  const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+    session: 'sess_alpha_0001',
+    fetchImpl: async url => {
+      const page = Number(new URL(url, 'http://localhost').searchParams.get('cursor') || 1)
       reads.push(page)
-      if(reads.length===4)throw Error('offline')
-      const row={...BOARD_FIXTURE.items[0],title:'page '+page,taskId:'tsk_page'+page}
-      const items=page===4?[row,{...row,taskId:'tsk_page1',revision:1,title:'old'}]:[row]
-      return jsonResponse({items,nextCursor:String(Math.min(4,page+1))})
-    }
+      if (reads.length === 4) throw Error('offline')
+      const row = { ...BOARD_FIXTURE.items[0], title: 'page ' + page, taskId: 'tsk_page' + page }
+      const items = page === 4 ? [row, { ...row, taskId: 'tsk_page1', revision: 1, title: 'old' }] : [row]
+      return jsonResponse({ items, nextCursor: String(Math.min(4, page + 1)) })
+    },
   })
-  const {Component}=registrationsFor(harness,'conversation.composer.dock')[0]!
-  const render=()=>settle(harness,Component,{})
-  const button=async(name:string)=>findAll(await render(),n=>n.type==='button'&&textOf(n)===name)[0]?.props.onClick as Function
-  toggleBoard(await render(),true)
-  for(let i=0;i<3;i++)(await button('加载更多'))()
+  const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+  const render = () => settle(harness, Component, {})
+  const button = async (name: string) =>
+    findAll(await render(), n => n.type === 'button' && textOf(n) === name)[0]?.props.onClick as Function
+  toggleBoard(await render(), true)
+  for (let i = 0; i < 3; i++) (await button('加载更多'))()
   expect(textOf(await render())).toContain('page 3')
   ;(await button('重试'))()
   expect(textOf(await render())).toContain('page 1')
   expect(await button('加载更多')).toBeUndefined()
-  expect(reads).toEqual([1,2,3,4,4])
+  expect(reads).toEqual([1, 2, 3, 4, 4])
 })

@@ -112,24 +112,58 @@ export function normalizeTaskTags(input: string[]): string[] {
 
 export class TaskService {
   private readonly inFlightTests = new Set<string>()
-  private readonly reviews = new Map<string, { token: string; expires: number; revision: number; sessionId: string }>()
+  private readonly reviews = new Map<
+    string,
+    { token: string; expires: number; revision: number; sessionId: string }
+  >()
   private readonly unsavedTests = new Map<string, ScheduleTest>()
 
   testState(test: ScheduleTest, runs: RunRecord[]) {
     const key = test.occurrenceKey
-    const matching = key ? runs.filter(r => !r.resumesRunId && r.taskId === test.taskId && r.scheduleId === test.scheduleId
-      && r.triggerType === 'schedule' && r.taskOwnerSessionId === test.ownerSessionId && sameCanonicalOccurrence(key,r.occurrenceKey)) : []
-    const valid = parseInstant(test.deliveredAt) && parseInstant(test.requestedAt) && parseInstant(key)
-      && compareTimes(test.deliveredAt!,test.requestedAt)>=0
-    const conflict = matching.length>1 || matching.some(r=>r.sessionId!==test.ownerSessionId) || test.errorCode==='RECEIPT_CONFLICT'
-    const run = !conflict && valid ? matching[0] ?? null : null
+    const matching = key
+      ? runs.filter(
+          r =>
+            !r.resumesRunId &&
+            r.taskId === test.taskId &&
+            r.scheduleId === test.scheduleId &&
+            r.triggerType === 'schedule' &&
+            r.taskOwnerSessionId === test.ownerSessionId &&
+            sameCanonicalOccurrence(key, r.occurrenceKey),
+        )
+      : []
+    const valid =
+      parseInstant(test.deliveredAt) &&
+      parseInstant(test.requestedAt) &&
+      parseInstant(key) &&
+      compareTimes(test.deliveredAt!, test.requestedAt) >= 0
+    const conflict =
+      matching.length > 1 ||
+      (matching.length > 0 && !valid) ||
+      matching.some(r => r.sessionId !== test.ownerSessionId) ||
+      test.errorCode === 'RECEIPT_CONFLICT'
+    const run = !conflict && valid ? (matching[0] ?? null) : null
     const correlation = conflict ? 'conflict' : run ? 'matched' : key ? 'key_only' : 'unknown'
-    const deadline = Date.parse(test.requestedAt)+120000
-    const due = Date.parse(this.now())>=deadline
-    const reviewState = this.inFlightTests.has(test.testId) ? (due?'still_processing':'in_flight')
-      : conflict ? 'conflict' : run ? 'matched' : test.requestStatus==='rejected' ? 'rejected'
-      : due || ['requesting','uncertain'].includes(test.requestStatus) ? 'review' : 'tracking'
-    return { correlation, run, reviewState, reviewAfter: Number.isFinite(deadline)?new Date(deadline).toISOString():null }
+    const deadline = Date.parse(test.requestedAt) + 120000
+    const due = Date.parse(this.now()) >= deadline
+    const reviewState = this.inFlightTests.has(test.testId)
+      ? due
+        ? 'still_processing'
+        : 'in_flight'
+      : conflict
+        ? 'conflict'
+        : run
+          ? 'matched'
+          : test.requestStatus === 'rejected'
+            ? 'rejected'
+            : due || ['requesting', 'uncertain'].includes(test.requestStatus)
+              ? 'review'
+              : 'tracking'
+    return {
+      correlation,
+      run,
+      reviewState,
+      reviewAfter: Number.isFinite(deadline) ? new Date(deadline).toISOString() : null,
+    }
   }
 
   constructor(
@@ -867,100 +901,192 @@ export class TaskService {
       try {
         const entry = await this.schedules.view(ref.scheduleId)
         if (!entry) hostStatus = 'missing'
-        else if (entry.target?.kind === 'session' && entry.target.sessionId === sessionId
-          && entry.status && ['active','paused','ended'].includes(entry.status)) {
+        else if (
+          entry.target?.kind === 'session' &&
+          entry.target.sessionId === sessionId &&
+          entry.status &&
+          ['active', 'paused', 'ended'].includes(entry.status)
+        ) {
           live = entry
           hostStatus = entry.status
         }
-      } catch { /* An RPC failure is not proof of deletion. */ }
+      } catch {
+        /* An RPC failure is not proof of deletion. */
+      }
     }
     const now = new Date(this.now())
-    const hostNext = live?.status === 'active' ? live.nextRunAt ?? live.scheduledAt : undefined
+    const hostNext = live?.status === 'active' ? (live.nextRunAt ?? live.scheduledAt) : undefined
     const predicted = describeNextRun(ref.timing as never, now, ref.nextRunAt)
     const future = (time: string | undefined) => time !== undefined && Date.parse(time) > now.getTime()
-    const next = ref.state === 'active' && live?.status !== 'paused' && live?.status !== 'ended'
-      ? future(hostNext) ? hostNext : future(predicted) ? predicted : undefined
-      : undefined
-    const test = this.repo.scheduleTestRows(task.taskId, ref.scheduleId).find(item => !item.reusesTestId && item.ownerSessionId===sessionId)
+    const next =
+      ref.state === 'active' && live?.status !== 'paused' && live?.status !== 'ended'
+        ? future(hostNext)
+          ? hostNext
+          : future(predicted)
+            ? predicted
+            : undefined
+        : undefined
+    const test = this.repo
+      .scheduleTestRows(task.taskId, ref.scheduleId)
+      .find(item => !item.reusesTestId && item.ownerSessionId === sessionId)
     const ownsTarget = live?.target?.kind === 'session' && live.target.sessionId === sessionId
     const receipt = ownsTarget ? live?.lastDelivery : undefined
-    const validReceipt = receipt?.targetSessionId === sessionId && parseInstant(receipt.scheduledAt)
-      && parseInstant(receipt.deliveredAt) ? receipt : undefined
-    const originals = this.repo.listRunIndexByTask(task.taskId,{limit:Infinity}).rows.flatMap(row=>{
-      const r=this.repo.getRun(row.runId)
-      return r && r.taskId===task.taskId && r.taskOwnerSessionId===sessionId && r.triggerType==='schedule'
-        && r.scheduleId===ref.scheduleId && !r.resumesRunId ? [r] : []
-    })
-    const latestScheduledRun = originals.find(r=>r.sessionId===sessionId) ?? null
-    const matches = validReceipt ? originals.filter(r=>sameCanonicalOccurrence(r.occurrenceKey,validReceipt.scheduledAt)) : []
-    const conflict = matches.length>1 || matches.some(r=>r.sessionId!==sessionId)
-    const delivered = conflict ? null : matches[0] ?? null
-    const reviewAfter = validReceipt && new Date(Date.parse(validReceipt.deliveredAt)+120000).toISOString()
-    const latestDelivery = validReceipt ? {
-      scheduledAt: validReceipt.scheduledAt, deliveredAt: validReceipt.deliveredAt, run: delivered,
-      correlation: conflict?'conflict':delivered?'matched':'key_only', reviewAfter,
-      reviewState: conflict?'conflict':delivered?'matched':Date.parse(reviewAfter!)<=now.getTime()?'review':'tracking',
-    } : null
+    const validReceipt =
+      receipt?.targetSessionId === sessionId &&
+      parseInstant(receipt.scheduledAt) &&
+      parseInstant(receipt.deliveredAt)
+        ? receipt
+        : undefined
+    // Conflicting historical rows may be deliberately absent from the derived index.
+    const originals = this.repo
+      .listRunsByTask(task.taskId)
+      .filter(
+        r =>
+          r.taskOwnerSessionId === sessionId &&
+          r.triggerType === 'schedule' &&
+          r.scheduleId === ref.scheduleId &&
+          !r.resumesRunId,
+      )
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.runId.localeCompare(a.runId))
+    const latestScheduledRun = originals.find(r => r.sessionId === sessionId) ?? null
+    const matches = validReceipt
+      ? originals.filter(r => sameCanonicalOccurrence(r.occurrenceKey, validReceipt.scheduledAt))
+      : []
+    const conflict = matches.length > 1 || matches.some(r => r.sessionId !== sessionId)
+    const delivered = conflict ? null : (matches[0] ?? null)
+    const reviewAfter = validReceipt && new Date(Date.parse(validReceipt.deliveredAt) + 120000).toISOString()
+    const latestDelivery = validReceipt
+      ? {
+          scheduledAt: validReceipt.scheduledAt,
+          deliveredAt: validReceipt.deliveredAt,
+          run: delivered,
+          correlation: conflict ? 'conflict' : delivered ? 'matched' : 'key_only',
+          reviewAfter,
+          reviewState: conflict
+            ? 'conflict'
+            : delivered
+              ? 'matched'
+              : Date.parse(reviewAfter!) <= now.getTime()
+                ? 'review'
+                : 'tracking',
+        }
+      : null
     const canTest = task.status === 'active' && ref.state === 'active' && live?.status === 'active' && ownsTarget
     return {
-      scheduleId: ref.scheduleId, state: ref.state, timingKind: ref.timingKind, timing: ref.timing,
-      nextRunAt: next ?? null, nextRunSource: next === undefined ? null : next === hostNext ? 'host' : 'estimated',
+      scheduleId: ref.scheduleId,
+      state: ref.state,
+      timingKind: ref.timingKind,
+      timing: ref.timing,
+      nextRunAt: next ?? null,
+      nextRunSource: next === undefined ? null : next === hostNext ? 'host' : 'estimated',
       hostStatus,
-      hostScheduledAt: live?.scheduledAt ?? null, lastError: ref.lastError ?? null, canTest,
+      hostScheduledAt: live?.scheduledAt ?? null,
+      lastError: ref.lastError ?? null,
+      canTest,
       pastDue: ref.timingKind === 'at' && predicted !== undefined && Date.parse(predicted) <= now.getTime(),
       latestScheduledRun,
       latestDelivery,
-      latestTest: test ? {
-        testId: test.testId, requestStatus: test.requestStatus, requestedAt: test.requestedAt,
-        ...this.testState(test, originals), deliveredAt: test.deliveredAt ?? null,
-        trackUntil: new Date(Date.parse(test.requestedAt) + 120_000).toISOString(),
-        canCorrelate: test.occurrenceKey !== undefined, errorCode: test.errorCode ?? null,
-      } : null,
+      latestTest: test
+        ? {
+            testId: test.testId,
+            requestStatus: test.requestStatus,
+            requestedAt: test.requestedAt,
+            ...this.testState(test, originals),
+            deliveredAt: test.deliveredAt ?? null,
+            trackUntil: new Date(Date.parse(test.requestedAt) + 120_000).toISOString(),
+            canCorrelate: test.occurrenceKey !== undefined,
+            errorCode: test.errorCode ?? null,
+          }
+        : null,
     }
   }
 
-  async reviewScheduleTest(input: {sessionId:string;taskId:string;scheduleId:string;expectedRevision:number;previousTestId:string}) {
+  async reviewScheduleTest(input: {
+    sessionId: string
+    taskId: string
+    scheduleId: string
+    expectedRevision: number
+    previousTestId: string
+  }) {
     const check = () => {
       const task = this.checkScheduleRevision(input)
-      const test = this.repo.scheduleTestRows(task.taskId,input.scheduleId).find(t=>!t.reusesTestId)
-      if (task.scheduleRef?.scheduleId!==input.scheduleId || !test || test.testId!==input.previousTestId
-        || test.ownerSessionId!==input.sessionId || this.inFlightTests.has(test.testId)) {
-        throw new TaskEngineError('TASK_REVISION_CONFLICT','请求仍在处理或规则已变化，请刷新。')
+      const test = this.repo.scheduleTestRows(task.taskId, input.scheduleId).find(t => !t.reusesTestId)
+      if (
+        task.scheduleRef?.scheduleId !== input.scheduleId ||
+        !test ||
+        test.testId !== input.previousTestId ||
+        test.ownerSessionId !== input.sessionId ||
+        this.inFlightTests.has(test.testId)
+      ) {
+        throw new TaskEngineError('TASK_REVISION_CONFLICT', '请求仍在处理或规则已变化，请刷新。')
       }
-      return {task,test}
+      return { task, test }
     }
-    const before = await this.ownerLock.runExclusive(input.sessionId,async()=>check())
-    const board = await this.boardSchedule(input.sessionId,before.task)
-    return this.ownerLock.runExclusive(input.sessionId,async()=>{
-      let {test}=check()
-      if(test.requestStatus!==before.test.requestStatus) throw new TaskEngineError('TASK_REVISION_CONFLICT','试触发记录已变化。')
-      if(test.requestStatus==='requesting'){
+    const before = await this.ownerLock.runExclusive(input.sessionId, async () => check())
+    const board = await this.boardSchedule(input.sessionId, before.task)
+    return this.ownerLock.runExclusive(input.sessionId, async () => {
+      let { test } = check()
+      if (test.requestStatus !== before.test.requestStatus)
+        throw new TaskEngineError('TASK_REVISION_CONFLICT', '试触发记录已变化。')
+      if (test.requestStatus === 'requesting') {
         // Only the response of this specific RPC can establish ownership of a receipt.
-        test={...(this.unsavedTests.get(test.testId) ?? test),requestStatus:'uncertain'}
+        test = { ...(this.unsavedTests.get(test.testId) ?? test), requestStatus: 'uncertain' }
         await this.repo.saveScheduleTest(test)
         this.unsavedTests.delete(test.testId)
       }
-      const state=this.testState(test,this.repo.listRunsByTask(input.taskId))
-      const now=Date.parse(this.now())
-      for(const [id,r] of this.reviews) if(r.expires<=now)this.reviews.delete(id)
-      const reviewToken=board?.canTest && state.reviewState==='review' && state.reviewAfter && now>=Date.parse(state.reviewAfter)
-        && !state.run && state.correlation!=='conflict' ? randomUUID() : null
-      if(reviewToken)this.reviews.set(test.testId,{token:reviewToken,expires:now+300000,sessionId:input.sessionId,revision:input.expectedRevision})
-      return {testId:test.testId, requestStatus:test.requestStatus,reviewToken,reviewState:state.reviewState,runId:state.run?.runId??null}
+      const state = this.testState(test, this.repo.listRunsByTask(input.taskId))
+      const now = Date.parse(this.now())
+      for (const [id, r] of this.reviews) if (r.expires <= now) this.reviews.delete(id)
+      this.reviews.delete(test.testId)
+      const reviewToken =
+        board?.canTest &&
+        state.reviewState === 'review' &&
+        state.reviewAfter &&
+        now >= Date.parse(state.reviewAfter) &&
+        !state.run &&
+        state.correlation !== 'conflict'
+          ? randomUUID()
+          : null
+      if (reviewToken)
+        this.reviews.set(test.testId, {
+          token: reviewToken,
+          expires: now + 300000,
+          sessionId: input.sessionId,
+          revision: input.expectedRevision,
+        })
+      return {
+        testId: test.testId,
+        requestStatus: test.requestStatus,
+        reviewToken,
+        reviewState: state.reviewState,
+        runId: state.run?.runId ?? null,
+      }
     })
   }
 
-  async testSchedule(input: { sessionId: string; taskId: string; scheduleId: string; expectedRevision: number;
-    requestId: string; previousTestId?: string; reviewToken?: string; confirmed: boolean }) {
+  async testSchedule(input: {
+    sessionId: string
+    taskId: string
+    scheduleId: string
+    expectedRevision: number
+    requestId: string
+    previousTestId?: string
+    reviewToken?: string
+    confirmed: boolean
+  }) {
     // Reserve under the same lock as rule changes. Release before invoking the
     // host, which can deliver into a tool that needs the same owner lock.
     const reservation = await this.ownerLock.runExclusive(input.sessionId, async () => {
       const task = this.repo.requireOwnedTask(input.taskId, input.sessionId)
-      const tests = this.repo.scheduleTestRows(task.taskId, input.scheduleId).filter(t=>t.ownerSessionId===input.sessionId)
+      const tests = this.repo
+        .scheduleTestRows(task.taskId, input.scheduleId)
+        .filter(t => t.ownerSessionId === input.sessionId)
       const existing = tests.find(test => test.requestId === input.requestId)
-      if (existing) return {
-        test: tests.find(test => test.testId === existing.reusesTestId) ?? existing, created: false,
-      }
+      if (existing)
+        return {
+          test: tests.find(test => test.testId === existing.reusesTestId) ?? existing,
+          created: false,
+        }
       if (task.revision !== input.expectedRevision || task.scheduleRef?.scheduleId !== input.scheduleId) {
         throw new TaskEngineError('TASK_REVISION_CONFLICT', '定时规则已变化，请刷新后重新确认。')
       }
@@ -972,31 +1098,57 @@ export class TaskService {
       const previous = board.latestTest
       if (previous) {
         const elapsed = Date.parse(this.now()) >= Date.parse(previous.trackUntil)
-        const finished = previous.run !== null && !['queued','running','blocked'].includes(previous.run.status)
+        const finished = previous.run !== null && !['queued', 'running', 'blocked'].includes(previous.run.status)
         const grant = this.reviews.get(previous.testId)
-        const reconciled = elapsed && input.previousTestId === previous.testId && previous.reviewState==='review'
-          && previous.requestStatus!=='requesting' && !previous.run && grant && grant.token===input.reviewToken
-          && grant.sessionId===input.sessionId && grant.revision===task.revision && grant.expires>Date.parse(this.now())
-        if (input.previousTestId && !reconciled) throw new TaskEngineError('TASK_REVISION_CONFLICT','请重新核对试触发。')
-        if (this.inFlightTests.has(previous.testId) || previous.correlation==='conflict'
-          || (!finished && !reconciled && previous.requestStatus !== 'rejected')) {
+        const reconciled =
+          elapsed &&
+          input.previousTestId === previous.testId &&
+          previous.reviewState === 'review' &&
+          previous.requestStatus !== 'requesting' &&
+          !previous.run &&
+          grant &&
+          grant.token === input.reviewToken &&
+          grant.sessionId === input.sessionId &&
+          grant.revision === task.revision &&
+          grant.expires > Date.parse(this.now())
+        if (input.previousTestId && !reconciled)
+          throw new TaskEngineError('TASK_REVISION_CONFLICT', '请重新核对试触发。')
+        if (
+          this.inFlightTests.has(previous.testId) ||
+          previous.correlation === 'conflict' ||
+          (!finished && !reconciled && previous.requestStatus !== 'rejected')
+        ) {
           const test = tests.find(item => item.testId === previous.testId)!
-          await this.repo.saveScheduleTest({ ...test, testId, requestId: input.requestId, reusesTestId: test.testId })
+          await this.repo.saveScheduleTest({
+            ...test,
+            testId,
+            requestId: input.requestId,
+            reusesTestId: test.testId,
+          })
           return { test, created: false }
         }
       }
-      if (!previous && input.previousTestId) throw new TaskEngineError('TASK_REVISION_CONFLICT','核验已失效。')
+      if (!previous && input.previousTestId) throw new TaskEngineError('TASK_REVISION_CONFLICT', '核验已失效。')
       const test: ScheduleTest = {
         testId,
-        taskId: task.taskId, ownerSessionId: input.sessionId, scheduleId: input.scheduleId,
-        requestId: input.requestId, requestedAt: previous && Date.parse(previous.requestedAt)>=Date.parse(this.now())
-          ? new Date(Date.parse(previous.requestedAt)+1).toISOString() : this.now(), requestStatus: 'requesting',
+        taskId: task.taskId,
+        ownerSessionId: input.sessionId,
+        scheduleId: input.scheduleId,
+        requestId: input.requestId,
+        requestedAt:
+          previous && Date.parse(previous.requestedAt) >= Date.parse(this.now())
+            ? new Date(Date.parse(previous.requestedAt) + 1).toISOString()
+            : this.now(),
+        requestStatus: 'requesting',
       }
       this.inFlightTests.add(testId)
       try {
         await this.repo.saveScheduleTest(test)
-        if(previous)this.reviews.delete(previous.testId)
-      } catch(error) { this.inFlightTests.delete(testId); throw error }
+        if (previous) this.reviews.delete(previous.testId)
+      } catch (error) {
+        this.inFlightTests.delete(testId)
+        throw error
+      }
       return { test, created: true }
     })
     const { test } = reservation
@@ -1005,24 +1157,50 @@ export class TaskService {
       let updated: ScheduleTest
       try {
         const result = await this.scheduleRunNow(input)
-        const duplicate = result.occurrenceKey && this.repo.scheduleTestRows(test.taskId,test.scheduleId).some(t =>
-          !t.reusesTestId && t.testId!==test.testId && sameCanonicalOccurrence(t.occurrenceKey,result.occurrenceKey))
-        const valid = parseInstant(result.occurrenceKey) && parseInstant(result.deliveredAt)
-          && compareTimes(result.deliveredAt!,test.requestedAt)>=0
-        updated = { ...test, requestStatus: result.rejected ? 'rejected' : result.pending ? 'pending' : 'accepted',
-          ...(duplicate || (result.occurrenceKey && !valid) ? {errorCode:'RECEIPT_CONFLICT'} : valid
-            ? {occurrenceKey:result.occurrenceKey,deliveredAt:result.deliveredAt} : {}) }
-      } catch(error) {
-        updated = {...test, requestStatus:'uncertain',errorCode:error instanceof TaskEngineError ? error.code : 'TASK_SCHEDULE_FAILED'}
+        const duplicate =
+          result.occurrenceKey &&
+          this.repo
+            .scheduleTestRows(test.taskId, test.scheduleId)
+            .some(
+              t =>
+                !t.reusesTestId &&
+                t.testId !== test.testId &&
+                sameCanonicalOccurrence(t.occurrenceKey, result.occurrenceKey),
+            )
+        const valid =
+          parseInstant(result.occurrenceKey) &&
+          parseInstant(result.deliveredAt) &&
+          compareTimes(result.deliveredAt!, test.requestedAt) >= 0
+        updated = {
+          ...test,
+          requestStatus: result.rejected ? 'rejected' : result.pending ? 'pending' : 'accepted',
+          ...(duplicate || (result.occurrenceKey && !valid)
+            ? { errorCode: 'RECEIPT_CONFLICT' }
+            : valid
+              ? { occurrenceKey: result.occurrenceKey, deliveredAt: result.deliveredAt }
+              : {}),
+        }
+      } catch (error) {
+        updated = {
+          ...test,
+          requestStatus: 'uncertain',
+          errorCode: error instanceof TaskEngineError ? error.code : 'TASK_SCHEDULE_FAILED',
+        }
       }
-      await this.ownerLock.runExclusive(input.sessionId, async()=>{
-        const current=this.repo.scheduleTests.get(test.testId)
-        if(current?.requestStatus!=='requesting'||current.ownerSessionId!==input.sessionId)return
-        try {await this.repo.saveScheduleTest(updated)}
-        catch(error){ this.unsavedTests.set(test.testId,updated); throw error }
+      await this.ownerLock.runExclusive(input.sessionId, async () => {
+        const current = this.repo.scheduleTests.get(test.testId)
+        if (current?.requestStatus !== 'requesting' || current.ownerSessionId !== input.sessionId) return
+        try {
+          await this.repo.saveScheduleTest(updated)
+        } catch (error) {
+          this.unsavedTests.set(test.testId, updated)
+          throw error
+        }
       })
       return updated
-    } finally { this.inFlightTests.delete(test.testId) }
+    } finally {
+      this.inFlightTests.delete(test.testId)
+    }
   }
 
   async scheduleRunNow(input: { sessionId: string; taskId: string; scheduleId?: string }) {

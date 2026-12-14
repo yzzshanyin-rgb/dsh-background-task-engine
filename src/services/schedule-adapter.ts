@@ -234,61 +234,89 @@ export function toHostTiming(input: TimingInput, now = new Date()): HostTiming {
 }
 
 /** Read-only estimates. Keep a single anchor and one advancing Cron iterator. */
-export function previewSchedule(input:TimingInput,now:Date,count=1) {
-  const asOf=now.toISOString()
-  const warnings=new Set<string>()
-  const occurrences:Array<{atUtc:string;ruleZone:string;source:string}>=[]
-  let unavailableReason:string|null=null
-  let nextRunAt:string|null=null
-  const add=(atUtc:string,ruleZone:string,source:string)=>{
-    if(compareTimes(atUtc,occurrences.at(-1)?.atUtc??asOf)>0)occurrences.push({atUtc,ruleZone,source})
+export function previewSchedule(input: TimingInput, now: Date, count = 1) {
+  const asOf = now.toISOString()
+  const warnings = new Set<string>()
+  const occurrences: Array<{ atUtc: string; ruleZone: string; source: string }> = []
+  let unavailableReason: string | null = null
+  let nextRunAt: string | null = null
+  const add = (atUtc: string, ruleZone: string, source: string) => {
+    if (compareTimes(atUtc, occurrences.at(-1)?.atUtc ?? asOf) > 0) occurrences.push({ atUtc, ruleZone, source })
   }
   try {
-    if(!Number.isInteger(count)||count<1||count>3)throw Error('count 必须为 1–3')
-    if(input.kind==='at'){
-      const t=parseInstant(input.at)
-      if(!t)throw Error('一次性时间无效')
-      const text=new Date(Number(t.epochSeconds)*1000).toISOString().slice(0,19)
-      nextRunAt=text+'.'+String(t.nanos).padStart(9,'0').replace(/^(\d{3}\d*?)0+$/, '$1')+'Z'
-      add(nextRunAt,'UTC','at')
-      if(!occurrences.length)unavailableReason='past_due_at'
-    } else if(input.kind==='every'){
-      toHostTiming(input,now)
+    if (!Number.isInteger(count) || count < 1 || count > 3) throw Error('count 必须为 1–3')
+    if (input.kind === 'at') {
+      const t = parseInstant(input.at)
+      if (!t) throw Error('一次性时间无效')
+      const text = new Date(Number(t.epochSeconds) * 1000).toISOString().slice(0, 19)
+      nextRunAt =
+        text +
+        '.' +
+        String(t.nanos)
+          .padStart(9, '0')
+          .replace(/^(\d{3}\d*?)0+$/, '$1') +
+        'Z'
+      add(nextRunAt, 'UTC', 'at')
+      if (!occurrences.length) unavailableReason = 'past_due_at'
+    } else if (input.kind === 'every') {
+      toHostTiming(input, now)
       warnings.add('estimated_from_preview_time')
-      for(let i=1;i<=count;i++)add(new Date(now.getTime()+i*input.everySeconds*1000).toISOString(),'UTC','interval_estimate')
-    } else if(input.kind==='cron'){
-      const zone=requireTimeZone(input.timeZone)
-      const parts=input.expression.trim().split(/\s+/)
-      if(parts.length!==5)throw Error('Cron 需要五个字段')
-      const iterator=CronExpressionParser.parse(input.expression,{currentDate:now,tz:zone})
+      for (let i = 1; i <= count; i++)
+        add(new Date(now.getTime() + i * input.everySeconds * 1000).toISOString(), 'UTC', 'interval_estimate')
+    } else if (input.kind === 'cron') {
+      const zone = requireTimeZone(input.timeZone)
+      const parts = input.expression.trim().split(/\s+/)
+      if (parts.length !== 5) throw Error('Cron 需要五个字段')
+      const iterator = CronExpressionParser.parse(input.expression, { currentDate: now, tz: zone })
       warnings.add('cron_host_may_differ')
-      for(let i=0;i<count;i++){
-        const next=iterator.next().toDate()
-        const local=zonedParts(zone,next)
-        if(parts.slice(0,2).every(p=>/^\d+$/.test(p))){
-          const requested={...local,hour:Number(parts[1]),minute:Number(parts[0])}
-          if((requested.hour!==local.hour || requested.minute!==local.minute)
-            && zonedWallClockToInstant(zone,requested).getTime()===next.getTime())warnings.add('dst_gap_shifted')
-          if(isFirstFold(zone,next))warnings.add('dst_fold_first')
+      for (let i = 0; i < count; i++) {
+        const next = iterator.next().toDate()
+        const local = zonedParts(zone, next)
+        if (parts.slice(0, 2).every(p => /^\d+$/.test(p))) {
+          const requested = { ...local, hour: Number(parts[1]), minute: Number(parts[0]) }
+          if (
+            (requested.hour !== local.hour || requested.minute !== local.minute) &&
+            zonedWallClockToInstant(zone, requested).getTime() === next.getTime()
+          )
+            warnings.add('dst_gap_shifted')
+          if (isFirstFold(zone, next)) warnings.add('dst_fold_first')
         }
-        add(next.toISOString(),zone,'cron_estimate')
+        add(next.toISOString(), zone, 'cron_estimate')
       }
     } else {
-      const rule=input.kind==='rrule'?input.rrule.trim():buildWallClockRrule(input.timeZone??DEFAULT_TIME_ZONE,
-        input.hour,input.minute,input.kind==='weekly'?input.dayOfWeek:undefined,now,warnings).rrule
-      const zone=/TZID=([^:\r\n]+)/i.exec(rule)?.[1]
-      if(zone)requireTimeZone(zone)
-      const result=localOccurrences(DEFAULT_TIME_ZONE,rule,now,count,warnings)
-      if(!result)unavailableReason='unsupported_rrule'
-      else{
-        for(const time of result.dates)add(time,result.zone,'rrule_estimate')
-        if(!occurrences.length)unavailableReason='search_limit'
+      const rule =
+        input.kind === 'rrule'
+          ? input.rrule.trim()
+          : buildWallClockRrule(
+              input.timeZone ?? DEFAULT_TIME_ZONE,
+              input.hour,
+              input.minute,
+              input.kind === 'weekly' ? input.dayOfWeek : undefined,
+              now,
+              warnings,
+            ).rrule
+      const zone = /TZID=([^:\r\n]+)/i.exec(rule)?.[1]
+      if (zone) requireTimeZone(zone)
+      const result = localOccurrences(DEFAULT_TIME_ZONE, rule, now, count, warnings)
+      if (!result) unavailableReason = 'unsupported_rrule'
+      else {
+        for (const time of result.dates) add(time, result.zone, 'rrule_estimate')
+        if (!occurrences.length) unavailableReason = 'search_limit'
       }
     }
-  }catch(error){
-    throw new TaskEngineError('TASK_INVALID_ARGUMENTS',error instanceof Error?error.message:'定时预览参数无效。')
+  } catch (error) {
+    throw new TaskEngineError(
+      'TASK_INVALID_ARGUMENTS',
+      error instanceof Error ? error.message : '定时预览参数无效。',
+    )
   }
-  return {asOf,nextRunAt:nextRunAt??occurrences[0]?.atUtc??null,occurrences,warnings:[...warnings],unavailableReason}
+  return {
+    asOf,
+    nextRunAt: nextRunAt ?? occurrences[0]?.atUtc ?? null,
+    occurrences,
+    warnings: [...warnings],
+    unavailableReason,
+  }
 }
 
 export function describeTiming(timing: TimingInput | HostTiming): string {

@@ -206,15 +206,33 @@ describe('release evidence gate', () => {
 })
 
 it('E01 archives conflicting legacy reservations as evidence but refuses restoration', async () => {
-  const data = await hostFile(2,false)
+  const data = await hostFile(2, false)
   const task = Object.values(data.tables[TABLES.tasks])[0] as any
   const key = 'schedule:sha256:old'
-  data.tables[TABLES.idempotency]['broken'] = { taskId: task.taskId, ownerSessionId: SESSION_A, idempotencyKey:key,
-    createdAt:time(0),updatedAt:time(0),state:'reserved' }
-  await writeFile(storage,JSON.stringify(data))
-  const result=readResult(createBackup())
+  data.tables[TABLES.idempotency]['broken'] = {
+    taskId: task.taskId,
+    ownerSessionId: SESSION_A,
+    idempotencyKey: key,
+    createdAt: time(0),
+    updatedAt: time(0),
+    state: 'reserved',
+  }
+  await writeFile(storage, JSON.stringify(data))
+  const result = readResult(createBackup())
   expect(result.blockedByConflict).toBe(true)
-  const target=join(directory,'target.json')
-  expect(backupCli('restore','--storage',target,'--apply','--offline','--confirm',result.sha256,'--confirm-target','missing').status).toBe(1)
-  await expect(readFile(target)).rejects.toMatchObject({code:'ENOENT'})
+  const target = join(directory, 'target.json')
+  expect(
+    backupCli(
+      'restore',
+      '--storage',
+      target,
+      '--apply',
+      '--offline',
+      '--confirm',
+      result.sha256,
+      '--confirm-target',
+      'missing',
+    ).status,
+  ).toBe(1)
+  await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
 })

@@ -164,17 +164,23 @@ export function buildWallClockRrule(
   return { rrule, firstOccurrence: anchor.toISOString() };
 }
 
-export function isFirstFold(zone:string, date:Date) {
-  const local = wallClockMillis(zonedParts(zone,date));
-  const later = local - offsetMinutes(zone,date.getTime()+DAY_MS)*60000;
-  return later>date.getTime() && wallClockMillis(zonedParts(zone,new Date(later)))===local;
+export function isFirstFold(zone: string, date: Date) {
+  const local = wallClockMillis(zonedParts(zone, date));
+  const later = local - offsetMinutes(zone, date.getTime() + DAY_MS) * 60000;
+  return later > date.getTime() && wallClockMillis(zonedParts(zone, new Date(later))) === local;
 }
 
-export function localOccurrences(timeZone:string, rrule:string, now:Date, count:number, warnings:Set<string>) {
-  if(rrule.trim().split(/\r?\n/).length!==2) return undefined;
+export function localOccurrences(
+  timeZone: string,
+  rrule: string,
+  now: Date,
+  count: number,
+  warnings: Set<string>,
+) {
+  if (rrule.trim().split(/\r?\n/).length !== 2) return undefined;
   const match = /^DTSTART(?:;TZID=([^:\r\n]+))?:(\d{8}T\d{6})(Z)?\r?$/im.exec(rrule);
   if (!match || (match[1] && match[3])) return undefined;
-  const zone = match[3] ? 'UTC' : match[1] ?? timeZone;
+  const zone = match[3] ? 'UTC' : (match[1] ?? timeZone);
   if (!isValidTimeZone(zone)) return undefined;
   const stamp = match[2]!;
   const year = Number(stamp.slice(0, 4));
@@ -184,8 +190,15 @@ export function localOccurrences(timeZone:string, rrule:string, now:Date, count:
   const minute = Number(stamp.slice(11, 13));
   const second = Number(stamp.slice(13, 15));
   const anchor = new Date(Date.UTC(year, month - 1, day));
-  if (anchor.getUTCFullYear() !== year || anchor.getUTCMonth() !== month - 1 || anchor.getUTCDate() !== day
-    || hour > 23 || minute > 59 || second > 59) return undefined;
+  if (
+    anchor.getUTCFullYear() !== year ||
+    anchor.getUTCMonth() !== month - 1 ||
+    anchor.getUTCDate() !== day ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  )
+    return undefined;
 
   const rule = /^RRULE:(.+)$/im.exec(rrule)?.[1]?.trim().toUpperCase();
   if (!rule) return undefined;
@@ -207,28 +220,32 @@ export function localOccurrences(timeZone:string, rrule:string, now:Date, count:
   const local = zonedParts(zone, now);
   const today = Date.UTC(local.year, local.month - 1, local.day);
   const elapsed = Math.max(0, Math.floor((today - base) / period));
-  const dates:string[]=[];
+  const dates: string[] = [];
   for (let step = elapsed; step < elapsed + count + 8; step += 1) {
     for (const offset of offsets) {
       const date = new Date(base + step * period + offset * DAY_MS);
       if (date < anchor) continue;
       const instant = occurrence(zone, calendarTime(date, hour, minute, second));
       if (!instant) warnings.add('dst_gap_skipped');
-      if (instant && instant > now && dates.at(-1)!==instant.toISOString()) {
-        if(isFirstFold(zone,instant)) warnings.add('dst_fold_first');
+      if (instant && instant > now && dates.at(-1) !== instant.toISOString()) {
+        if (isFirstFold(zone, instant)) warnings.add('dst_fold_first');
         dates.push(instant.toISOString());
-        if(dates.length===count)return {zone,dates,hour,minute};
+        if (dates.length === count) return { zone, dates, hour, minute };
       }
     }
   }
   warnings.add('search_limit');
-  return {zone,dates,hour,minute};
+  return { zone, dates, hour, minute };
 }
 
-export function describeNextOccurrence(timeZone: string, rrule: string, now: Date = new Date()): string | undefined {
-  const result=localOccurrences(timeZone,rrule,now,1,new Set());
-  if (!result?.dates.length)return undefined;
-  return result.dates[0]+'（'+result.zone+' 当地时间 '+pad(result.hour)+':'+pad(result.minute)+'）';
+export function describeNextOccurrence(
+  timeZone: string,
+  rrule: string,
+  now: Date = new Date(),
+): string | undefined {
+  const result = localOccurrences(timeZone, rrule, now, 1, new Set());
+  if (!result?.dates.length) return undefined;
+  return result.dates[0] + '（' + result.zone + ' 当地时间 ' + pad(result.hour) + ':' + pad(result.minute) + '）';
 }
 
 export { DAY_CODES };

@@ -147,7 +147,7 @@ export function localOccurrences(timeZone, rrule, now, count, warnings) {
     const match = /^DTSTART(?:;TZID=([^:\r\n]+))?:(\d{8}T\d{6})(Z)?\r?$/im.exec(rrule);
     if (!match || (match[1] && match[3]))
         return undefined;
-    const zone = match[3] ? 'UTC' : match[1] ?? timeZone;
+    const zone = match[3] ? 'UTC' : (match[1] ?? timeZone);
     if (!isValidTimeZone(zone))
         return undefined;
     const stamp = match[2];
@@ -158,8 +158,12 @@ export function localOccurrences(timeZone, rrule, now, count, warnings) {
     const minute = Number(stamp.slice(11, 13));
     const second = Number(stamp.slice(13, 15));
     const anchor = new Date(Date.UTC(year, month - 1, day));
-    if (anchor.getUTCFullYear() !== year || anchor.getUTCMonth() !== month - 1 || anchor.getUTCDate() !== day
-        || hour > 23 || minute > 59 || second > 59)
+    if (anchor.getUTCFullYear() !== year ||
+        anchor.getUTCMonth() !== month - 1 ||
+        anchor.getUTCDate() !== day ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59)
         return undefined;
     const rule = /^RRULE:(.+)$/im.exec(rrule)?.[1]?.trim().toUpperCase();
     if (!rule)

@@ -261,3 +261,14 @@ describe('trigger parsing and message sanitization regressions', () => {
       .toBe('Cannot open <path> right now')
   })
 })
+
+it('E04 advertises exactly the four allowed finish outcomes', async () => {
+  const h = createHarness()
+  try {
+    const tool = h.tools.get('task_run_finish')!
+    expect(tool.parameters).toMatchObject({ properties: {
+      status: { enum: ['succeeded', 'failed', 'blocked', 'interrupted'] },
+    } })
+    expect(tool.description).not.toContain('skipped')
+  } finally { await h.dispose() }
+})

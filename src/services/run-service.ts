@@ -173,28 +173,48 @@ export class RunService {
     if (taskId === undefined || taskId === '') {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少 taskId，且无法从触发消息中识别任务。');
     }
-    if ((trigger.taskId && input.taskId && trigger.taskId !== input.taskId)
-      || (trigger.scheduleId && input.scheduleId && trigger.scheduleId !== input.scheduleId)
-      || (trigger.occurrenceKey && input.occurrenceKey && !sameCanonicalOccurrence(trigger.occurrenceKey, input.occurrenceKey))
-      || ((trigger.scheduleId || input.scheduleId) && input.triggerType === 'manual')) {
+    if (
+      (input.triggerPayload && /^reminders_json:/m.test(input.triggerPayload.trim()) && !trigger.taskId) ||
+      (trigger.taskId && input.taskId && trigger.taskId !== input.taskId) ||
+      (trigger.scheduleId && input.scheduleId && trigger.scheduleId !== input.scheduleId) ||
+      (trigger.occurrenceKey &&
+        input.occurrenceKey &&
+        !sameCanonicalOccurrence(trigger.occurrenceKey, input.occurrenceKey)) ||
+      ((trigger.scheduleId || input.scheduleId) && input.triggerType === 'manual')
+    ) {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '显式触发参数与定时投递原文不一致。');
     }
     const scheduleId = trigger.scheduleId ?? input.scheduleId;
     const occurrenceKey = trigger.occurrenceKey ?? input.occurrenceKey;
     const triggerType = input.triggerType ?? (scheduleId !== undefined ? 'schedule' : 'manual');
     if (triggerType === 'schedule' && (!scheduleId || !occurrenceKey)) {
-      throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '定时运行必须提供规则 ID 和本次触发标识。批量消息需指定对应任务。');
+      throw new TaskEngineError(
+        'TASK_INVALID_ARGUMENTS',
+        '定时运行必须提供规则 ID 和本次触发标识。批量消息需指定对应任务。',
+      );
     }
 
-    if (triggerType === 'schedule' && occurrenceKey && looksLikeTime(occurrenceKey) && !parseInstant(occurrenceKey)) {
+    if (
+      triggerType === 'schedule' &&
+      occurrenceKey &&
+      looksLikeTime(occurrenceKey) &&
+      !parseInstant(occurrenceKey)
+    ) {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '定时触发时间格式无效，请提供带时区的有效时间。');
     }
-    const idempotencyKey = triggerType === 'schedule'
-      ? occurrenceIdentity(input.sessionId, taskId, scheduleId!, occurrenceKey!)
-      : input.board ? BOARD_START_KEY + input.board.requestId
-      : this.idempotencyKeyFor(input);
-    if (!input.board && triggerType !== 'schedule' && (idempotencyKey?.startsWith(PREFIX)
-      || idempotencyKey?.startsWith(BOARD_RECOVERY_KEY) || idempotencyKey?.startsWith(BOARD_START_KEY))) {
+    const idempotencyKey =
+      triggerType === 'schedule'
+        ? occurrenceIdentity(input.sessionId, taskId, scheduleId!, occurrenceKey!)
+        : input.board
+          ? BOARD_START_KEY + input.board.requestId
+          : this.idempotencyKeyFor(input);
+    if (
+      !input.board &&
+      triggerType !== 'schedule' &&
+      (idempotencyKey?.startsWith(PREFIX) ||
+        idempotencyKey?.startsWith(BOARD_RECOVERY_KEY) ||
+        idempotencyKey?.startsWith(BOARD_START_KEY))
+    ) {
       throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该幂等键前缀已保留。');
     }
 
@@ -211,8 +231,14 @@ export class RunService {
         if (index.conflicts.has(key) || (id && (!match || identity(match) !== key || index.unsafe.has(id)))) {
           throw this.scheduleConflict();
         }
-        if (match) return { run: { ...match, executionToken: undefined }, steps: this.repo.listSteps(match.runId), deduplicated: true };
-        if (index.frozen.has(taskId)) throw this.scheduleConflict();
+        if (match)
+          return {
+            run: { ...match, executionToken: undefined },
+            steps: this.repo.listSteps(match.runId),
+            deduplicated: true,
+          };
+        if (index.frozen.has(taskId) || index.frozenRules.has(JSON.stringify([taskId, scheduleId])))
+          throw this.scheduleConflict();
       }
       await this.opportunisticScan(input.sessionId);
       await this.expireQueuedRuns(input.sessionId);
@@ -352,6 +378,16 @@ export class RunService {
         }
         if (current.status === 'queued') {
           const task = this.repo.requireOwnedTask(current.taskId, input.sessionId);
+          // A claim by run ID must respect the same quarantine as a new delivery.
+          if (original(current)) {
+            const index = this.occurrences ??= inspectOccurrences(this.repo.domain);
+            const key = identity(current);
+            if (!key || index.byKey.get(key) !== current.runId || index.unsafe.has(current.runId)
+              || index.conflicts.has(key) || index.frozen.has(task.taskId)
+              || index.frozenRules.has(JSON.stringify([task.taskId, current.scheduleId]))) {
+              throw this.scheduleConflict();
+            }
+          }
           if (task.status !== 'active') {
             throw new TaskEngineError('TASK_PERMISSION_DENIED', '任务已暂停或归档，不能认领运行。');
           }
@@ -1335,35 +1371,55 @@ export class RunService {
     let stepsDeleted = 0;
     const expired: RunRecord[] = [];
     const eligible = (run: RunRecord) => {
-      if (!isTerminalRun(run.status) || run.interruptionRepairPending || this.occurrences.unsafe.has(run.runId)) return false;
+      if (!isTerminalRun(run.status) || run.interruptionRepairPending || this.occurrences.unsafe.has(run.runId))
+        return false;
       const end = run.finishedAt ?? run.updatedAt;
-      if (!parseInstant(end) || (run.idempotencyKey && this.conflictedKeys.has(idempotencyKeyOf(run.taskId,run.idempotencyKey)))) return false;
-      if (!original(run)) return compareTimes(end,cutoff)<0;
+      if (
+        !parseInstant(end) ||
+        (run.idempotencyKey && this.conflictedKeys.has(idempotencyKeyOf(run.taskId, run.idempotencyKey)))
+      )
+        return false;
+      if (!original(run)) return compareTimes(end, cutoff) < 0;
       const task = this.repo.getTask(run.taskId);
       const key = identity(run);
-      if (!key || !task || task.ownerSessionId !== run.taskOwnerSessionId || !parseInstant(run.occurrenceKey)
-        || this.occurrences.conflicts.has(key) || this.occurrences.frozen.has(task.taskId)) return false;
+      if (
+        !key ||
+        !task ||
+        task.ownerSessionId !== run.taskOwnerSessionId ||
+        !parseInstant(run.occurrenceKey) ||
+        this.occurrences.conflicts.has(key) ||
+        this.occurrences.frozen.has(task.taskId) ||
+        this.occurrences.frozenRules.has(JSON.stringify([task.taskId, run.scheduleId]))
+      )
+        return false;
       const ref = task.scheduleRef;
       const current = ref?.scheduleId === run.scheduleId;
       if (!current && !task.retiredScheduleIds?.includes(run.scheduleId!)) return false;
       const boundary = run.pruneCutoff ?? cutoff;
-      if (run.pruneCutoff && (!parseInstant(boundary) || (current && (!ref?.replayFloorAt || compareTimes(ref.replayFloorAt,boundary)<0)))) return false;
-      return compareTimes(end,boundary)<0 && compareTimes(run.occurrenceKey!,boundary)<0;
+      if (
+        run.pruneCutoff &&
+        (!parseInstant(boundary) ||
+          (current && (!ref?.replayFloorAt || compareTimes(ref.replayFloorAt, boundary) < 0)))
+      )
+        return false;
+      return compareTimes(end, boundary) < 0 && compareTimes(run.occurrenceKey!, boundary) < 0;
     };
     for (const run of this.repo.listRuns()) {
       if (expired.length >= batchSize) break;
       if (eligible(run)) expired.push(run);
     }
-    const stepKeys = expired.length ? this.repo.stepKeysByRun(new Set(expired.map(run => run.runId))) : new Map<string, string[]>();
+    const stepKeys = expired.length
+      ? this.repo.stepKeysByRun(new Set(expired.map(run => run.runId)))
+      : new Map<string, string[]>();
     const remove = async (candidate: RunRecord) => {
       let run = this.repo.getRun(candidate.runId);
       if (!run || !eligible(run)) return;
       if (original(run) && !run.pruneCutoff) {
         if (this.repo.requireTask(run.taskId).scheduleRef?.scheduleId === run.scheduleId) {
-          await this.repo.protectSchedule(run.taskId,run.scheduleId!,cutoff);
+          await this.repo.protectSchedule(run.taskId, run.scheduleId!, cutoff);
         }
         // A durable intent distinguishes interrupted cascades from missing execution evidence.
-        run = await this.repo.runs.update(run.runId, row => ({...row,pruneCutoff:cutoff}));
+        run = await this.repo.runs.update(run.runId, row => ({ ...row, pruneCutoff: cutoff }));
       }
       const source = this.recoverySource(run);
       if (source && !source.recoveryCheckpoint?.claimed) {
@@ -1375,12 +1431,13 @@ export class RunService {
       if (!result.runDeleted) return;
       const id = identity(run);
       if (id) this.occurrences.byKey.delete(id);
-      if (run.idempotencyKey && this.repo.getIdempotency(run.taskId,run.idempotencyKey)?.runId === run.runId) {
-        await this.repo.releaseIdempotency(run.taskId,run.idempotencyKey);
+      if (run.idempotencyKey && this.repo.getIdempotency(run.taskId, run.idempotencyKey)?.runId === run.runId) {
+        await this.repo.releaseIdempotency(run.taskId, run.idempotencyKey);
       }
     };
     for (const candidate of expired) {
-      if (original(candidate)) await this.ownerLock.runExclusive(candidate.taskOwnerSessionId,()=>remove(candidate));
+      if (original(candidate))
+        await this.ownerLock.runExclusive(candidate.taskOwnerSessionId, () => remove(candidate));
       else await remove(candidate);
     }
     const at = this.nowIso();

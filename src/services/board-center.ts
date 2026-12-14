@@ -66,20 +66,30 @@ export async function editBoardTask(engine: TaskEngine, sessionId: string, taskI
   return engine.taskService.update({ sessionId, taskId, ...input(update, body), source: 'board' })
 }
 
-function visibleSnapshot(engine:TaskEngine, sessionId:string, taskId:string) {
-  const task=engine.repository.getTask(taskId)
-  return task?.ownerSessionId===sessionId ? {revision:task.revision,status:task.status,tags:task.tags??[]} : null
+function visibleSnapshot(engine: TaskEngine, sessionId: string, taskId: string) {
+  const task = engine.repository.getTask(taskId)
+  return task?.ownerSessionId === sessionId
+    ? { revision: task.revision, status: task.status, tags: task.tags ?? [] }
+    : null
 }
 
-export async function batchStatus(engine:TaskEngine,sessionId:string,body:Record<string,unknown>) {
-  const ids=input(z.array(id).min(1).max(50),body.taskIds)
-  if(new Set(ids).size!==ids.length)throw new TaskEngineError('TASK_INVALID_ARGUMENTS','任务 ID 重复。')
-  const pending=new Set(engine.repository.listScheduleOps().filter(op=>op.ownerSessionId===sessionId
-    && !['succeeded','failed'].includes(op.status) && !op.reconciledAt).map(op=>op.taskId))
-  return {items:ids.map(taskId=>{
-    const current=visibleSnapshot(engine,sessionId,taskId)
-    return {taskId,current,scheduleReviewRequired:!!current && pending.has(taskId)}
-  })}
+export async function batchStatus(engine: TaskEngine, sessionId: string, body: Record<string, unknown>) {
+  const ids = input(z.array(id).min(1).max(50), body.taskIds)
+  if (new Set(ids).size !== ids.length) throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '任务 ID 重复。')
+  const pending = new Set(
+    engine.repository
+      .listScheduleOps()
+      .filter(
+        op => op.ownerSessionId === sessionId && !['succeeded', 'failed'].includes(op.status) && !op.reconciledAt,
+      )
+      .map(op => op.taskId),
+  )
+  return {
+    items: ids.map(taskId => {
+      const current = visibleSnapshot(engine, sessionId, taskId)
+      return { taskId, current, scheduleReviewRequired: !!current && pending.has(taskId) }
+    }),
+  }
 }
 
 export async function applyBatch(engine: TaskEngine, sessionId: string, value: unknown) {
@@ -91,26 +101,39 @@ export async function applyBatch(engine: TaskEngine, sessionId: string, value: u
     throw new TaskEngineError('TASK_PERMISSION_DENIED', '请确认归档选中的任务。')
   }
   const batchTags = request.action === 'set-tags' ? input(tags, request.tags) : undefined
-  if (batchTags && !batchTags.some(tag=>tag.trim()) && !request.confirmed) throw new TaskEngineError('TASK_PERMISSION_DENIED','请确认清空标签。')
+  if (batchTags && !batchTags.some(tag => tag.trim()) && !request.confirmed)
+    throw new TaskEngineError('TASK_PERMISSION_DENIED', '请确认清空标签。')
   const items = []
   for (const item of request.items) {
     try {
       const args = { ...item, sessionId }
-      const task = request.action === 'archive' ? await engine.taskService.archive(args)
-        : await engine.taskService.update({ ...args, tags: batchTags,
-          status: request.action === 'pause' ? 'paused' : request.action === 'resume' ? 'active' : undefined,
-          expectedStatus: request.action === 'pause' ? 'active' : request.action === 'resume' ? 'paused' : undefined })
+      const task =
+        request.action === 'archive'
+          ? await engine.taskService.archive(args)
+          : await engine.taskService.update({
+              ...args,
+              tags: batchTags,
+              status: request.action === 'pause' ? 'paused' : request.action === 'resume' ? 'active' : undefined,
+              expectedStatus:
+                request.action === 'pause' ? 'active' : request.action === 'resume' ? 'paused' : undefined,
+            })
       items.push({ taskId: task.taskId, success: true, revision: task.revision, status: task.status })
     } catch (error) {
       const payload = toErrorPayload(error)
-      const current = payload.code==='TASK_REVISION_CONFLICT' ? visibleSnapshot(engine,sessionId,item.taskId) : null
-      items.push({taskId:item.taskId,success:false,error:payload,...(current?{current}:{})})
+      const current =
+        payload.code === 'TASK_REVISION_CONFLICT' ? visibleSnapshot(engine, sessionId, item.taskId) : null
+      items.push({ taskId: item.taskId, success: false, error: payload, ...(current ? { current } : {}) })
     }
   }
   return { items }
 }
 
-export async function configureBoardSchedule(engine: TaskEngine, sessionId: string, taskId: string, body: Record<string, unknown>) {
+export async function configureBoardSchedule(
+  engine: TaskEngine,
+  sessionId: string,
+  taskId: string,
+  body: Record<string, unknown>,
+) {
   const operation = input(z.enum(['preview', 'create', 'update', 'pause', 'resume', 'delete']), body.operation)
   const expectedRevision = input(revision, body.expectedRevision)
   const args = { sessionId, taskId, expectedRevision }
@@ -124,19 +147,27 @@ export async function configureBoardSchedule(engine: TaskEngine, sessionId: stri
     return { taskId, revision: task.revision, scheduleId: null }
   }
   const timing: TimingInput = input(timings, body.timing)
-  if (timing.kind === 'rrule' && (!/^DTSTART(?:;[^:\r\n]+)?:\d{8}T\d{6}Z?\s*$/im.test(timing.rrule)
-    || !/^RRULE:(?:[A-Z]+=[^;\r\n]+;)*FREQ=(?:SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[^;\r\n]+)*\s*$/im.test(timing.rrule))) {
+  if (
+    timing.kind === 'rrule' &&
+    (!/^DTSTART(?:;[^:\r\n]+)?:\d{8}T\d{6}Z?\s*$/im.test(timing.rrule) ||
+      !/^RRULE:(?:[A-Z]+=[^;\r\n]+;)*FREQ=(?:SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[^;\r\n]+)*\s*$/im.test(
+        timing.rrule,
+      ))
+  ) {
     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请填写有效的 DTSTART 和 RRULE。')
   }
   const now = new Date()
   if (operation === 'preview') {
     const { task } = engine.taskService.get(sessionId, taskId, { includeRuns: false })
-    if (task.revision !== expectedRevision) throw new TaskEngineError('TASK_REVISION_CONFLICT', '任务已变化，请刷新。')
-    return previewSchedule(timing,now,input(z.number().int().min(1).max(3).default(1),body.count))
+    if (task.revision !== expectedRevision)
+      throw new TaskEngineError('TASK_REVISION_CONFLICT', '任务已变化，请刷新。')
+    return previewSchedule(timing, now, input(z.number().int().min(1).max(3).default(1), body.count))
   }
   toHostTiming(timing, now)
-  const task = operation === 'create' ? await engine.taskService.scheduleCreate({ ...args, timing })
-    : await engine.taskService.scheduleUpdate({ ...args, timing })
+  const task =
+    operation === 'create'
+      ? await engine.taskService.scheduleCreate({ ...args, timing })
+      : await engine.taskService.scheduleUpdate({ ...args, timing })
   return { taskId, revision: task.revision, scheduleId: task.scheduleRef?.scheduleId ?? null }
 }
 
@@ -231,27 +262,42 @@ export function boardAttention(engine: TaskEngine, sessionId: string, limit: num
       reason, status: run.status, enteredAt: run.updatedAt, detail: null, primaryAction: 'view-run',
       priority: reason === 'queued' ? 1 : 3 })
   }
-  const latest = new Map<string,import('../domain/records.js').ScheduleTest>()
-  for(const [,test] of engine.repository.scheduleTests.entries()){
-    if(test.ownerSessionId!==sessionId || test.reusesTestId)continue
-    const task=engine.repository.getTask(test.taskId)
-    if(task?.ownerSessionId!==sessionId || task.scheduleRef?.scheduleId!==test.scheduleId)continue
-    const old=latest.get(task.taskId)
-    if(!old || old.requestedAt<test.requestedAt || (old.requestedAt===test.requestedAt && old.testId<test.testId))latest.set(task.taskId,test)
+  const latest = new Map<string, import('../domain/records.js').ScheduleTest>()
+  for (const [, test] of engine.repository.scheduleTests.entries()) {
+    if (test.ownerSessionId !== sessionId || test.reusesTestId) continue
+    const task = engine.repository.getTask(test.taskId)
+    if (task?.ownerSessionId !== sessionId || task.scheduleRef?.scheduleId !== test.scheduleId) continue
+    const old = latest.get(task.taskId)
+    if (
+      !old ||
+      old.requestedAt < test.requestedAt ||
+      (old.requestedAt === test.requestedAt && old.testId < test.testId)
+    )
+      latest.set(task.taskId, test)
   }
-  if(latest.size){
-    const byTask=new Map<string,RunRecord[]>()
-    for(const run of runs){
-      if(!latest.has(run.taskId))continue
-      const bucket=byTask.get(run.taskId)??[]
+  if (latest.size) {
+    const byTask = new Map<string, RunRecord[]>()
+    for (const run of runs) {
+      if (!latest.has(run.taskId)) continue
+      const bucket = byTask.get(run.taskId) ?? []
       bucket.push(run)
-      byTask.set(run.taskId,bucket)
+      byTask.set(run.taskId, bucket)
     }
-    for(const test of latest.values()){
-      const state=engine.taskService.testState(test,byTask.get(test.taskId)??[])
-      if(!['review','conflict'].includes(state.reviewState))continue
-      items.push({itemId:test.testId,runId:null,taskId:test.taskId,title:engine.repository.requireTask(test.taskId).title,
-        reason:'schedule_test_review',status:test.requestStatus,enteredAt:test.requestedAt,detail:null,primaryAction:'view-task',priority:4})
+    for (const test of latest.values()) {
+      const state = engine.taskService.testState(test, byTask.get(test.taskId) ?? [])
+      if (!['review', 'conflict'].includes(state.reviewState)) continue
+      items.push({
+        itemId: test.testId,
+        runId: null,
+        taskId: test.taskId,
+        title: engine.repository.requireTask(test.taskId).title,
+        reason: 'schedule_test_review',
+        status: test.requestStatus,
+        enteredAt: test.requestedAt,
+        detail: null,
+        primaryAction: 'view-task',
+        priority: 4,
+      })
     }
   }
   const needsReview = new Set<string>()

@@ -1,9 +1,10 @@
-import { TABLES, idempotencyKeyOf, stepKey } from '../domain/records.js';
+import { TABLES, idempotencyKeyOf, stepKey, } from '../domain/records.js';
 import { PREFIX, occurrenceIdentity, looksLikeTime, parseInstant } from '../utils/occurrence.js';
 export const original = (r) => r.triggerType === 'schedule' && !r.resumesRunId;
 export function identity(r) {
     return original(r) && r.scheduleId && r.occurrenceKey
-        ? occurrenceIdentity(r.taskOwnerSessionId, r.taskId, r.scheduleId, r.occurrenceKey) : undefined;
+        ? occurrenceIdentity(r.taskOwnerSessionId, r.taskId, r.scheduleId, r.occurrenceKey)
+        : undefined;
 }
 // Durable evidence is authoritative. Never infer a schedule ID by splitting a legacy key.
 export function inspectOccurrences(domain) {
@@ -12,6 +13,7 @@ export function inspectOccurrences(domain) {
     const idem = domain.table(TABLES.idempotency);
     const steps = domain.table(TABLES.steps);
     const byKey = new Map(), conflicts = new Set(), frozen = new Set();
+    const frozenRules = new Set();
     const unsafe = new Set(), unsafeRows = new Set();
     const issues = [];
     const counts = new Map(), badSteps = new Set();
@@ -21,6 +23,13 @@ export function inspectOccurrences(domain) {
         const task = tasks.get(taskId);
         const owner = task?.ownerSessionId;
         const key = exact ?? (r && r.taskOwnerSessionId === owner ? identity(r) : undefined);
+        if (r?.scheduleId &&
+            r.taskOwnerSessionId === owner &&
+            !parseInstant(r.occurrenceKey) &&
+            looksLikeTime(r.occurrenceKey ?? '')) {
+            // Ambiguous legacy timestamps may denote a valid instant in this rule.
+            frozenRules.add(JSON.stringify([taskId, r.scheduleId]));
+        }
         if (key)
             conflicts.add(key);
         else
@@ -32,8 +41,14 @@ export function inspectOccurrences(domain) {
             if (r.idempotencyKey)
                 unsafeRows.add(idempotencyKeyOf(taskId, r.idempotencyKey));
         }
-        issues.push({ kind: 'idempotency-drift', severity: 'manual', detail: '定时触发身份或执行记录不一致，请人工核对。',
-            ...(owner && (!r || (owner === r.taskOwnerSessionId && r.sessionId === owner)) ? { taskId, ownerSessionId: owner } : {}) });
+        issues.push({
+            kind: 'idempotency-drift',
+            severity: 'manual',
+            detail: '定时触发身份或执行记录不一致，请人工核对。',
+            ...(owner && (!r || (owner === r.taskOwnerSessionId && r.sessionId === owner))
+                ? { taskId, ownerSessionId: owner }
+                : {}),
+        });
     }
     for (const [key, s] of steps.entries()) {
         const r = runs.get(s.runId);
@@ -42,8 +57,8 @@ export function inspectOccurrences(domain) {
             bucket.push(key);
             orphanSteps.set(s.runId, bucket);
         }
-        if (key !== stepKey(s.runId, s.stepId) || (r ? s.taskId !== r.taskId :
-            s.status !== 'pending' || s.attempt !== 0 || s.startedAt || s.finishedAt))
+        if (key !== stepKey(s.runId, s.stepId) ||
+            (r ? s.taskId !== r.taskId : s.status !== 'pending' || s.attempt !== 0 || s.startedAt || s.finishedAt))
             badSteps.add(s.runId);
         counts.set(s.runId, (counts.get(s.runId) ?? 0) + 1);
     }
@@ -61,23 +76,41 @@ export function inspectOccurrences(domain) {
         }
         else if (id)
             byKey.set(id, r.runId);
-        if (!id || pk !== r.runId || !task || r.taskOwnerSessionId !== task.ownerSessionId || r.sessionId !== task.ownerSessionId
-            || (r.idempotencyKey?.startsWith(PREFIX) && id !== r.idempotencyKey)
-            || (!parseInstant(r.occurrenceKey) && (looksLikeTime(r.occurrenceKey ?? '') || task.scheduleRef?.scheduleId === r.scheduleId))
-            || !parseInstant(r.finishedAt ?? r.updatedAt)
-            || badSteps.has(r.runId) || (!r.pruneCutoff && (counts.get(r.runId) !== r.templateSnapshot.steps.length
-            || r.templateSnapshot.steps.some(s => !steps.get(stepKey(r.runId, s.stepId))))))
+        if (!id ||
+            pk !== r.runId ||
+            !task ||
+            r.taskOwnerSessionId !== task.ownerSessionId ||
+            r.sessionId !== task.ownerSessionId ||
+            (r.idempotencyKey?.startsWith(PREFIX) && id !== r.idempotencyKey) ||
+            (!parseInstant(r.occurrenceKey) &&
+                (looksLikeTime(r.occurrenceKey ?? '') || task.scheduleRef?.scheduleId === r.scheduleId)) ||
+            !parseInstant(r.finishedAt ?? r.updatedAt) ||
+            (r.pruneCutoff && !parseInstant(r.pruneCutoff)) ||
+            badSteps.has(r.runId) ||
+            (!r.pruneCutoff &&
+                (counts.get(r.runId) !== r.templateSnapshot.steps.length ||
+                    r.templateSnapshot.steps.some(s => !steps.get(stepKey(r.runId, s.stepId))))))
             flag(r.taskId, r);
     }
     for (const [pk, row] of idem.entries()) {
-        const r = (row.runId ? runs.get(row.runId) : undefined) ?? raw.get(pk);
-        if (!originalOrSchedule(r, row))
+        const linked = row.runId ? runs.get(row.runId) : undefined;
+        const keyed = raw.get(pk);
+        const r = keyed && original(keyed) ? keyed : (linked ?? keyed);
+        if (r && !original(r) && r.idempotencyKey === row.idempotencyKey && r.taskId === row.taskId)
+            continue;
+        if (!(r && original(r)) && !row.idempotencyKey.startsWith('schedule:'))
             continue;
         const owner = tasks.get(row.taskId)?.ownerSessionId;
         const malformed = pk !== idempotencyKeyOf(row.taskId, row.idempotencyKey) || owner !== row.ownerSessionId;
-        if (r) {
-            if (malformed || r.taskId !== row.taskId || r.idempotencyKey !== row.idempotencyKey ||
-                (row.runId && row.runId !== r.runId) || (row.state === 'committed' && !row.runId)) {
+        if (r && !original(r)) {
+            flag(row.taskId, undefined, pk);
+        }
+        else if (r) {
+            if (malformed ||
+                r.taskId !== row.taskId ||
+                r.idempotencyKey !== row.idempotencyKey ||
+                (row.runId && row.runId !== r.runId) ||
+                (row.state === 'committed' && !row.runId)) {
                 flag(r.taskId, r, pk);
                 if (row.taskId !== r.taskId)
                     flag(row.taskId, undefined, pk);
@@ -85,14 +118,13 @@ export function inspectOccurrences(domain) {
         }
         else {
             const orphan = row.runId && orphanSteps.get(row.runId);
-            const clean = row.runId && !badSteps.has(row.runId) && (!orphan || orphan.every(k => steps.get(k)?.taskId === row.taskId));
+            const clean = row.runId &&
+                !badSteps.has(row.runId) &&
+                (!orphan || orphan.every(k => steps.get(k)?.taskId === row.taskId));
             if (malformed || row.state !== 'reserved' || !clean || !row.idempotencyKey.startsWith(PREFIX)) {
                 flag(row.taskId, undefined, pk, !malformed && row.idempotencyKey.startsWith(PREFIX) ? row.idempotencyKey : undefined);
             }
         }
     }
-    return { byKey, conflicts, frozen, unsafe, unsafeRows, issues, orphanSteps };
-}
-function originalOrSchedule(run, row) {
-    return run ? original(run) : row.idempotencyKey.startsWith('schedule:');
+    return { byKey, conflicts, frozen, frozenRules, unsafe, unsafeRows, issues, orphanSteps };
 }

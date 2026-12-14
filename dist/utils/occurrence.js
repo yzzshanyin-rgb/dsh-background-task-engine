@@ -14,7 +14,11 @@ export function parseInstant(value) {
     return { epochSeconds: BigInt(ms / 1000), nanos: Number(fraction.padEnd(9, '0')) };
 }
 export function compareCanonicalInstant(a, b) {
-    return a.epochSeconds === b.epochSeconds ? Math.sign(a.nanos - b.nanos) : a.epochSeconds < b.epochSeconds ? -1 : 1;
+    return a.epochSeconds === b.epochSeconds
+        ? Math.sign(a.nanos - b.nanos)
+        : a.epochSeconds < b.epochSeconds
+            ? -1
+            : 1;
 }
 export function compareTimes(a, b) {
     const x = parseInstant(a), y = parseInstant(b);
@@ -32,6 +36,8 @@ export const looksLikeTime = (s) => /^\d{4}-\d\d-\d\d/.test(s);
 export const PREFIX = 'schedule:v2:';
 export function occurrenceIdentity(owner, taskId, scheduleId, value) {
     const t = parseInstant(value);
-    const tuple = t ? [owner, taskId, scheduleId, t.epochSeconds.toString(), t.nanos] : [owner, taskId, scheduleId, value];
+    const tuple = t
+        ? [owner, taskId, scheduleId, t.epochSeconds.toString(), t.nanos]
+        : [owner, taskId, scheduleId, value];
     return PREFIX + (t ? 'instant:' : 'opaque:') + createHash('sha256').update(JSON.stringify(tuple)).digest('hex');
 }

@@ -777,9 +777,10 @@ window.__ModuleLoader__.load({
     function readError(snapshot, retry) {
       if (snapshot.phase !== 'error') return null
       return h('div', { className: 'dbte-error', role: 'alert' },
-        (snapshot.data ? '更新失败，当前为上次数据。' : '') + snapshot.error.message,
+        (snapshot.data ? tr('更新失败，当前为上次数据。','Refresh failed. Showing previous data. ') : '') +
+          tr(snapshot.error.message,'Could not load data. Please retry.'),
         ' ',
-        h('button', { type: 'button', className: 'dbte-btn', onClick: retry }, '重试'))
+        h('button', { type: 'button', className: 'dbte-btn', onClick: retry }, tr('重试','Retry')))
     }
 
     function useRunAnnouncements(runs, scope) {
@@ -1143,6 +1144,14 @@ window.__ModuleLoader__.load({
       var key = JSON.stringify(['dbte-schedule-test', props.session, props.task.taskId, schedule.scheduleId, test?.testId])
       var confirmationKey = JSON.stringify([key, props.task.revision, schedule.state, schedule.timing])
       var token = review[0]?.key === confirmationKey && review[0].expires > Date.now() ? review[0].token : null
+      React.useEffect(function () {
+        if (!token) return
+        var timer = setTimeout(function () {
+          review[1](null)
+          confirmation[1](false)
+        }, Math.max(0, review[0].expires - Date.now()))
+        return function () { clearTimeout(timer) }
+      }, [token])
       var canReview = needsReview && test.reviewState === 'review'
       var active = test && (activeRun(test.run) || test.run?.status === 'blocked' || test.correlation === 'conflict')
       var canStart = Boolean(schedule.canTest && !props.scheduleDirty && !active && (!needsReview || (canReview && !tracking && token)))
@@ -1186,8 +1195,9 @@ window.__ModuleLoader__.load({
           confirmation[1](false)
           props.refresh()
         }).catch(function (failure) {
-          error[1](failure.message)
+          error[1](tr(failure.message,'Could not confirm the test. Check delivery status before retrying.'))
           if (failure.code === 'TASK_REVISION_CONFLICT') {
+            review[1](null)
             saveRecoveryRequest(key, undefined)
             request.current = null
             confirmation[1](false)
@@ -1197,17 +1207,19 @@ window.__ModuleLoader__.load({
       }
 
       var nextLabel = schedule.state === 'paused' || schedule.hostStatus === 'paused' ? tr('已暂停', "Paused")
-        : schedule.pastDue ? '计划时间已过'
-        : schedule.nextRunAt ? (schedule.nextRunSource === 'host' ? '宿主计划时间 ' : '预计时间 ') + shortTime(schedule.nextRunAt)
+        : schedule.pastDue ? tr('计划时间已过','Scheduled time has passed')
+        : schedule.nextRunAt ? (schedule.nextRunSource === 'host' ? tr('宿主计划时间 ','Host schedule ') : tr('预计时间 ','Estimated ')) + shortTime(schedule.nextRunAt)
         : tr('暂无法取得下次时间', "Next occurrence unavailable")
       return h('section', { 'aria-label': tr('定时', "Schedule") },
         h('div', { className: 'dbte-head' }, h('h4', null, tr('定时', "Schedule")), h('span', { className: 'dbte-spacer' }),
           h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0],
             onClick: function () { confirmation[1](confirmationKey) } }, needsReview && token ? tr('另发一次试触发','Send another test') : tr('试触发一次', "Test schedule once"))),
-        h('p', null, '规则' + labelOf({ active: '已启用', paused: tr('已暂停', "Paused"), unlinked: '已解除' }, schedule.state) + ' · ' + nextLabel),
+        h('p', null, tr('规则','Rule ') + labelOf({ active: tr('已启用','Active'), paused: tr('已暂停', "Paused"), unlinked: tr('已解除','Unlinked') }, schedule.state) + ' · ' + nextLabel),
         !schedule.canTest ? h('p', { className: 'dbte-meta' }, schedule.hostStatus === 'unavailable'
-          ? '宿主未提供 Schedule 服务' : schedule.hostStatus === 'unverified' ? '无法核验宿主规则'
-            : '请在 DSH 原生定时中核对启用状态和目标会话。') : null,
+          ? tr('宿主未提供 Schedule 服务','Schedule service unavailable') : schedule.hostStatus === 'unverified'
+            ? tr('无法核验宿主规则','Could not verify the host rule') : schedule.hostStatus === 'missing'
+            ? tr('宿主中没有该规则，请核对定时计划。','Rule missing on the host. Check the schedule.')
+            : tr('请在 DSH 原生定时中核对启用状态和目标会话。','Check the status and target session in DSH Schedule.')) : null,
         schedule.latestDelivery ? h('p', null,
           tr('最近投递 · ', "Latest delivery \u00b7 ") + shortTime(schedule.latestDelivery.deliveredAt) + ' · ',
           schedule.latestDelivery.run ? h('button', { type: 'button', className: 'dbte-btn',
@@ -1219,21 +1231,22 @@ window.__ModuleLoader__.load({
           : h('p', { className: 'dbte-meta' }, tr('最近投递未核验', "Latest delivery is unverified")),
         schedule.latestScheduledRun ? h('div', null,
           tr('最近定时运行 · ', "Latest scheduled run \u00b7 ") + runLabel(schedule.latestScheduledRun) + ' · ' + shortTime(schedule.latestScheduledRun.startedAt),
-          !schedule.latestScheduledRun.occurrenceVerified ? ' · 触发未核验' : '',
+          schedule.latestScheduledRun.occurrenceVerified ? tr(' · 已有触发标识',' · Trigger ID recorded') : tr(' · 触发未核验',' · Unverified trigger'),
           h('button', { type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(schedule.latestScheduledRun.runId) } }, tr('查看定时运行', "View scheduled run"))) : tr('尚无定时运行记录', "No scheduled runs yet"),
         test ? h('p', { role: 'status' }, test.run ? null : test.reviewState === 'still_processing'
           ? tr('仍在处理，请勿重发','Still processing. Do not resend.') : test.correlation === 'conflict'
             ? tr('证据冲突，请核对原会话','Conflicting records. Check the original session.') : labels[test.requestStatus],
           canReview ? h('button',{type:'button',className:'dbte-btn',disabled:busy[0],onClick:verifyDelivery},tr('核对试触发','Review test')) : null,
-          test.deliveredAt ? ' · 宿主已投递' : '',
+          test.deliveredAt && !test.run ? tr(' · 宿主已投递',' · Delivered by host') : '',
           test.run ? h('button', { type: 'button', className: 'dbte-btn',
-            onClick: function () { props.onOpenRun(test.run.runId) } }, '本次运行 · ' + runLabel(test.run))
-            : !tracking ? ' · 暂未观察到运行，可刷新或核对 DSH 原生定时' : '',
-          test.requestStatus === 'accepted' && !test.canCorrelate ? ' · 当前宿主无法关联本次请求' : '') : null,
+            onClick: function () { props.onOpenRun(test.run.runId) } }, tr('本次运行 · ','Run · ') + runLabel(test.run))
+            : !tracking && test.reviewState==='review' ? tr(' · 暂未观察到运行，可刷新或核对 DSH 原生定时',' · No run yet. Refresh or check DSH Schedule.') : '',
+          test.requestStatus === 'accepted' && !test.canCorrelate ? tr(' · 当前宿主无法关联本次请求',' · Host cannot correlate this request') : '') : null,
         error[0] ? h('p', { role: 'alert' }, error[0]) : null,
         confirmation[0] === confirmationKey ? h('div', { className: 'dbte-note' },
-          h('p', null, '将在会话 ' + props.session + ' 实际执行「' + props.task.title + '」的步骤（版本 ' + props.task.revision + '）。'),
+          h('p', null, tr('将在会话 ' + props.session + ' 实际执行「' + props.task.title + '」的步骤（版本 ' + props.task.revision + '）。',
+            'Run “' + props.task.title + '” (v' + props.task.revision + ') in session ' + props.session + '.')),
           needsReview ? h('p', null, tr('原请求可能仍生效，另发可能再次执行。','The original request may still run. Sending again could execute twice.')) : null,
           h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: function () { confirmation[1](false) } }, tr('返回', "Back")),
           h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0], onClick: submit },
@@ -1461,125 +1474,186 @@ window.__ModuleLoader__.load({
 
     // One controller per panel view. Unmounting a detail keeps rows in memory only.
     function usePageStore() {
-      return {cache:React.useRef({}), selection:React.useState([])}
+      return { cache: React.useRef({}), selection: React.useState([]) }
     }
 
     function usePages(props, endpoint, filters, list) {
-      var store=props.store
-      var scope=JSON.stringify([props.session,endpoint,filters])
-      var attention=endpoint==='attention'
-      var state=React.useState(null)
-      var cache=store.cache.current
-      var cached=cache.scope===scope ? cache.data : undefined
-      var snapshot=state[0]?.scope===scope?state[0]:{phase:cached?'ready':'loading',data:cached}
-      var commands=React.useRef({})
-      var attribute=attention?'data-attention-id':'data-task-id'
+      var store = props.store
+      var scope = JSON.stringify([props.session, endpoint, filters])
+      var attention = endpoint === 'attention'
+      var state = React.useState(null)
+      var cache = store.cache.current
+      var cached = cache.scope === scope ? cache.data : undefined
+      var snapshot = state[0]?.scope === scope ? state[0] : { phase: cached ? 'ready' : 'loading', data: cached }
+      var commands = React.useRef({})
+      var attribute = attention ? 'data-attention-id' : 'data-task-id'
       function anchor(id) {
-        var node=list.current
-        var active=document.activeElement
-        var body=node?.closest('.dbte-board-body')
-        store.cache.current.anchor={top:body?.scrollTop,
-          id:id || (node?.contains(active)?active.getAttribute?.(attribute):null)}
+        var node = list.current
+        var active = document.activeElement
+        var body = node?.closest('.dbte-board-body')
+        store.cache.current.anchor = {
+          top: body?.scrollTop,
+          id: id || (node?.contains(active) ? active.getAttribute?.(attribute) : null),
+        }
       }
-      React.useEffect(function(){
-        var saved=store.cache.current.anchor
-        if(!saved || !list.current || !snapshot.data)return
-        var body=list.current.closest('.dbte-board-body')
-        if(body && saved.top!==undefined)body.scrollTop=saved.top
-        if(saved.id)Array.from(list.current.querySelectorAll('['+attribute+']')).find(function(row){
-          return row.getAttribute(attribute)===saved.id
-        })?.focus({preventScroll:true})
-        store.cache.current.anchor=null
-      },[snapshot.data])
-      React.useEffect(function(){
-        if(store.cache.current.scope!==scope){
-          store.cache.current={scope:scope,generation:0}
-          store.selection[1]([])
-        }
-        var current=store.cache.current
-        var generation=++current.generation
-        var controller=null
-        var stopped=false
-        var failures=0
-        var timer
-        function valid(){return !stopped && current.generation===generation}
-        function auto(){
-          if(pageVisible() && (current.data?.pageCount||1)===1)read(false)
-        }
-        function schedule(){
-          clearTimeout(timer)
-          var data=current.data
-          if(!valid() || !pageVisible() || !data || data.pageCount>1 || current.failedAppend)return
-          if(attention?data.hasActiveRuns:data.items.some(function(r){return activeRun(r.lastRun)})){
-            timer=setTimeout(auto,Math.min(60000,(data.boardRefreshSeconds??5)*1000*Math.pow(2,failures)))
+      React.useEffect(
+        function () {
+          var saved = store.cache.current.anchor
+          if (!saved || !list.current || !snapshot.data) return
+          var body = list.current.closest('.dbte-board-body')
+          if (body && saved.top !== undefined) body.scrollTop = saved.top
+          if (saved.id)
+            Array.from(list.current.querySelectorAll('[' + attribute + ']'))
+              .find(function (row) {
+                return row.getAttribute(attribute) === saved.id
+              })
+              ?.focus({ preventScroll: true })
+          store.cache.current.anchor = null
+        },
+        [snapshot.data],
+      )
+      React.useEffect(
+        function () {
+          if (store.cache.current.scope !== scope) {
+            store.cache.current = { scope: scope, generation: 0 }
+            store.selection[1]([])
           }
-        }
-        async function read(append) {
-          var previous=current.data
-          if(!valid() || controller || !pageVisible() || (append && !previous?.nextCursor))return
-          clearTimeout(timer)
-          controller=new AbortController()
-          state[1]({phase:'loading',scope:scope,data:previous})
-          var pages=append?1:(previous?.pageCount||1)
-          var cursor=append?previous.nextCursor:undefined
-          var records=new Map()
-          var seen=new Set(append?previous.cursors:[])
-          var warning=append && previous.stale
-          function merge(row) {
-            var id=attention?(row.itemId??row.runId):row.taskId
-            var old=records.get(id)
-            if(old && !attention && old.revision>row.revision){warning=true;return}
-            if(old && old.updatedAt!==row.updatedAt)warning=true
-            records.set(id,row)
+          var current = store.cache.current
+          var generation = ++current.generation
+          var controller = null
+          var stopped = false
+          var failures = 0
+          var timer
+          function valid() {
+            return !stopped && current.generation === generation
           }
-          if(append)previous.items.forEach(merge)
-          try {
-            var count=append?previous.pageCount:0
-            var page
-            for(var i=0;i<pages;i++){
-              if(cursor)seen.add(cursor)
-              page=await requestJson('/'+endpoint,{...filters,session:props.session,limit:20,cursor:cursor},undefined,controller.signal)
-              if(!valid())return
-              page.items.forEach(merge)
-              count++
-              cursor=page.nextCursor
-              if(!cursor)break
-              if(seen.has(cursor)){warning=true;cursor=null;break}
+          function auto() {
+            if (pageVisible() && (current.data?.pageCount || 1) === 1) read(false)
+          }
+          function schedule() {
+            clearTimeout(timer)
+            var data = current.data
+            if (!valid() || !pageVisible() || !data || data.pageCount > 1 || current.failedAppend) return
+            if (
+              attention
+                ? data.hasActiveRuns
+                : data.items.some(function (r) {
+                    return activeRun(r.lastRun)
+                  })
+            ) {
+              timer = setTimeout(
+                auto,
+                Math.min(60000, (data.boardRefreshSeconds ?? 5) * 1000 * Math.pow(2, failures)),
+              )
             }
-            if(previous)anchor()
-            failures=0
-            current.failedAppend=false
-            current.token=props.reloadToken
-            current.data={...page,items:Array.from(records.values()),pageCount:count,nextCursor:cursor,cursors:Array.from(seen),stale:warning}
-            state[1]({scope:scope,phase:'ready',data:current.data})
-          }catch(error){
-            if(!valid())return
-            failures++
-            current.failedAppend=append
-            state[1]({scope:scope,phase:'error',error:error,data:previous})
-          }finally{controller=null;schedule()}
-        }
-        function invalidate(){
-          if(!current.data || current.data.pageCount===1)return read(false)
-          current.data={...current.data,stale:true}
-          state[1]({scope:scope,phase:'ready',data:current.data})
-        }
-        function visibility(){if(pageVisible())auto();else clearTimeout(timer)}
-        commands.current={read:read,invalidate:invalidate}
-        window.addEventListener?.('focus',auto)
-        document.addEventListener?.('visibilitychange',visibility)
-        if(!current.data || current.token!==props.reloadToken)invalidate()
-        else schedule()
-        return function(){
-          stopped=true
-          clearTimeout(timer)
-          controller?.abort()
-          window.removeEventListener?.('focus',auto)
-          document.removeEventListener?.('visibilitychange',visibility)
-        }
-      },[scope,props.reloadToken])
-      return [snapshot,function(){commands.current.read(false)},function(){commands.current.read(true)},
-        function(){commands.current.read(store.cache.current.failedAppend)},anchor,function(){commands.current.invalidate()}]
+          }
+          async function read(append) {
+            var previous = current.data
+            if (!valid() || controller || !pageVisible() || (append && !previous?.nextCursor)) return
+            clearTimeout(timer)
+            controller = new AbortController()
+            state[1]({ phase: 'loading', scope: scope, data: previous })
+            var pages = append ? 1 : previous?.pageCount || 1
+            var cursor = append ? previous.nextCursor : undefined
+            var records = new Map()
+            var seen = new Set(append ? previous.cursors : [])
+            var warning = append && previous.stale
+            function merge(row) {
+              var id = attention ? (row.itemId ?? row.runId) : row.taskId
+              var old = records.get(id)
+              if (old && !attention && old.revision > row.revision) {
+                warning = true
+                return
+              }
+              if (old && old.updatedAt !== row.updatedAt) warning = true
+              records.set(id, row)
+            }
+            if (append) previous.items.forEach(merge)
+            try {
+              var count = append ? previous.pageCount : 0
+              var page
+              for (var i = 0; i < pages; i++) {
+                if (cursor) seen.add(cursor)
+                page = await requestJson(
+                  '/' + endpoint,
+                  { ...filters, session: props.session, limit: 20, cursor: cursor },
+                  undefined,
+                  controller.signal,
+                )
+                if (!valid()) return
+                page.items.forEach(merge)
+                count++
+                cursor = page.nextCursor
+                if (!cursor) break
+                if (seen.has(cursor)) {
+                  warning = true
+                  cursor = null
+                  break
+                }
+              }
+              if (previous) anchor()
+              failures = 0
+              current.failedAppend = false
+              current.token = props.reloadToken
+              current.data = {
+                ...page,
+                items: Array.from(records.values()),
+                pageCount: count,
+                nextCursor: cursor,
+                cursors: Array.from(seen),
+                stale: warning,
+              }
+              state[1]({ scope: scope, phase: 'ready', data: current.data })
+            } catch (error) {
+              if (!valid()) return
+              failures++
+              current.failedAppend = append
+              state[1]({ scope: scope, phase: 'error', error: error, data: previous })
+            } finally {
+              controller = null
+              schedule()
+            }
+          }
+          function invalidate() {
+            if (!current.data || current.data.pageCount === 1) return read(false)
+            current.data = { ...current.data, stale: true }
+            state[1]({ scope: scope, phase: 'ready', data: current.data })
+          }
+          function visibility() {
+            if (pageVisible()) auto()
+            else clearTimeout(timer)
+          }
+          commands.current = { read: read, invalidate: invalidate }
+          window.addEventListener?.('focus', auto)
+          document.addEventListener?.('visibilitychange', visibility)
+          if (!current.data || current.token !== props.reloadToken) invalidate()
+          else schedule()
+          return function () {
+            stopped = true
+            clearTimeout(timer)
+            controller?.abort()
+            window.removeEventListener?.('focus', auto)
+            document.removeEventListener?.('visibilitychange', visibility)
+          }
+        },
+        [scope, props.reloadToken],
+      )
+      return [
+        snapshot,
+        function () {
+          commands.current.read(false)
+        },
+        function () {
+          commands.current.read(true)
+        },
+        function () {
+          commands.current.read(store.cache.current.failedAppend)
+        },
+        anchor,
+        function () {
+          commands.current.invalidate()
+        },
+      ]
     }
 
     function AttentionList(props) {
@@ -1595,7 +1669,7 @@ window.__ModuleLoader__.load({
       var action = { 'diagnostics': tr('查看诊断','View diagnostics'), 'view-task': tr('查看定时计划','View schedule'), 'view-recovery': '查看等待认领的恢复运行', 'review-recovery': '查看等待事项或恢复计划', 'view-run': '查看运行' }
       return h('section', { ref: list, 'aria-label': tr('待处理运行','Needs attention') },
         h('p', {className:'dbte-meta'},tr('只汇总本机已记录的异常；自然投递请在定时详情核对。','Only local issues are listed. Check natural deliveries in schedule details.')),
-        h('div', { className: 'dbte-head' }, h('h4', null, '待处理运行' + (data ? '（' + data.total + '）' : '')),
+        h('div', { className: 'dbte-head' }, h('h4', null, tr('待处理运行','Needs attention') + (data ? '（' + data.total + '）' : '')),
           h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, pages>1?tr('刷新已加载页','Refresh loaded pages'):tr('刷新', "Refresh"))),
         readError(snapshot, loaded[3]),
         data?.stale ? h('p',{role:'status'},tr('列表可能过期，请刷新。','List may be stale. Refresh it.')):null,
@@ -1617,17 +1691,32 @@ window.__ModuleLoader__.load({
     }
 
     function useBatchState() {
-      var state = {current:React.useRef(null), feedback:React.useState(null), busy:React.useState(false), lock:React.useRef(false),
-        remaining:React.useState(0), alive:React.useRef(true)}
+      var state = {
+        latest: React.useRef(null),
+        feedback: React.useState(null),
+        busy: React.useState(false),
+        lock: React.useRef(false),
+        remaining: React.useState(0),
+        alive: React.useRef(true),
+      }
       React.useEffect(function () {
-        state.alive.current=true
-        return function () {state.alive.current=false}
+        state.alive.current = true
+        return function () {
+          state.alive.current = false
+        }
       }, [])
-      React.useEffect(function () {
-        if (!state.remaining[0]) return
-        var timer=setTimeout(function () {state.remaining[1](state.remaining[0]-1)},1000)
-        return function () {clearTimeout(timer)}
-      }, [state.remaining[0]])
+      React.useEffect(
+        function () {
+          if (!state.remaining[0]) return
+          var timer = setTimeout(function () {
+            state.remaining[1](state.remaining[0] - 1)
+          }, 1000)
+          return function () {
+            clearTimeout(timer)
+          }
+        },
+        [state.remaining[0]],
+      )
       return state
     }
 
@@ -1643,7 +1732,7 @@ window.__ModuleLoader__.load({
       var batch = props.batch
       var batchFeedback = batch.feedback
       var batchBusy = batch.busy
-      batch.current.current=batchFeedback[0]
+      batch.latest.current=batchFeedback[0]
       var waiting = batch.remaining[0]
       var locked = batchBusy[0] || waiting > 0
       var listRef = React.useRef(null)
@@ -1675,79 +1764,209 @@ window.__ModuleLoader__.load({
       }
 
       function submitBatch() {
-        if (locked || batch.lock.current || batch.current.current?.targets.length || !selected[0].length) return
-        var action=operation[0]
-        var tags=action==='set-tags' ? tagsOf(bulkTags[0]) : undefined
-        if ((action==='archive'||tags) && !batchConfirm[0]) {batchConfirm[1](true); return}
-        sendBatch({session:session, action:action, tags:tags, targets:selected[0].slice()},false)
+        if (locked || batch.lock.current || batch.latest.current?.targets.length || !selected[0].length) return
+        var action = operation[0]
+        var tags = action === 'set-tags' ? tagsOf(bulkTags[0]) : undefined
+        if ((action === 'archive' || tags) && !batchConfirm[0]) {
+          batchConfirm[1](true)
+          return
+        }
+        sendBatch({ session: session, action: action, tags: tags, targets: selected[0].slice() }, false)
       }
 
       async function sendBatch(intent, checking) {
-        if(!batch.alive.current || locked || batch.lock.current || intent.session!==session || (checking && batch.current.current!==intent))return
-        batch.lock.current=true
+        if (
+          !batch.alive.current ||
+          locked ||
+          batch.lock.current ||
+          intent.session !== session ||
+          (checking && batch.latest.current !== intent)
+        )
+          return
+        batch.lock.current = true
         batchBusy[1](true)
-        var entries=intent.targets
-        var rows=[]
-        var success=intent.success || []
+        var entries = intent.targets
+        var rows = []
+        var success = intent.success || []
         try {
-          var response=await requestJson(checking?'/batch-status':'/batch-action',undefined,checking
-            ? {session:session,taskIds:entries.map(function(t){return t.taskId})}
-            : {session:session,action:intent.action,tags:intent.tags,confirmed:true,
-              items:entries.map(function(t){return {taskId:t.taskId,expectedRevision:t.expectedRevision}})})
-          if(Array.isArray(response.items))rows=response.items
-        } catch(failure){
-          if(failure.status===429 && batch.alive.current)batch.remaining[1](failure.retryAfter)
+          var response = await requestJson(
+            checking ? '/batch-status' : '/batch-action',
+            undefined,
+            checking
+              ? {
+                  session: session,
+                  taskIds: entries.map(function (t) {
+                    return t.taskId
+                  }),
+                }
+              : {
+                  session: session,
+                  action: intent.action,
+                  tags: intent.tags,
+                  confirmed: true,
+                  items: entries.map(function (t) {
+                    return { taskId: t.taskId, expectedRevision: t.expectedRevision }
+                  }),
+                },
+          )
+          if (Array.isArray(response.items)) rows = response.items
+        } catch (failure) {
+          if (failure.status === 429 && batch.alive.current) batch.remaining[1](failure.retryAfter)
         } finally {
-          batch.lock.current=false
-          if(batch.alive.current)batchBusy[1](false)
+          batch.lock.current = false
+          if (batch.alive.current) batchBusy[1](false)
         }
-        if(!batch.alive.current)return
-        var unresolved=[]
-        entries.forEach(function(t){
-          var matches=rows.filter(function(r){return r && r.taskId===t.taskId})
-          var reply=matches.length===1 ? matches[0] : null
-          if(!checking && reply?.success===true){success=success.concat(t.title);return}
-          var current=reply?.current
-          var known=checking && current && Number.isInteger(current.revision) && Array.isArray(current.tags)
-            && typeof reply.scheduleReviewRequired==='boolean'
-          var reached=known && (intent.action==='set-tags' ? JSON.stringify(current.tags)===JSON.stringify(intent.tags)
-            : current.status===({pause:'paused',resume:'active',archive:'archived'})[intent.action])
-          var applicable=known && current.status!=='archived' && !reached && !reply.scheduleReviewRequired
-            && (intent.action!=='pause'||current.status==='active') && (intent.action!=='resume'||current.status==='paused')
-          unresolved.push({...t,current:current,verified:Boolean(known),reached:reached,applicable:applicable,
-            reason:checking?t.reason:reply?.success===false?reply.error?.code:null,review:reply?.scheduleReviewRequired})
+        if (!batch.alive.current) return
+        var unresolved = []
+        entries.forEach(function (t) {
+          var matches = rows.filter(function (r) {
+            return r && r.taskId === t.taskId
+          })
+          var reply = matches.length === 1 ? matches[0] : null
+          if (!checking && reply?.success === true) {
+            success = success.concat(t.title)
+            return
+          }
+          var current = reply?.current
+          var known =
+            checking &&
+            current &&
+            Number.isInteger(current.revision) &&
+            Array.isArray(current.tags) &&
+            typeof reply.scheduleReviewRequired === 'boolean'
+          var reached =
+            known &&
+            (intent.action === 'set-tags'
+              ? JSON.stringify(current.tags) === JSON.stringify(intent.tags)
+              : current.status === { pause: 'paused', resume: 'active', archive: 'archived' }[intent.action])
+          var applicable =
+            known &&
+            current.status !== 'archived' &&
+            !reached &&
+            !reply.scheduleReviewRequired &&
+            (intent.action !== 'pause' || current.status === 'active') &&
+            (intent.action !== 'resume' || current.status === 'paused')
+          unresolved.push({
+            ...t,
+            current: current,
+            verified: Boolean(known),
+            reached: reached,
+            applicable: applicable,
+            reason: checking ? t.reason : reply?.success === false ? reply.error?.code : null,
+            review: reply?.scheduleReviewRequired,
+          })
         })
-        batchFeedback[1]({...intent,targets:unresolved.concat(intent.others||[]),others:undefined,success:success})
-        if(!checking){selected[1]([]);batchConfirm[1](false);loaded[5]()}
+        batchFeedback[1]({
+          ...intent,
+          targets: unresolved.concat(intent.others || []),
+          others: undefined,
+          success: success,
+        })
+        if (!checking) {
+          selected[1]([])
+          batchConfirm[1](false)
+          loaded[5]()
+        }
       }
 
       function results(intent) {
         if (!intent) return null
-        var failures=intent.targets
-        var labels={TASK_REVISION_CONFLICT:tr('版本已更新，核对差异','Version changed. Review changes.'),
-          TASK_ALREADY_RUNNING:tr('有活动运行，请先核对','Check the active run first.'),
-          TASK_NOT_FOUND:tr('不可核验','Unavailable'),TASK_SCHEDULE_FAILED:tr('请先核对定时台账','Review schedule history first.')}
-        function snapshot(t){return 'v'+(t.revision??t.expectedRevision)+' · '+labelOf(TASK_STATUS_LABELS,t.status)+' · '+(t.tags||[]).join(', ')}
-        function confirm(item) {
-          if(!item.applicable || batch.current.current!==intent || locked)return
-          var other=failures.filter(function(t){return t!==item})
-          var next={...item,status:item.current.status,tags:item.current.tags,expectedRevision:item.current.revision}
-          sendBatch({...intent, targets:[next], others:other},false)
+        var failures = intent.targets
+        var labels = {
+          TASK_REVISION_CONFLICT: tr('版本已更新，核对差异', 'Version changed. Review changes.'),
+          TASK_ALREADY_RUNNING: tr('有活动运行，请先核对', 'Check the active run first.'),
+          TASK_NOT_FOUND: tr('不可核验', 'Unavailable'),
+          TASK_SCHEDULE_FAILED: tr('请先核对定时台账', 'Review schedule history first.'),
         }
-        return h('section',{className:'dbte-form-block','aria-label':tr('批量结果','Bulk results')},
-          h('p',{role:'status'},tr('成功 ','Succeeded ')+intent.success.length+tr(' 项，需处理 ',' · Review ')+failures.length),
-          intent.success.length?h('details',null,h('summary',null,tr('成功项目','Successful tasks')),intent.success.join(', ')):null,
-          waiting?h('p',{role:'status'},tr('请求受限，稍后手动核对 ','Rate limited. Check manually in ')+waiting+'s'):null,
-          failures.map(function(t){
-            return h('div',{key:t.taskId},h('strong',null,t.title),
-              h('p',null,t.review?tr('请先核对定时台账','Review schedule history first.'):t.reached?tr('当前已是目标状态','Currently at target'):
-                t.reason?(labels[t.reason]||tr('操作失败，请核对','Failed. Check current state.')+' '+t.reason):tr('结果未知，请先核对','Outcome unknown. Check first.')),
-              t.current?h('p',null,snapshot(t)+' → '+snapshot(t.current)):null,
-              t.applicable?button((t.reason?tr('确认重试','Confirm retry'):tr('确认另起操作','Confirm new action'))+' · '+intent.action+
-                (intent.tags?' ['+intent.tags.join(', ')+']':''),function(){confirm(t)},{disabled:locked}):null)
+        function snapshot(t) {
+          return (
+            'v' +
+            (t.revision ?? t.expectedRevision) +
+            ' · ' +
+            labelOf(TASK_STATUS_LABELS, t.status) +
+            ' · ' +
+            (t.tags || []).join(', ')
+          )
+        }
+        function confirm(item) {
+          if (!item.applicable || batch.latest.current !== intent || locked) return
+          var other = failures.filter(function (t) {
+            return t !== item
+          })
+          var next = {
+            ...item,
+            status: item.current.status,
+            tags: item.current.tags,
+            expectedRevision: item.current.revision,
+          }
+          sendBatch({ ...intent, targets: [next], others: other }, false)
+        }
+        return h(
+          'section',
+          { className: 'dbte-form-block', 'aria-label': tr('批量结果', 'Bulk results') },
+          h(
+            'p',
+            { role: 'status' },
+            tr('成功 ', 'Succeeded ') + intent.success.length + tr(' 项，需处理 ', ' · Review ') + failures.length,
+          ),
+          intent.success.length
+            ? h('details', null, h('summary', null, tr('成功项目', 'Successful tasks')), intent.success.join(', '))
+            : null,
+          waiting
+            ? h(
+                'p',
+                { role: 'status' },
+                tr('请求受限，稍后手动核对 ', 'Rate limited. Check manually in ') + waiting + 's',
+              )
+            : null,
+          failures.map(function (t) {
+            return h(
+              'div',
+              { key: t.taskId },
+              h('strong', null, t.title),
+              h(
+                'p',
+                null,
+                t.review
+                  ? tr('请先核对定时台账', 'Review schedule history first.')
+                  : t.reached
+                    ? tr('当前已是目标状态', 'Currently at target')
+                    : t.reason
+                      ? labels[t.reason] || tr('操作失败，请核对', 'Failed. Check current state.') + ' ' + t.reason
+                      : tr('结果未知，请先核对', 'Outcome unknown. Check first.'),
+              ),
+              t.current ? h('p', null, snapshot(t) + ' → ' + snapshot(t.current)) : null,
+              t.applicable
+                ? button(
+                    (t.reason ? tr('确认重试', 'Confirm retry') : tr('确认另起操作', 'Confirm new action')) +
+                      ' · ' +
+                      intent.action +
+                      (intent.tags ? ' [' + intent.tags.join(', ') + ']' : ''),
+                    function () {
+                      confirm(t)
+                    },
+                    { disabled: locked },
+                  )
+                : null,
+            )
           }),
-          failures.length?button(tr('核对当前状态','Check current status'),function(){sendBatch(intent,true)},{disabled:locked}):null,
-          button(tr('关闭本批结果','Dismiss batch results'),function(){batchFeedback[1](null)},{disabled:locked}))
+          failures.length
+            ? button(
+                tr('核对当前状态', 'Check current status'),
+                function () {
+                  sendBatch(intent, true)
+                },
+                { disabled: locked },
+              )
+            : null,
+          button(
+            tr('关闭本批结果', 'Dismiss batch results'),
+            function () {
+              batchFeedback[1](null)
+            },
+            { disabled: locked },
+          ),
+        )
       }
 
       function taskRow(row) {
@@ -2317,32 +2536,59 @@ window.__ModuleLoader__.load({
     }
 
     function SchedulePreview(props) {
-      var data=props.data
-      var local=localZone()
-      var notes={
-        past_due_at:tr('一次性时间已过。','This time has passed.'),
-        estimated_from_preview_time:tr('间隔从预览时刻开始估算。','Intervals start at the preview time.'),
-        unsupported_rrule:tr('本地无法预估，请在宿主核对。','Cannot estimate locally. Check the host.'),
-        dst_gap_skipped:tr('已跳过夏令时缺失的钟点。','Skipped a nonexistent local time.'),
-        dst_fold_first:tr('重复钟点采用第一次。','Using the first occurrence of a repeated time.'),
-        dst_gap_shifted:tr('Cron 将缺失钟点顺延。','Cron shifted a nonexistent time forward.'),
-        cron_host_may_differ:tr('Cron 本地估算，以宿主为准。','Local Cron estimate. Host times may differ.'),
-        search_limit:tr('已达到预览搜索上限。','Reached the preview search limit.')
+      var data = props.data
+      var local = localZone()
+      var notes = {
+        past_due_at: tr('一次性时间已过。', 'This time has passed.'),
+        estimated_from_preview_time: tr('间隔从预览时刻开始估算。', 'Intervals start at the preview time.'),
+        unsupported_rrule: tr('本地无法预估，请在宿主核对。', 'Cannot estimate locally. Check the host.'),
+        dst_gap_skipped: tr('已跳过夏令时缺失的钟点。', 'Skipped a nonexistent local time.'),
+        dst_fold_first: tr('重复钟点采用第一次。', 'Using the first occurrence of a repeated time.'),
+        dst_gap_shifted: tr('Cron 将缺失钟点顺延。', 'Cron shifted a nonexistent time forward.'),
+        cron_host_may_differ: tr('Cron 本地估算，以宿主为准。', 'Local Cron estimate. Host times may differ.'),
+        search_limit: tr('已达到预览搜索上限。', 'Reached the preview search limit.'),
       }
-      function clock(at,zone){
-        var stamp=new Intl.DateTimeFormat(tr('zh-CN','en-GB'),{timeZone:zone,year:'numeric',month:'short',
-          day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',
-          timeZoneName:'longOffset'}).format(new Date(at))
-        return h('div',null,h('strong',null,zone),h('br'),h('time',{dateTime:at},stamp))
+      function clock(at, zone) {
+        var stamp = new Intl.DateTimeFormat(tr('zh-CN', 'en-GB'), {
+          timeZone: zone,
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          weekday: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hourCycle: 'h23',
+          timeZoneName: 'longOffset',
+        }).format(new Date(at))
+        return h('div', null, h('strong', null, zone), h('br'), h('time', { dateTime: at }, stamp))
       }
-      var warnings=new Set(data.warnings||[])
-      if(data.unavailableReason)warnings.add(data.unavailableReason)
-      return h('div',{className:'dbte-times',role:'status','aria-live':'polite'},
-        h('strong',null,tr('未来触发时间 · 本地估算，以宿主为准','Upcoming times · estimates, subject to the host')),
-        h('ol',null,data.occurrences.map(function(t){
-          return h('li',{key:t.atUtc},clock(t.atUtc,t.ruleZone),local!==t.ruleZone?clock(t.atUtc,local):null)
-        })),
-        Array.from(warnings).map(function(w){return h('div',{key:w},notes[w]||notes.unsupported_rrule)}))
+      var warnings = new Set(data.warnings || [])
+      if (data.unavailableReason) warnings.add(data.unavailableReason)
+      return h(
+        'div',
+        { className: 'dbte-times', role: 'status', 'aria-live': 'polite' },
+        h(
+          'strong',
+          null,
+          tr('未来触发时间 · 本地估算，以宿主为准', 'Upcoming times · estimates, subject to the host'),
+        ),
+        h(
+          'ol',
+          null,
+          data.occurrences.map(function (t) {
+            return h(
+              'li',
+              { key: t.atUtc },
+              clock(t.atUtc, t.ruleZone),
+              local !== t.ruleZone ? clock(t.atUtc, local) : null,
+            )
+          }),
+        ),
+        Array.from(warnings).map(function (w) {
+          return h('div', { key: w }, notes[w] || notes.unsupported_rrule)
+        }),
+      )
     }
 
     function ScheduleEditor(props) {
@@ -2882,7 +3128,8 @@ window.__ModuleLoader__.load({
         function syncOpen() {
           var openNow = panel.matches(':popover-open')
           setOpen(openNow)
-          if (!openNow) { dirty[1](false); trigger.current?.focus?.({ preventScroll: true }) }
+          if (openNow) panel.focus?.({ preventScroll: true })
+          else { dirty[1](false); trigger.current?.focus?.({ preventScroll: true }) }
         }
         panel.addEventListener('toggle', syncOpen)
         return function () {
@@ -2973,6 +3220,7 @@ window.__ModuleLoader__.load({
             id: panelId,
             ref: panelRef,
             className: 'dbte-panel dbte-board',
+            tabIndex: -1,
             popover: 'manual',
             role: 'dialog',
             'aria-label': tr('任务看板','Task center'),

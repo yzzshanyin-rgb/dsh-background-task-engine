@@ -7,6 +7,7 @@ export declare function inspectOccurrences(domain: DomainLike): {
     byKey: Map<string, string>;
     conflicts: Set<string>;
     frozen: Set<string>;
+    frozenRules: Set<string>;
     unsafe: Set<string>;
     unsafeRows: Set<string>;
     issues: IntegrityIssue[];

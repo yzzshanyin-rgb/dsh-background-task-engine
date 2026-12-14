@@ -61,18 +61,24 @@ export async function editBoardTask(engine, sessionId, taskId, action, body) {
 }
 function visibleSnapshot(engine, sessionId, taskId) {
     const task = engine.repository.getTask(taskId);
-    return task?.ownerSessionId === sessionId ? { revision: task.revision, status: task.status, tags: task.tags ?? [] } : null;
+    return task?.ownerSessionId === sessionId
+        ? { revision: task.revision, status: task.status, tags: task.tags ?? [] }
+        : null;
 }
 export async function batchStatus(engine, sessionId, body) {
     const ids = input(z.array(id).min(1).max(50), body.taskIds);
     if (new Set(ids).size !== ids.length)
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '任务 ID 重复。');
-    const pending = new Set(engine.repository.listScheduleOps().filter(op => op.ownerSessionId === sessionId
-        && !['succeeded', 'failed'].includes(op.status) && !op.reconciledAt).map(op => op.taskId));
-    return { items: ids.map(taskId => {
+    const pending = new Set(engine.repository
+        .listScheduleOps()
+        .filter(op => op.ownerSessionId === sessionId && !['succeeded', 'failed'].includes(op.status) && !op.reconciledAt)
+        .map(op => op.taskId));
+    return {
+        items: ids.map(taskId => {
             const current = visibleSnapshot(engine, sessionId, taskId);
             return { taskId, current, scheduleReviewRequired: !!current && pending.has(taskId) };
-        }) };
+        }),
+    };
 }
 export async function applyBatch(engine, sessionId, value) {
     const request = input(batch, value);
@@ -89,10 +95,14 @@ export async function applyBatch(engine, sessionId, value) {
     for (const item of request.items) {
         try {
             const args = { ...item, sessionId };
-            const task = request.action === 'archive' ? await engine.taskService.archive(args)
-                : await engine.taskService.update({ ...args, tags: batchTags,
+            const task = request.action === 'archive'
+                ? await engine.taskService.archive(args)
+                : await engine.taskService.update({
+                    ...args,
+                    tags: batchTags,
                     status: request.action === 'pause' ? 'paused' : request.action === 'resume' ? 'active' : undefined,
-                    expectedStatus: request.action === 'pause' ? 'active' : request.action === 'resume' ? 'paused' : undefined });
+                    expectedStatus: request.action === 'pause' ? 'active' : request.action === 'resume' ? 'paused' : undefined,
+                });
             items.push({ taskId: task.taskId, success: true, revision: task.revision, status: task.status });
         }
         catch (error) {
@@ -118,8 +128,9 @@ export async function configureBoardSchedule(engine, sessionId, taskId, body) {
         return { taskId, revision: task.revision, scheduleId: null };
     }
     const timing = input(timings, body.timing);
-    if (timing.kind === 'rrule' && (!/^DTSTART(?:;[^:\r\n]+)?:\d{8}T\d{6}Z?\s*$/im.test(timing.rrule)
-        || !/^RRULE:(?:[A-Z]+=[^;\r\n]+;)*FREQ=(?:SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[^;\r\n]+)*\s*$/im.test(timing.rrule))) {
+    if (timing.kind === 'rrule' &&
+        (!/^DTSTART(?:;[^:\r\n]+)?:\d{8}T\d{6}Z?\s*$/im.test(timing.rrule) ||
+            !/^RRULE:(?:[A-Z]+=[^;\r\n]+;)*FREQ=(?:SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[^;\r\n]+)*\s*$/im.test(timing.rrule))) {
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请填写有效的 DTSTART 和 RRULE。');
     }
     const now = new Date();
@@ -130,7 +141,8 @@ export async function configureBoardSchedule(engine, sessionId, taskId, body) {
         return previewSchedule(timing, now, input(z.number().int().min(1).max(3).default(1), body.count));
     }
     toHostTiming(timing, now);
-    const task = operation === 'create' ? await engine.taskService.scheduleCreate({ ...args, timing })
+    const task = operation === 'create'
+        ? await engine.taskService.scheduleCreate({ ...args, timing })
         : await engine.taskService.scheduleUpdate({ ...args, timing });
     return { taskId, revision: task.revision, scheduleId: task.scheduleRef?.scheduleId ?? null };
 }
@@ -225,7 +237,9 @@ export function boardAttention(engine, sessionId, limit, cursor, runs = engine.r
         if (task?.ownerSessionId !== sessionId || task.scheduleRef?.scheduleId !== test.scheduleId)
             continue;
         const old = latest.get(task.taskId);
-        if (!old || old.requestedAt < test.requestedAt || (old.requestedAt === test.requestedAt && old.testId < test.testId))
+        if (!old ||
+            old.requestedAt < test.requestedAt ||
+            (old.requestedAt === test.requestedAt && old.testId < test.testId))
             latest.set(task.taskId, test);
     }
     if (latest.size) {
@@ -241,8 +255,18 @@ export function boardAttention(engine, sessionId, limit, cursor, runs = engine.r
             const state = engine.taskService.testState(test, byTask.get(test.taskId) ?? []);
             if (!['review', 'conflict'].includes(state.reviewState))
                 continue;
-            items.push({ itemId: test.testId, runId: null, taskId: test.taskId, title: engine.repository.requireTask(test.taskId).title,
-                reason: 'schedule_test_review', status: test.requestStatus, enteredAt: test.requestedAt, detail: null, primaryAction: 'view-task', priority: 4 });
+            items.push({
+                itemId: test.testId,
+                runId: null,
+                taskId: test.taskId,
+                title: engine.repository.requireTask(test.taskId).title,
+                reason: 'schedule_test_review',
+                status: test.requestStatus,
+                enteredAt: test.requestedAt,
+                detail: null,
+                primaryAction: 'view-task',
+                priority: 4,
+            });
         }
     }
     const needsReview = new Set();
