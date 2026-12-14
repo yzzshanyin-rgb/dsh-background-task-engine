@@ -1451,57 +1451,135 @@ window.__ModuleLoader__.load({
       return activeRun(run) ? 'active' : 'rest'
     }
 
-    async function loadTaskPages(session, filter, count, signal) {
-      var rows = new Map()
-      var cursor
-      var page
-      var { pages: _pages, ...filters } = filter
-      for (var index = 0; index < count; index++) {
-        page = await requestJson('/tasks', {
-          ...filters, session: session, query: filter.query.trim(), limit: 20, cursor: cursor,
-        }, undefined, signal)
-        page.items.forEach(function (row) { if (!rows.has(row.taskId)) rows.set(row.taskId, row) })
-        cursor = page.nextCursor
-        if (!cursor) break
+    // One controller per panel view. Unmounting a detail keeps rows in memory only.
+    function usePageStore() {
+      return {cache:React.useRef({}), selection:React.useState([])}
+    }
+
+    function usePages(props, endpoint, filters, list) {
+      var store=props.store
+      var scope=JSON.stringify([props.session,endpoint,filters])
+      var attention=endpoint==='attention'
+      var state=React.useState(null)
+      var cache=store.cache.current
+      var cached=cache.scope===scope ? cache.data : undefined
+      var snapshot=state[0]?.scope===scope?state[0]:{phase:cached?'ready':'loading',data:cached}
+      var commands=React.useRef({})
+      var attribute=attention?'data-attention-id':'data-task-id'
+      function anchor(id) {
+        var node=list.current
+        var active=document.activeElement
+        var body=node?.closest('.dbte-board-body')
+        store.cache.current.anchor={top:body?.scrollTop,
+          id:id || (node?.contains(active)?active.getAttribute?.(attribute):null)}
       }
-      return { items: Array.from(rows.values()), nextCursor: cursor, boardRefreshSeconds: page?.boardRefreshSeconds }
+      React.useEffect(function(){
+        var saved=store.cache.current.anchor
+        if(!saved || !list.current || !snapshot.data)return
+        var body=list.current.closest('.dbte-board-body')
+        if(body && saved.top!==undefined)body.scrollTop=saved.top
+        if(saved.id)Array.from(list.current.querySelectorAll('['+attribute+']')).find(function(row){
+          return row.getAttribute(attribute)===saved.id
+        })?.focus({preventScroll:true})
+        store.cache.current.anchor=null
+      },[snapshot.data])
+      React.useEffect(function(){
+        if(store.cache.current.scope!==scope){
+          store.cache.current={scope:scope,generation:0}
+          store.selection[1]([])
+        }
+        var current=store.cache.current
+        var generation=++current.generation
+        var controller=null
+        var stopped=false
+        var failures=0
+        var timer
+        function valid(){return !stopped && current.generation===generation}
+        function auto(){
+          if(pageVisible() && (current.data?.pageCount||1)===1)read(false)
+        }
+        function schedule(){
+          clearTimeout(timer)
+          var data=current.data
+          if(!valid() || !pageVisible() || !data || data.pageCount>1 || current.failedAppend)return
+          if(attention?data.hasActiveRuns:data.items.some(function(r){return activeRun(r.lastRun)})){
+            timer=setTimeout(auto,Math.min(60000,(data.boardRefreshSeconds??5)*1000*Math.pow(2,failures)))
+          }
+        }
+        async function read(append) {
+          var previous=current.data
+          if(!valid() || controller || !pageVisible() || (append && !previous?.nextCursor))return
+          clearTimeout(timer)
+          controller=new AbortController()
+          state[1]({phase:'loading',scope:scope,data:previous})
+          var pages=append?1:(previous?.pageCount||1)
+          var cursor=append?previous.nextCursor:undefined
+          var records=new Map()
+          var seen=new Set(append?previous.cursors:[])
+          var warning=append && previous.stale
+          function merge(row) {
+            var id=attention?(row.itemId??row.runId):row.taskId
+            var old=records.get(id)
+            if(old && !attention && old.revision>row.revision){warning=true;return}
+            if(old && old.updatedAt!==row.updatedAt)warning=true
+            records.set(id,row)
+          }
+          if(append)previous.items.forEach(merge)
+          try {
+            var count=append?previous.pageCount:0
+            var page
+            for(var i=0;i<pages;i++){
+              if(cursor)seen.add(cursor)
+              page=await requestJson('/'+endpoint,{...filters,session:props.session,limit:20,cursor:cursor},undefined,controller.signal)
+              if(!valid())return
+              page.items.forEach(merge)
+              count++
+              cursor=page.nextCursor
+              if(!cursor)break
+              if(seen.has(cursor)){warning=true;cursor=null;break}
+            }
+            if(previous)anchor()
+            failures=0
+            current.failedAppend=false
+            current.token=props.reloadToken
+            current.data={...page,items:Array.from(records.values()),pageCount:count,nextCursor:cursor,cursors:Array.from(seen),stale:warning}
+            state[1]({scope:scope,phase:'ready',data:current.data})
+          }catch(error){
+            if(!valid())return
+            failures++
+            current.failedAppend=append
+            state[1]({scope:scope,phase:'error',error:error,data:previous})
+          }finally{controller=null;schedule()}
+        }
+        function invalidate(){
+          if(!current.data || current.data.pageCount===1)return read(false)
+          current.data={...current.data,stale:true}
+          state[1]({scope:scope,phase:'ready',data:current.data})
+        }
+        function visibility(){if(pageVisible())auto();else clearTimeout(timer)}
+        commands.current={read:read,invalidate:invalidate}
+        window.addEventListener?.('focus',auto)
+        document.addEventListener?.('visibilitychange',visibility)
+        if(!current.data || current.token!==props.reloadToken)invalidate()
+        else schedule()
+        return function(){
+          stopped=true
+          clearTimeout(timer)
+          controller?.abort()
+          window.removeEventListener?.('focus',auto)
+          document.removeEventListener?.('visibilitychange',visibility)
+        }
+      },[scope,props.reloadToken])
+      return [snapshot,function(){commands.current.read(false)},function(){commands.current.read(true)},
+        function(){commands.current.read(store.cache.current.failedAppend)},anchor,function(){commands.current.invalidate()}]
     }
 
     function AttentionList(props) {
-      var pages = props.pages[0]
-      var list = React.useRef(null)
-      var restore = React.useRef(null)
-      var loaded = useSnapshot(async function (signal) {
-        var cursor
-        var data
-        var items = new Map()
-        for (var page = 0; page < pages; page += 1) {
-          data = await requestJson('/attention', { session: props.session, scope: 'all', cursor: cursor }, undefined, signal)
-          data.items.forEach(function (item) { items.set(item.itemId ?? item.runId, item) })
-          cursor = data.nextCursor
-          if (!cursor) break
-        }
-        return { ...data, items: Array.from(items.values()) }
-      }, [props.session, 'attention'], function (data) { return pages === 1 && data.hasActiveRuns },
-      props.reloadToken + '/' + pages, function () {
-        var node = list.current
-        var body = node?.closest('.dbte-board-body')
-        restore.current = { body: body, top: body?.scrollTop, focus: node?.contains(document.activeElement)
-          ? document.activeElement.dataset.attentionId : undefined }
-      })
-      var snapshot = loaded[0]
-      var data = snapshot.data
-      React.useEffect(function () {
-        var saved = restore.current
-        restore.current = null
-        if (!saved) return
-        if (saved.body && saved.top !== undefined) saved.body.scrollTop = saved.top
-        if (saved.focus) {
-          var item = Array.from(list.current?.querySelectorAll('[data-attention-id]') ?? [])
-            .find(function (button) { return button.dataset.attentionId === saved.focus })
-          item?.focus({ preventScroll: true })
-        }
-      }, [data])
+      var list=React.useRef(null)
+      var loaded=usePages(props,'attention',{scope:'all'},list)
+      var snapshot=loaded[0]
+      var data=snapshot.data
+      var pages=data?.pageCount||1
       var reason = { schedule_test_review:tr('试触发待核对','Review test delivery'), queued: tr('等待认领','Awaiting claim'), dispatch_unknown: tr('投递待核验','Delivery unverified'),
         claim_expired: tr('认领期限已过','Claim expired'), schedule_review: tr('定时待对账','Schedule needs reconciliation'),
         integrity: tr('存储完整性异常','Storage integrity issues'), blocked: '等待输入', confirmation: '需要人工确认', timeout: tr('已超时', "Timed out"),
@@ -1510,8 +1588,9 @@ window.__ModuleLoader__.load({
       return h('section', { ref: list, 'aria-label': tr('待处理运行','Needs attention') },
         h('p', {className:'dbte-meta'},tr('只汇总本机已记录的异常；自然投递请在定时详情核对。','Only local issues are listed. Check natural deliveries in schedule details.')),
         h('div', { className: 'dbte-head' }, h('h4', null, '待处理运行' + (data ? '（' + data.total + '）' : '')),
-          h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, tr('刷新', "Refresh"))),
-        readError(snapshot, loaded[1]),
+          h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, pages>1?tr('刷新已加载页','Refresh loaded pages'):tr('刷新', "Refresh"))),
+        readError(snapshot, loaded[3]),
+        data?.stale ? h('p',{role:'status'},tr('列表可能过期，请刷新。','List may be stale. Refresh it.')):null,
         pages > 1 && data?.hasActiveRuns ? h('p', { className: 'dbte-meta', role: 'status' },
           tr('已加载多页，自动刷新已暂停；点击「刷新」更新已加载页面。',
             'Multiple pages loaded; auto-refresh is paused. Click Refresh to update loaded pages.')) : null,
@@ -1520,13 +1599,13 @@ window.__ModuleLoader__.load({
             h('strong', null, item.title), ' · ' + reason[item.reason] + ' · ', timeView(item.enteredAt),
             item.detail ? h('p', { className: 'dbte-meta' }, item.detail) : null,
             h('button', { type: 'button', className: 'dbte-btn', 'data-attention-id': item.itemId ?? item.runId,
-              onClick: function () { props.onOpenRun(item, item.recoveryRunId || item.runId) } }, action[item.primaryAction]),
+              onClick: function () { loaded[4](item.itemId || item.runId); props.onOpenRun(item, item.recoveryRunId || item.runId) } }, action[item.primaryAction]),
             item.recoveryRunId ? h('button', { type: 'button', className: 'dbte-btn',
               onClick: function () { props.onOpenRun(item, item.runId) } }, '查看原运行') : null))
         })) : h('p', { role: 'status' }, tr('当前会话没有待处理运行。', "There are no pending runs."))
           : snapshot.phase === 'loading' ? h('p', { role: 'status' }, tr('读取待处理运行…', "Loading pending runs\u2026")) : null,
         data?.nextCursor ? h('button', { type: 'button', className: 'dbte-btn', disabled: snapshot.phase === 'loading',
-          onClick: function () { props.pages[1](pages + 1) } }, tr('加载更多', "Load more")) : null)
+          onClick: loaded[2] }, tr('加载更多', "Load more")) : null)
     }
 
     function useBatchState() {
@@ -1549,7 +1628,7 @@ window.__ModuleLoader__.load({
       var filter = props.filter
       var current = filter[0]
       var setFilter = filter[1]
-      var selected = React.useState([])
+      var selected = props.store.selection
       var operation = React.useState('pause')
       var bulkTags = React.useState('')
       var batchConfirm = React.useState(false)
@@ -1560,45 +1639,14 @@ window.__ModuleLoader__.load({
       var waiting = batch.remaining[0]
       var locked = batchBusy[0] || waiting > 0
       var listRef = React.useRef(null)
-      var restore = React.useRef(null)
-      var loaded = useSnapshot(
-        function (signal) {
-          return loadTaskPages(session, current, current.pages, signal)
-        },
-        [session, current.status, current.query.trim(), current.runStatus, current.schedule, current.favorite, current.tag, current.sort],
-        function (data) { return current.pages === 1 && data.items.some(function (row) { return activeRun(row.lastRun) }) },
-        props.reloadToken + '/' + current.pages,
-        function () {
-          var list = listRef.current
-          if (!list) return
-          var body = list.closest('.dbte-board-body')
-          var focused = document.activeElement
-          restore.current = {
-            body: body,
-            scrollTop: body?.scrollTop,
-            taskId: list.contains(focused) ? focused.dataset.taskId : undefined,
-          }
-        },
-      )
-      var snapshot = loaded[0]
-      var data = snapshot.data
-      var error = readError(snapshot, loaded[1])
+      var {pages:_pages,...filters}=current
+      var loaded=usePages(props,'tasks',{...filters,query:current.query.trim()},listRef)
+      var snapshot=loaded[0]
+      var data=snapshot.data
+      var error=readError(snapshot,loaded[3])
       var announcement = useRunAnnouncements(data && data.items.filter(function (row) { return row.lastRun }).map(function (row) {
         return { ...row.lastRun, title: row.title }
       }), session + '/' + current.status + '/' + current.query.trim())
-
-      React.useEffect(function () {
-        var saved = restore.current
-        restore.current = null
-        if (!saved) return
-        if (saved.body) saved.body.scrollTop = saved.scrollTop
-        if (saved.taskId && document.activeElement === document.body) {
-          var row = Array.from(listRef.current?.querySelectorAll('[data-task-id]') || []).find(function (candidate) {
-            return candidate.dataset.taskId === saved.taskId
-          })
-          row?.focus({ preventScroll: true })
-        }
-      }, [data])
 
       function setField(name, value) {
         setFilter({ ...current, [name]: value, pages: 1 })
@@ -1662,7 +1710,7 @@ window.__ModuleLoader__.load({
             reason:checking?t.reason:reply?.success===false?reply.error?.code:null,review:reply?.scheduleReviewRequired})
         })
         batchFeedback[1]({...intent,targets:unresolved.concat(intent.others||[]),others:undefined,success:success})
-        if(!checking){selected[1]([]);batchConfirm[1](false);loaded[1]()}
+        if(!checking){selected[1]([]);batchConfirm[1](false);loaded[5]()}
       }
 
       function results(intent) {
@@ -1711,7 +1759,7 @@ window.__ModuleLoader__.load({
         }
         var open = h('button', {
           type: 'button', className: 'dbte-task-row', key: row.taskId, 'data-clickable': 'true', 'data-task-id': row.taskId,
-          onClick: function () { props.onOpenTask(row.taskId) },
+          onClick: function () { loaded[4](row.taskId); props.onOpenTask(row.taskId) },
         },
         h('span', null,
           h('span', { className: 'dbte-task-name', title: row.title }, row.title),
@@ -1770,7 +1818,7 @@ window.__ModuleLoader__.load({
           h('option', { value: 'active' }, tr('活动中', "Active")),
           h('option', { value: 'paused' }, tr('已暂停', "Paused")),
           h('option', { value: 'archived' }, tr('已归档', "Archived"))),
-          button(tr('刷新','Refresh'), loaded[1]),
+          button(data?.pageCount>1?tr('刷新已加载页','Refresh loaded pages'):tr('刷新','Refresh'), loaded[1]),
           props.schedulesOnly ? null : button(tr('新建任务','New task'), props.onCreate)),
         h('details', { className: 'dbte-form-block' }, h('summary', null, tr('筛选与排序','Filters and sort')),
           h('div', { className: 'dbte-field-row' },
@@ -1802,7 +1850,8 @@ window.__ModuleLoader__.load({
           button(tr('清除选择','Clear selection'),function(){selected[1]([]);batchConfirm[1](false)})):null,
         results(batchFeedback[0]),
         error,
-        current.pages > 1 && data?.items?.some(function (row) { return activeRun(row.lastRun) })
+        data?.stale ? h('p',{role:'status'},tr('列表可能过期，请刷新。','List may be stale. Refresh it.')):null,
+        data?.pageCount > 1 && data?.items?.some(function (row) { return activeRun(row.lastRun) })
           ? h('p', { className: 'dbte-meta', role: 'status' },
             tr('已加载多页，自动刷新已暂停；点击「刷新」更新已加载页面。',
               'Multiple pages loaded; auto-refresh is paused. Click Refresh to update loaded pages.')) : null,
@@ -1812,7 +1861,7 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'dbte-btn',
           disabled: snapshot.phase === 'loading',
-          onClick: function () { setFilter({ ...current, pages: current.pages + 1 }) },
+          onClick: loaded[2],
         }, tr('加载更多', "Load more")) : null)
     }
 
@@ -2482,7 +2531,9 @@ window.__ModuleLoader__.load({
       var scheduleFilter = React.useState({ status: '', query: '', pages: 1, schedule: 'any', sort: 'next' })
       var managementPending = React.useRef(false)
       var batchState = useBatchState()
-      var attentionPages = React.useState(1)
+      var attentionStore = usePageStore()
+      var scheduleStore = usePageStore()
+      var taskStore = usePageStore()
       var revision = React.useState(0)
       var reloadToken = revision[0]
       var setReloadToken = revision[1]
@@ -2714,7 +2765,7 @@ window.__ModuleLoader__.load({
         } })
       } else if (route.view === 'attention') {
         body = h(AttentionList, {
-          session: props.session, pages: attentionPages, reloadToken: reloadToken,
+          session: props.session, store: attentionStore, reloadToken: reloadToken,
           onOpenRun: function (item, runId) {
             if (item.primaryAction === 'diagnostics') { navigate('diagnostics'); return }
             if (!runId) { setRoute({ view: 'detail', taskId: item.taskId, back: route }); return }
@@ -2725,6 +2776,7 @@ window.__ModuleLoader__.load({
       } else {
         body = h(TaskList, {
           batch: batchState,
+          store: route.view === 'schedules' ? scheduleStore : taskStore,
           key: route.view,
           filter: route.view === 'schedules' ? scheduleFilter : listFilter,
           schedulesOnly: route.view === 'schedules',

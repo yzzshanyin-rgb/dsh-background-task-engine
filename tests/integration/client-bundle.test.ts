@@ -1555,3 +1555,56 @@ describe('E05/E06 board operations',()=>{
     }finally{vi.useRealTimers()}
   })
 })
+
+it.each(['tasks','attention'])('E06 reads five pages of %s exactly once',async endpoint=>{
+  const reads:number[]=[]
+  const harness=mountClient(createForm(DEFAULTS),[ROW_ID],{
+    session:'sess_alpha_0001',
+    fetchImpl:async url=>{
+      if(!url.includes('/'+endpoint+'?'))return jsonResponse(BOARD_FIXTURE)
+      const page=Number(new URL(url,'http://localhost').searchParams.get('cursor')||1)
+      reads.push(page)
+      return jsonResponse({items:Array.from({length:20},(_,i)=>({
+        ...BOARD_FIXTURE.items[0],taskId:'tsk_'+page+'_'+i,itemId:'attention_'+page+'_'+i,
+        reason:'failed',primaryAction:'view-task',enteredAt:'2026-12-14T00:00:00Z'})),
+        nextCursor:page===5?null:String(page+1),total:100})
+    }
+  })
+  const {Component}=registrationsFor(harness,'conversation.composer.dock')[0]!
+  const render=()=>settle(harness,Component,{})
+  const button=async(name:string)=>findAll(await render(),n=>n.type==='button'&&textOf(n)===name)[0]!.props.onClick as Function
+  toggleBoard(await render(),true)
+  if(endpoint==='attention')(await button('待处理'))()
+  for(let i=1;i<5;i++){
+    const more=await button('加载更多')
+    more();more()
+  }
+  const tree=await render()
+  expect(reads).toEqual([1,2,3,4,5])
+  expect(findAll(tree,n=>!!n.props[endpoint==='tasks'?'data-task-id':'data-attention-id'])).toHaveLength(100)
+})
+
+it('E06 retries just the failed cursor, keeps newer revisions and stops a cursor loop',async()=>{
+  const reads:number[]=[]
+  const harness=mountClient(createForm(DEFAULTS),[ROW_ID],{
+    session:'sess_alpha_0001',
+    fetchImpl:async url=>{
+      const page=Number(new URL(url,'http://localhost').searchParams.get('cursor')||1)
+      reads.push(page)
+      if(reads.length===4)throw Error('offline')
+      const row={...BOARD_FIXTURE.items[0],title:'page '+page,taskId:'tsk_page'+page}
+      const items=page===4?[row,{...row,taskId:'tsk_page1',revision:1,title:'old'}]:[row]
+      return jsonResponse({items,nextCursor:String(Math.min(4,page+1))})
+    }
+  })
+  const {Component}=registrationsFor(harness,'conversation.composer.dock')[0]!
+  const render=()=>settle(harness,Component,{})
+  const button=async(name:string)=>findAll(await render(),n=>n.type==='button'&&textOf(n)===name)[0]?.props.onClick as Function
+  toggleBoard(await render(),true)
+  for(let i=0;i<3;i++)(await button('加载更多'))()
+  expect(textOf(await render())).toContain('page 3')
+  ;(await button('重试'))()
+  expect(textOf(await render())).toContain('page 1')
+  expect(await button('加载更多')).toBeUndefined()
+  expect(reads).toEqual([1,2,3,4,4])
+})
