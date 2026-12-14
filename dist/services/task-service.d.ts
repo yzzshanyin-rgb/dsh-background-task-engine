@@ -246,6 +246,7 @@ export declare class TaskService {
             interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
             livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
             interruptionDetectedAt?: string | undefined;
+            pruneCutoff?: string | undefined;
             interruptionRepairPending?: boolean | undefined;
             livenessReview?: {
                 decision: "executor_running" | "unconfirmed" | "executor_stopped";
@@ -334,6 +335,7 @@ export declare class TaskService {
                 interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
                 livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
                 interruptionDetectedAt?: string | undefined;
+                pruneCutoff?: string | undefined;
                 interruptionRepairPending?: boolean | undefined;
                 livenessReview?: {
                     decision: "executor_running" | "unconfirmed" | "executor_stopped";
@@ -424,6 +426,7 @@ export declare class TaskService {
                 interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
                 livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
                 interruptionDetectedAt?: string | undefined;
+                pruneCutoff?: string | undefined;
                 interruptionRepairPending?: boolean | undefined;
                 livenessReview?: {
                     decision: "executor_running" | "unconfirmed" | "executor_stopped";

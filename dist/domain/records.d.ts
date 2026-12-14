@@ -84,6 +84,7 @@ export declare const scheduleRefSchema: z.ZodObject<{
     updatedAt: z.ZodString;
     lastError: z.ZodOptional<z.ZodString>;
     nextRunAt: z.ZodOptional<z.ZodString>;
+    replayFloorAt: z.ZodOptional<z.ZodString>;
     acceptOccurrencesFrom: z.ZodOptional<z.ZodString>;
     timeZone: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
@@ -133,6 +134,7 @@ export declare const taskRecordSchema: z.ZodObject<{
         updatedAt: z.ZodString;
         lastError: z.ZodOptional<z.ZodString>;
         nextRunAt: z.ZodOptional<z.ZodString>;
+        replayFloorAt: z.ZodOptional<z.ZodString>;
         acceptOccurrencesFrom: z.ZodOptional<z.ZodString>;
         timeZone: z.ZodOptional<z.ZodString>;
     }, z.core.$strip>>;
@@ -243,6 +245,7 @@ export declare const runRecordSchema: z.ZodObject<{
         unverified: "unverified";
     }>>;
     interruptionDetectedAt: z.ZodOptional<z.ZodString>;
+    pruneCutoff: z.ZodOptional<z.ZodString>;
     interruptionRepairPending: z.ZodOptional<z.ZodBoolean>;
     livenessReview: z.ZodOptional<z.ZodObject<{
         decision: z.ZodEnum<{

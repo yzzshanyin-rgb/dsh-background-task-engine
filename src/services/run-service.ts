@@ -1,4 +1,4 @@
-import { occurrenceIdentity, sameCanonicalOccurrence, PREFIX, parseInstant, looksLikeTime } from '../utils/occurrence.js';
+import { occurrenceIdentity, sameCanonicalOccurrence, PREFIX, compareTimes, parseInstant, looksLikeTime } from '../utils/occurrence.js';
 import { inspectOccurrences, identity, original } from '../storage/occurrences.js';
 /**
  * Run lifecycle: creation, heartbeats, step reports, finishing, recovery.
@@ -200,6 +200,7 @@ export class RunService {
 
     // Check and reserve capacity across every task owned by this session.
     return this.ownerLock.runExclusive(input.sessionId, async () => {
+      this.occurrences ??= inspectOccurrences(this.repo.domain);
       const currentTask = this.repo.requireOwnedTask(taskId, input.sessionId);
 
       const key = idempotencyKey!;
@@ -242,10 +243,16 @@ export class RunService {
         if (retired || (ref && ref.state !== 'active')) {
           throw new TaskEngineError('TASK_PERMISSION_DENIED', '定时规则已停用，不能开始新的运行。');
         }
-        if (ref?.acceptOccurrencesFrom !== undefined) {
-          const occurrence = Date.parse(occurrenceKey!);
-          if (!Number.isFinite(occurrence) || occurrence < Date.parse(ref.acceptOccurrencesFrom)) {
-            throw new TaskEngineError('TASK_PERMISSION_DENIED', '定时消息早于最近一次恢复规则，或无法核验其触发时间。');
+        if (ref) {
+          const limits = [daysAgoIso(this.config.historyRetentionDays.get(), this.now().getTime()), ref.acceptOccurrencesFrom, ref.replayFloorAt];
+          const reason = !parseInstant(occurrenceKey) ? 'opaque'
+            : limits.some(t => t !== undefined && !parseInstant(t)) ? 'invalid-floor'
+            : limits.some(t => t !== undefined && compareTimes(occurrenceKey!,t)<0) ? 'expired' : null;
+          if (reason) {
+            this.audit.record({name:'task.schedule.changed', source:'delivery-denied',detail:reason});
+            throw new TaskEngineError('TASK_PERMISSION_DENIED', reason === 'expired'
+              ? '定时投递已过期，如需补做请单独确认手动运行。'
+              : reason === 'opaque' ? '无法核对定时触发时间，请核对原会话。' : '规则保护时间异常，请核对原记录。',{retryable:false});
           }
         }
       }
@@ -890,7 +897,7 @@ export class RunService {
     this.occurrences = inspectOccurrences(this.repo.domain);
     const groups = new Map<string, RunRecord[]>();
     for (const run of this.repo.listRuns()) {
-      if (this.occurrences.unsafe.has(run.runId)) continue;
+      if (this.occurrences.unsafe.has(run.runId) || run.pruneCutoff) continue;
       await this.repairRunIndexes(run);
       if (!run.idempotencyKey) continue;
       const key = idempotencyKeyOf(run.taskId, run.idempotencyKey);
@@ -899,6 +906,7 @@ export class RunService {
       groups.set(key, group);
     }
     for (const [key, row] of [...this.repo.idempotency.entries()]) {
+      if (row.runId && this.repo.getRun(row.runId)?.pruneCutoff) continue;
       if (this.occurrences.unsafeRows.has(key)) { groups.delete(key); continue; }
       if (key !== idempotencyKeyOf(row.taskId, row.idempotencyKey)) continue;
       await this.recoverIdempotency(row.taskId, row.idempotencyKey, groups.get(key) ?? []);
@@ -1317,21 +1325,43 @@ export class RunService {
    * a run it is not deleting, so an interrupted prune costs at most one run.
    */
   async prune(batchSize = 200): Promise<{ runsDeleted: number; stepsDeleted: number; at: string }> {
+    this.occurrences ??= inspectOccurrences(this.repo.domain);
     const retentionDays = this.config.historyRetentionDays.get();
     const cutoff = daysAgoIso(retentionDays, this.now().getTime());
     let runsDeleted = 0;
     let stepsDeleted = 0;
     const expired: RunRecord[] = [];
+    const eligible = (run: RunRecord) => {
+      if (!isTerminalRun(run.status) || run.interruptionRepairPending || this.occurrences.unsafe.has(run.runId)) return false;
+      const end = run.finishedAt ?? run.updatedAt;
+      if (!parseInstant(end) || (run.idempotencyKey && this.conflictedKeys.has(idempotencyKeyOf(run.taskId,run.idempotencyKey)))) return false;
+      if (!original(run)) return compareTimes(end,cutoff)<0;
+      const task = this.repo.getTask(run.taskId);
+      const key = identity(run);
+      if (!key || !task || task.ownerSessionId !== run.taskOwnerSessionId || !parseInstant(run.occurrenceKey)
+        || this.occurrences.conflicts.has(key) || this.occurrences.frozen.has(task.taskId)) return false;
+      const ref = task.scheduleRef;
+      const current = ref?.scheduleId === run.scheduleId;
+      if (!current && !task.retiredScheduleIds?.includes(run.scheduleId!)) return false;
+      const boundary = run.pruneCutoff ?? cutoff;
+      if (run.pruneCutoff && (!parseInstant(boundary) || (current && (!ref?.replayFloorAt || compareTimes(ref.replayFloorAt,boundary)<0)))) return false;
+      return compareTimes(end,boundary)<0 && compareTimes(run.occurrenceKey!,boundary)<0;
+    };
     for (const run of this.repo.listRuns()) {
       if (expired.length >= batchSize) break;
-      if (!isTerminalRun(run.status) || run.interruptionRepairPending) continue;
-      if (run.idempotencyKey !== undefined && this.conflictedKeys.has(idempotencyKeyOf(run.taskId, run.idempotencyKey))) continue;
-      if ((run.finishedAt ?? run.updatedAt) < cutoff) expired.push(run);
+      if (eligible(run)) expired.push(run);
     }
     const stepKeys = expired.length ? this.repo.stepKeysByRun(new Set(expired.map(run => run.runId))) : new Map<string, string[]>();
-    for (const run of expired) {
-      // Checkpoint before deleting even the first step. A failed write leaves
-      // the full successor in place; a crash after it leaves both proofs valid.
+    const remove = async (candidate: RunRecord) => {
+      let run = this.repo.getRun(candidate.runId);
+      if (!run || !eligible(run)) return;
+      if (original(run) && !run.pruneCutoff) {
+        if (this.repo.requireTask(run.taskId).scheduleRef?.scheduleId === run.scheduleId) {
+          await this.repo.protectSchedule(run.taskId,run.scheduleId!,cutoff);
+        }
+        // A durable intent distinguishes interrupted cascades from missing execution evidence.
+        run = await this.repo.runs.update(run.runId, row => ({...row,pruneCutoff:cutoff}));
+      }
       const source = this.recoverySource(run);
       if (source && !source.recoveryCheckpoint?.claimed) {
         await this.repo.checkpointRecovery(source.runId, run.runId, this.claimedRecovery(run));
@@ -1339,10 +1369,16 @@ export class RunService {
       const result = await this.repo.deleteRunCascade(run, stepKeys.get(run.runId) ?? []);
       runsDeleted += Number(result.runDeleted);
       stepsDeleted += result.stepsDeleted;
-      if (result.runDeleted && run.idempotencyKey !== undefined
-        && this.repo.getIdempotency(run.taskId, run.idempotencyKey)?.runId === run.runId) {
-        await this.repo.releaseIdempotency(run.taskId, run.idempotencyKey);
+      if (!result.runDeleted) return;
+      const id = identity(run);
+      if (id) this.occurrences.byKey.delete(id);
+      if (run.idempotencyKey && this.repo.getIdempotency(run.taskId,run.idempotencyKey)?.runId === run.runId) {
+        await this.repo.releaseIdempotency(run.taskId,run.idempotencyKey);
       }
+    };
+    for (const candidate of expired) {
+      if (original(candidate)) await this.ownerLock.runExclusive(candidate.taskOwnerSessionId,()=>remove(candidate));
+      else await remove(candidate);
     }
     const at = this.nowIso();
     const meta = this.repo.readMetaState() ?? { schemaVersion: 2, appliedMigrations: {} };

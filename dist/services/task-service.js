@@ -367,11 +367,11 @@ export class TaskService {
         });
         return updated;
     }
-    async patchScheduleRef(taskId, mutate) {
+    async patchScheduleRef(taskId, scheduleId, mutate) {
         try {
             await this.repo.mutateTask(taskId, undefined, (current) => {
-                if (!current.scheduleRef)
-                    return current;
+                if (current.scheduleRef?.scheduleId !== scheduleId)
+                    throw new TaskEngineError("TASK_REVISION_CONFLICT", "规则已变更");
                 return { ...current, scheduleRef: mutate({ ...current.scheduleRef }), revision: current.revision };
             });
         }
@@ -501,7 +501,7 @@ export class TaskService {
                 live = await this.schedules.update({ scheduleId: ref.scheduleId, patch: { timing: input.timing }, sessionId: input.sessionId, now });
             }
             catch (error) {
-                await this.patchScheduleRef(task.taskId, (current) => ({
+                await this.patchScheduleRef(task.taskId, ref.scheduleId, (current) => ({
                     ...current,
                     lastError: sanitizeMessage(error instanceof Error ? error.message : String(error), 500),
                 }));

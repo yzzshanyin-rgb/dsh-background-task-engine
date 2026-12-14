@@ -34,6 +34,7 @@ export declare function createBoardTask(engine: TaskEngine, sessionId: string, b
         updatedAt: string;
         lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        replayFloorAt?: string | undefined;
         acceptOccurrencesFrom?: string | undefined;
         timeZone?: string | undefined;
     } | undefined;
@@ -74,6 +75,7 @@ export declare function editBoardTask(engine: TaskEngine, sessionId: string, tas
         updatedAt: string;
         lastError?: string | undefined;
         nextRunAt?: string | undefined;
+        replayFloorAt?: string | undefined;
         acceptOccurrencesFrom?: string | undefined;
         timeZone?: string | undefined;
     } | undefined;
@@ -177,6 +179,7 @@ export declare function boardAttention(engine: TaskEngine, sessionId: string, li
     interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
     livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
     interruptionDetectedAt?: string | undefined;
+    pruneCutoff?: string | undefined;
     interruptionRepairPending?: boolean | undefined;
     livenessReview?: {
         decision: "executor_running" | "unconfirmed" | "executor_stopped";

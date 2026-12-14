@@ -85,7 +85,7 @@ export const Config = Schema.object({
         .min(CONFIG_LIMITS.historyRetentionDays.min)
         .max(CONFIG_LIMITS.historyRetentionDays.max)
         .default(CONFIG_LIMITS.historyRetentionDays.default)
-        .description('终态运行记录保留天数（默认 90）。清理永不删除活动运行与任务模板。')),
+        .description('终态运行记录保留天数（默认 90）。首次升级为已有规则建立保护下界。缩短保留期将立即收紧新投递的接受范围。下次清理会按批删除旧记录；已写入的保护下界不会因调大天数而回退。 Existing schedules receive an initial replay floor on upgrade. Shorter retention immediately narrows acceptance. Cleanup permanently protects expired occurrences even if retention increases.')),
     maxSummaryChars: editable(Schema.number()
         .min(CONFIG_LIMITS.maxSummaryChars.min)
         .max(CONFIG_LIMITS.maxSummaryChars.max)

@@ -1,3 +1,4 @@
+import { compareTimes, parseInstant } from '../utils/occurrence.js';
 /**
  * Storage access for tasks, runs, steps and the three 1.2.0 indexes.
  *
@@ -164,13 +165,26 @@ export class Repository {
      * runs in the key's serialized slot: two writers cannot both observe
      * revision N and both succeed.
      */
-    async mutateTask(taskId, expectedRevision, mutate) {
+    async mutateTask(taskId, expectedRevision, mutate, maintenance = false) {
         const table = this.tasks;
         const apply = (current) => {
             if (expectedRevision !== undefined && current.revision !== expectedRevision) {
                 throw new TaskEngineError('TASK_REVISION_CONFLICT', `任务 ${taskId} 的 revision 已由 ${expectedRevision} 变为 ${current.revision}，请重新读取后再试。`);
             }
-            const next = taskRecordSchema.parse({ ...mutate(current), updatedAt: this.now().toISOString() });
+            const next = taskRecordSchema.parse({ ...mutate(current), updatedAt: maintenance ? current.updatedAt : this.now().toISOString() });
+            const old = current.scheduleRef, ref = next.scheduleRef;
+            if (old && ref) {
+                if (old.scheduleId !== ref.scheduleId)
+                    throw new TaskEngineError('TASK_REVISION_CONFLICT', '规则已更换，请刷新。');
+                for (const field of ['replayFloorAt', 'acceptOccurrencesFrom']) {
+                    const prev = old[field], proposed = ref[field];
+                    if ((prev !== undefined && !parseInstant(prev)) || (proposed !== undefined && !parseInstant(proposed))) {
+                        throw new TaskEngineError('TASK_STORAGE_ERROR', '规则时间保护记录异常，请核对。', { retryable: false });
+                    }
+                    if (prev && (!proposed || compareTimes(prev, proposed) > 0))
+                        ref[field] = prev;
+                }
+            }
             if (next.revision < current.revision) {
                 throw new TaskEngineError('TASK_REVISION_CONFLICT', 'revision 不能回退。');
             }
@@ -181,6 +195,16 @@ export class Repository {
     // -------------------------------------------------------------------------
     // Runs
     // -------------------------------------------------------------------------
+    async protectSchedule(taskId, scheduleId, cutoff) {
+        const ref = this.requireTask(taskId).scheduleRef;
+        if (ref?.scheduleId === scheduleId && ref.replayFloorAt && compareTimes(ref.replayFloorAt, cutoff) >= 0)
+            return;
+        await this.mutateTask(taskId, undefined, current => {
+            if (current.scheduleRef?.scheduleId !== scheduleId)
+                throw new TaskEngineError('TASK_REVISION_CONFLICT', '定时规则已变更。');
+            return { ...current, scheduleRef: { ...current.scheduleRef, replayFloorAt: cutoff } };
+        }, true);
+    }
     getRun(runId) {
         return this.runs.get(runId);
     }
@@ -562,6 +586,10 @@ export class Repository {
         const stepsDeleted = await this.deleteSteps(run.runId, stepKeys);
         await this.deleteRunIndex(run);
         await this.removeActiveRun(run.runId);
+        // Keep the terminal row and pruning checkpoint until all derived data is gone.
+        if (run.pruneCutoff && run.idempotencyKey && this.getIdempotency(run.taskId, run.idempotencyKey)?.runId === run.runId) {
+            await this.releaseIdempotency(run.taskId, run.idempotencyKey);
+        }
         const deleted = await this.runs.delete(run.runId);
         return { stepsDeleted, runDeleted: deleted };
     }

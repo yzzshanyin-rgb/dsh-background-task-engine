@@ -1,3 +1,5 @@
+import { daysAgoIso } from '../utils/time.js'
+import { parseInstant } from '../utils/occurrence.js'
 /**
  * TaskEngine: composition root for the plugin (PRD 8.2, 8.4, FR-012, 1.2.0 §5).
  *
@@ -123,6 +125,22 @@ export class TaskEngine {
     }
   }
 
+  private async initializeReplayFloor() {
+    const repo = this.repo!
+    const meta = repo.readMetaState()!
+    const ledger = meta.appliedMigrations
+    if (ledger['floor-v1-complete']) return
+    const targets = repo.listTasks().filter(t => t.scheduleRef)
+    const stamp = ledger['floor-v1-anchor'] ?? daysAgoIso(this.config.historyRetentionDays.get(), Date.parse(this.now()))
+    if (!parseInstant(stamp)) throw new TaskEngineError('TASK_STORAGE_ERROR','升级保护时间无效')
+    if (!ledger['floor-v1-anchor']) {
+      this.ctx.logger?.info?.('[background-task-engine] 首次建立定时保护下界 / Initial replay floor: ' + stamp + ', rules=' + targets.length)
+      await repo.writeMetaState({...meta,appliedMigrations:{...ledger,'floor-v1-anchor':stamp}})
+    }
+    for (const task of targets) await repo.protectSchedule(task.taskId, task.scheduleRef!.scheduleId, stamp)
+    await repo.writeMetaState({...meta,appliedMigrations:{...ledger,'floor-v1-anchor':stamp,'floor-v1-complete':this.now()}})
+  }
+
   private async init(): Promise<void> {
     const facility = this.ctx.storageDomain
     if (!facility || typeof facility.open !== 'function') {
@@ -159,6 +177,7 @@ export class TaskEngine {
         this.ctx.logger?.info?.(message),
       )
       this.recheckIntegrity()
+      await this.initializeReplayFloor()
       await this.runs.recoverCreations()
       await this.runs.repairInterruptions()
       await this.repo.recoverScheduleTests(this.config.historyRetentionDays.get())

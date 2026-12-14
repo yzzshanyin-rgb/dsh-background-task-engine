@@ -819,8 +819,10 @@ describe('board schedule tests', () => {
     }
     await Promise.all([post({}), post({ requestId: 'different-entry-002' })])
     expect(schedule.calls.filter(call => call.op === 'run')).toHaveLength(1)
+    await expect(engine.runService.start({ sessionId: SESSION_A, taskId, triggerType: 'schedule',
+      scheduleId, occurrenceKey: 'different-occurrence' })).rejects.toMatchObject({ code:'TASK_PERMISSION_DENIED', retryable:false })
     const unrelated = await engine.runService.start({ sessionId: SESSION_A, taskId, triggerType: 'schedule',
-      scheduleId, occurrenceKey: 'different-occurrence' })
+      scheduleId, occurrenceKey: new Date(Date.parse(occurrenceKey)+5000).toISOString() })
     const unlinked = await call(routes, url)
     expect(unlinked.body.schedule).toMatchObject({ latestTest: { run: null, requestStatus: 'accepted', deliveredAt: occurrenceKey },
       latestScheduledRun: { runId: unrelated.run.runId } })

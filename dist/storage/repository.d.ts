@@ -1,12 +1,3 @@
-/**
- * Storage access for tasks, runs, steps and the three 1.2.0 indexes.
- *
- * Ownership is enforced here rather than in the services so a forgotten check
- * cannot leak another session's rows: every `requireOwned*` helper answers
- * `TASK_NOT_FOUND` / `TASK_RUN_NOT_FOUND` for a row that exists but belongs to
- * someone else, which is also what stops the tools from being an existence
- * oracle.
- */
 import { invalidArguments } from '../errors.js';
 import { type EngineInstanceRecord, type ActiveRunRecord, type BoardRunRequest, type GlobalState, type IdempotencyRecord, type RunIndexRecord, type RunRecord, type RunStepRecord, type ScheduleOpRecord, type ScheduleTest, type TaskRecord } from '../domain/records.js';
 import type { DomainLike, KvTableLike } from '../host.js';
@@ -52,7 +43,8 @@ export declare class Repository {
      * runs in the key's serialized slot: two writers cannot both observe
      * revision N and both succeed.
      */
-    mutateTask(taskId: string, expectedRevision: number | undefined, mutate: (current: TaskRecord) => TaskRecord): Promise<TaskRecord>;
+    mutateTask(taskId: string, expectedRevision: number | undefined, mutate: (current: TaskRecord) => TaskRecord, maintenance?: boolean): Promise<TaskRecord>;
+    protectSchedule(taskId: string, scheduleId: string, cutoff: string): Promise<void>;
     getRun(runId: string): RunRecord | undefined;
     requireRun(runId: string): RunRecord;
     /**

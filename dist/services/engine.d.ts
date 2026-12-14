@@ -1,19 +1,3 @@
-/**
- * TaskEngine: composition root for the plugin (PRD 8.2, 8.4, FR-012, 1.2.0 §5).
- *
- * Startup sequence (all failures are explicit, never silent):
- *   1. open the StorageDomain declared in src/storage/spec.ts
- *   2. run idempotent migrations from the persisted ledger
- *   3. verify record integrity (runs reference tasks, steps belong to runs)
- *   4. reconcile schedule journals a previous process left open
- *   5. record this instance and scan activity. Interruption requires verified
- *      executor termination, including during startup
- *   6. prune terminal runs older than `historyRetentionDays`
- *
- * If step 1 fails the `ready` promise rejects and every tool returns
- * TASK_STORAGE_ERROR — the plugin does not fall back to in-memory storage
- * (PRD 16.3).
- */
 import type { ExecutorLivenessAdapter } from './liveness.js';
 import { type HostContextLike } from '../host.js';
 import { TaskEngineError } from '../errors.js';
@@ -72,6 +56,7 @@ export declare class TaskEngine {
     private disposed;
     private readonly diagnostics;
     constructor(ctx: HostContextLike, config: EngineConfig, now?: () => string, executionAdapter?: ExecutionDispatchAdapter | undefined, livenessAdapter?: ExecutorLivenessAdapter | undefined);
+    private initializeReplayFloor;
     private init;
     /** Wait for startup to finish; throws a TaskEngineError when storage is unavailable. */
     waitReady(): Promise<void>;
@@ -160,6 +145,7 @@ export declare const domainSchemas: {
             updatedAt: import("zod").ZodString;
             lastError: import("zod").ZodOptional<import("zod").ZodString>;
             nextRunAt: import("zod").ZodOptional<import("zod").ZodString>;
+            replayFloorAt: import("zod").ZodOptional<import("zod").ZodString>;
             acceptOccurrencesFrom: import("zod").ZodOptional<import("zod").ZodString>;
             timeZone: import("zod").ZodOptional<import("zod").ZodString>;
         }, import("zod/v4/core").$strip>>;
@@ -214,6 +200,7 @@ export declare const domainSchemas: {
             unverified: "unverified";
         }>>;
         interruptionDetectedAt: import("zod").ZodOptional<import("zod").ZodString>;
+        pruneCutoff: import("zod").ZodOptional<import("zod").ZodString>;
         interruptionRepairPending: import("zod").ZodOptional<import("zod").ZodBoolean>;
         livenessReview: import("zod").ZodOptional<import("zod").ZodObject<{
             decision: import("zod").ZodEnum<{

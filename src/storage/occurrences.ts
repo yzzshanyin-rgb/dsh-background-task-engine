@@ -60,8 +60,8 @@ export function inspectOccurrences(domain: DomainLike) {
       || (r.idempotencyKey?.startsWith(PREFIX) && id !== r.idempotencyKey)
       || (!parseInstant(r.occurrenceKey) && (looksLikeTime(r.occurrenceKey ?? '') || task.scheduleRef?.scheduleId === r.scheduleId))
       || !parseInstant(r.finishedAt ?? r.updatedAt)
-      || badSteps.has(r.runId) || counts.get(r.runId) !== r.templateSnapshot.steps.length
-      || r.templateSnapshot.steps.some(s => !steps.get(stepKey(r.runId,s.stepId)))) flag(r.taskId,r)
+      || badSteps.has(r.runId) || (!r.pruneCutoff && (counts.get(r.runId) !== r.templateSnapshot.steps.length
+      || r.templateSnapshot.steps.some(s => !steps.get(stepKey(r.runId,s.stepId)))))) flag(r.taskId,r)
   }
   for (const [pk,row] of idem.entries()) {
     const r = (row.runId ? runs.get(row.runId) : undefined) ?? raw.get(pk)

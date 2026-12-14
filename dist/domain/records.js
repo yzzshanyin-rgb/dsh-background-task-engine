@@ -86,6 +86,7 @@ export const scheduleRefSchema = z.object({
     /** Wall clock the next occurrence is expected at, when the host reports one. */
     nextRunAt: timestampSchema.optional(),
     /** After reactivating a paused managed rule, do not accept earlier deliveries. */
+    replayFloorAt: timestampSchema.optional(),
     acceptOccurrencesFrom: timestampSchema.optional(),
     /** IANA zone the timing was authored in; the host keeps it per timing kind. */
     timeZone: z.string().max(64).optional(),
@@ -181,6 +182,7 @@ export const runRecordSchema = z.object({
     interruptionReason: z.enum(['executor_terminated', 'claim_expired', 'user_confirmed', 'agent_reported']).optional(),
     livenessEvidence: z.enum(['heartbeat', 'host_confirmed', 'user_confirmed', 'unverified']).optional(),
     interruptionDetectedAt: timestampSchema.optional(),
+    pruneCutoff: timestampSchema.optional(),
     interruptionRepairPending: z.boolean().optional(),
     livenessReview: z.object({
         decision: z.enum(livenessDecisions),

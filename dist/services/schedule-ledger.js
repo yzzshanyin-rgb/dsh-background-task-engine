@@ -307,7 +307,9 @@ export class ScheduleLedger {
         if (!canRepair)
             throw new Error('本地关联仍未确认，请核验任务版本并重试原操作。');
         await this.repo.mutateTask(task.taskId, task.revision, (current) => {
-            const scheduleRef = { ...(current.scheduleRef ?? ref), updatedAt: at };
+            if (current.scheduleRef?.scheduleId !== id)
+                throw new Error('规则已更换，请重新核对。');
+            const scheduleRef = { ...current.scheduleRef, updatedAt: at };
             delete scheduleRef.lastError;
             if (op.action === 'update' && timing && hostTiming) {
                 scheduleRef.timing = hostTiming;
