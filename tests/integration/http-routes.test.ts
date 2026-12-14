@@ -1058,3 +1058,20 @@ it('E05 reads only owned batch snapshots with one local lookup per id',async()=>
     expect(conflict.body.items).toMatchObject([{taskId,success:false,current:{revision:1},error:{code:'TASK_REVISION_CONFLICT'}}])
   }finally{await engine.dispose()}
 })
+
+it('E07 previews three times without writing or contacting the host',async()=>{
+  const schedule=new FakeSchedule()
+  const {engine,routes,taskId}=await build(schedule)
+  try{
+    const snapshot=engine.repository.requireTask(taskId)
+    const before=schedule.calls.length
+    const preview=(count?:number)=>call(routes,'/action',{method:'POST',body:{session:SESSION_A,taskId,
+      action:'configure-schedule',operation:'preview',expectedRevision:snapshot.revision,count,timing:{kind:'every',everySeconds:60}}})
+    expect((await preview()).body.occurrences).toHaveLength(1)
+    expect((await preview(3)).body.occurrences).toHaveLength(3)
+    expect((await preview(4)).status).toBe(400)
+    expect((await preview(1.5)).status).toBe(400)
+    expect(schedule.calls.length).toBe(before)
+    expect(engine.repository.requireTask(taskId)).toEqual(snapshot)
+  }finally{await engine.dispose()}
+})

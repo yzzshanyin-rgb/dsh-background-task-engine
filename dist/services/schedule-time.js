@@ -106,7 +106,7 @@ function stamp(parts) {
  * The anchor is the next occurrence at or after "now", so a rule created at
  * 15:00 for 09:00 does not immediately catch up on a missed slot.
  */
-export function buildWallClockRrule(timeZone, hour, minute, weeklyDay, now = new Date()) {
+export function buildWallClockRrule(timeZone, hour, minute, weeklyDay, now = new Date(), warnings) {
     const zone = requireTimeZone(timeZone);
     if (!Number.isInteger(hour) || hour < 0 || hour > 23)
         throw new Error('hour 必须是 0–23 的整数');
@@ -127,6 +127,8 @@ export function buildWallClockRrule(timeZone, hour, minute, weeklyDay, now = new
     do {
         localAnchor = calendarTime(new Date(Date.UTC(today.year, today.month - 1, today.day + anchorDayOffset)), hour, minute);
         anchor = occurrence(zone, localAnchor);
+        if (!anchor && zonedWallClockToInstant(zone, localAnchor) > now)
+            warnings?.add('dst_gap_skipped');
         anchorDayOffset += stride;
     } while (anchor === undefined || anchor.getTime() < now.getTime());
     const dayPart = weeklyDay !== undefined ? `;BYDAY=${DAY_CODES[((weeklyDay % 7) + 7) % 7]}` : '';
@@ -134,8 +136,14 @@ export function buildWallClockRrule(timeZone, hour, minute, weeklyDay, now = new
     const rrule = `DTSTART;TZID=${zone}:${stamp(localAnchor)}\nRRULE:FREQ=${freq}${dayPart}`;
     return { rrule, firstOccurrence: anchor.toISOString() };
 }
-/** Human description of when a daily/weekly rule next fires, in its own zone. */
-export function describeNextOccurrence(timeZone, rrule, now = new Date()) {
+export function isFirstFold(zone, date) {
+    const local = wallClockMillis(zonedParts(zone, date));
+    const later = local - offsetMinutes(zone, date.getTime() + DAY_MS) * 60000;
+    return later > date.getTime() && wallClockMillis(zonedParts(zone, new Date(later))) === local;
+}
+export function localOccurrences(timeZone, rrule, now, count, warnings) {
+    if (rrule.trim().split(/\r?\n/).length !== 2)
+        return undefined;
     const match = /^DTSTART(?:;TZID=([^:\r\n]+))?:(\d{8}T\d{6})(Z)?\r?$/im.exec(rrule);
     if (!match || (match[1] && match[3]))
         return undefined;
@@ -179,17 +187,31 @@ export function describeNextOccurrence(timeZone, rrule, now = new Date()) {
     const local = zonedParts(zone, now);
     const today = Date.UTC(local.year, local.month - 1, local.day);
     const elapsed = Math.max(0, Math.floor((today - base) / period));
-    for (let step = elapsed; step <= elapsed + 2; step += 1) {
+    const dates = [];
+    for (let step = elapsed; step < elapsed + count + 8; step += 1) {
         for (const offset of offsets) {
             const date = new Date(base + step * period + offset * DAY_MS);
             if (date < anchor)
                 continue;
             const instant = occurrence(zone, calendarTime(date, hour, minute, second));
-            if (instant && instant > now) {
-                return `${instant.toISOString()}（${zone} 当地时间 ${pad(hour)}:${pad(minute)}）`;
+            if (!instant)
+                warnings.add('dst_gap_skipped');
+            if (instant && instant > now && dates.at(-1) !== instant.toISOString()) {
+                if (isFirstFold(zone, instant))
+                    warnings.add('dst_fold_first');
+                dates.push(instant.toISOString());
+                if (dates.length === count)
+                    return { zone, dates, hour, minute };
             }
         }
     }
-    return undefined;
+    warnings.add('search_limit');
+    return { zone, dates, hour, minute };
+}
+export function describeNextOccurrence(timeZone, rrule, now = new Date()) {
+    const result = localOccurrences(timeZone, rrule, now, 1, new Set());
+    if (!result?.dates.length)
+        return undefined;
+    return result.dates[0] + '（' + result.zone + ' 当地时间 ' + pad(result.hour) + ':' + pad(result.minute) + '）';
 }
 export { DAY_CODES };

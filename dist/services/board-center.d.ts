@@ -112,15 +112,19 @@ export declare function applyBatch(engine: TaskEngine, sessionId: string, value:
     })[];
 }>;
 export declare function configureBoardSchedule(engine: TaskEngine, sessionId: string, taskId: string, body: Record<string, unknown>): Promise<{
+    asOf: string;
+    nextRunAt: string | null;
+    occurrences: {
+        atUtc: string;
+        ruleZone: string;
+        source: string;
+    }[];
+    warnings: string[];
+    unavailableReason: string | null;
+} | {
     taskId: string;
     revision: number;
     scheduleId: string | null;
-    nextRunAt?: undefined;
-} | {
-    nextRunAt: string | null;
-    taskId?: undefined;
-    revision?: undefined;
-    scheduleId?: undefined;
 }>;
 export declare function boardOverview(engine: TaskEngine, sessionId: string, timeZone: string, now?: Date): {
     counts: {

@@ -35,10 +35,16 @@ export declare function zonedWallClockToInstant(timeZone: string, parts: WallClo
  * The anchor is the next occurrence at or after "now", so a rule created at
  * 15:00 for 09:00 does not immediately catch up on a missed slot.
  */
-export declare function buildWallClockRrule(timeZone: string, hour: number, minute: number, weeklyDay?: number, now?: Date): {
+export declare function buildWallClockRrule(timeZone: string, hour: number, minute: number, weeklyDay?: number, now?: Date, warnings?: Set<string>): {
     rrule: string;
     firstOccurrence: string;
 };
-/** Human description of when a daily/weekly rule next fires, in its own zone. */
+export declare function isFirstFold(zone: string, date: Date): boolean;
+export declare function localOccurrences(timeZone: string, rrule: string, now: Date, count: number, warnings: Set<string>): {
+    zone: string;
+    dates: string[];
+    hour: number;
+    minute: number;
+} | undefined;
 export declare function describeNextOccurrence(timeZone: string, rrule: string, now?: Date): string | undefined;
 export { DAY_CODES };

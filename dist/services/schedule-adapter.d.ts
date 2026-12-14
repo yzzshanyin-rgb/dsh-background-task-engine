@@ -53,6 +53,18 @@ export declare function scheduleTimingMetadata(timing: HostTiming, scheduledAt?:
     timeZone: string | undefined;
 };
 export declare function toHostTiming(input: TimingInput, now?: Date): HostTiming;
+/** Read-only estimates. Keep a single anchor and one advancing Cron iterator. */
+export declare function previewSchedule(input: TimingInput, now: Date, count?: number): {
+    asOf: string;
+    nextRunAt: string | null;
+    occurrences: {
+        atUtc: string;
+        ruleZone: string;
+        source: string;
+    }[];
+    warnings: string[];
+    unavailableReason: string | null;
+};
 export declare function describeTiming(timing: TimingInput | HostTiming): string;
 export interface CreateScheduleResult {
     scheduleId: string;

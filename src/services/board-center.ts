@@ -4,7 +4,7 @@ import { RUN_STATUSES, type RunRecord } from '../domain/records.js'
 import { sanitizeMessage, TaskEngineError, toErrorPayload } from '../errors.js'
 import { compareDesc, decodeCursor, paginate } from '../utils/page.js'
 import type { TaskEngine } from './engine.js'
-import { describeNextRun, toHostTiming, type TimingInput } from './schedule-adapter.js'
+import { previewSchedule, toHostTiming, type TimingInput } from './schedule-adapter.js'
 import { taskStepInputSchema } from './task-service.js'
 
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
@@ -129,12 +129,12 @@ export async function configureBoardSchedule(engine: TaskEngine, sessionId: stri
     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请填写有效的 DTSTART 和 RRULE。')
   }
   const now = new Date()
-  const hostTiming = toHostTiming(timing, now)
   if (operation === 'preview') {
     const { task } = engine.taskService.get(sessionId, taskId, { includeRuns: false })
     if (task.revision !== expectedRevision) throw new TaskEngineError('TASK_REVISION_CONFLICT', '任务已变化，请刷新。')
-    return { nextRunAt: describeNextRun(hostTiming, now, now.toISOString()) ?? null }
+    return previewSchedule(timing,now,input(z.number().int().min(1).max(3).default(1),body.count))
   }
+  toHostTiming(timing, now)
   const task = operation === 'create' ? await engine.taskService.scheduleCreate({ ...args, timing })
     : await engine.taskService.scheduleUpdate({ ...args, timing })
   return { taskId, revision: task.revision, scheduleId: task.scheduleRef?.scheduleId ?? null }

@@ -253,6 +253,9 @@ window.__ModuleLoader__.load({
           setNotice({ kind: 'info', text: '没有需要保存的修改' })
           return
         }
+        if (ops.some(function(op){return op.path[0]==='historyRetentionDays' && op.value < (snapshot.value?.historyRetentionDays??90)})
+          && !window.confirm(tr('缩短保留期将立即收紧新投递的接受范围。下次清理会按批删除旧记录；已写入的保护下界不会因调大天数而回退。',
+            'Shorter retention immediately limits new deliveries. Cleanup removes old records in batches. Increasing retention cannot undo a saved replay floor.')))return
         setBusy(true)
         setNotice(null)
         Promise.resolve(form.mutate(ops, snapshot.revision)).then(
@@ -278,6 +281,8 @@ window.__ModuleLoader__.load({
         if (busy || !writable) return
         setBusy(true)
         setNotice(null)
+        if(key==='historyRetentionDays' && snapshot.value?.historyRetentionDays>90 && !window.confirm(tr(
+          '恢复默认保留期会立即收紧接受范围，已写入的保护下界不会回退。','Restoring the default shortens retention. Saved replay floors cannot be undone.'))){setBusy(false);return}
         Promise.resolve(form.unset(key)).then(
           function (saved) {
             setBusy(false)
@@ -332,7 +337,7 @@ window.__ModuleLoader__.load({
               'label',
               { className: 'dbte-field', key: field.key },
               h('span', { className: 'dbte-label' }, field.label),
-              h('span', { className: 'dbte-hint' }, field.boolean ? field.hint : field.hint + '（' + field.min + '–' + field.max + '）'),
+              h('span', { className: 'dbte-hint' }, field.key==='historyRetentionDays' ? tr('首次升级将按当前天数为已有规则建立保护下界，请先确认保留期。','Confirm retention before upgrading. Existing rules receive an initial replay floor.') : field.boolean ? field.hint : field.hint + '（' + field.min + '–' + field.max + '）'),
               h(
                 'span',
                 { className: 'dbte-row' },
@@ -493,6 +498,9 @@ window.__ModuleLoader__.load({
       '.dbte-panel .dbte-form,.dbte-panel .dbte-form-block{display:grid;gap:10px;min-width:0}',
       '.dbte-panel .dbte-form-block{margin:0;padding:10px;border:1px solid var(--dbte-line,GrayText);border-radius:10px}',
       '.dbte-panel details.dbte-form-block>summary{cursor:pointer}',
+      '.dbte-panel .dbte-times{display:grid;gap:8px;min-width:0;overflow-wrap:anywhere}',
+      '.dbte-panel .dbte-times li{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:6px;border-top:1px solid var(--dbte-line,GrayText);padding-block:8px}',
+      '.dbte-panel .dbte-times ol{padding:0;margin:0}',
       '.dbte-panel .dbte-field{display:grid;align-content:start;gap:4px;min-width:0}',
       '.dbte-panel .dbte-field :is(input:not([type=checkbox]),select,textarea){width:100%;max-width:100%;box-sizing:border-box}',
       '.dbte-panel .dbte-field-row,.dbte-panel .dbte-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px}',
@@ -2308,6 +2316,35 @@ window.__ModuleLoader__.load({
         stepLimit: data.stepLimit, scheduleAvailable: data.scheduleAvailable })
     }
 
+    function SchedulePreview(props) {
+      var data=props.data
+      var local=localZone()
+      var notes={
+        past_due_at:tr('一次性时间已过。','This time has passed.'),
+        estimated_from_preview_time:tr('间隔从预览时刻开始估算。','Intervals start at the preview time.'),
+        unsupported_rrule:tr('本地无法预估，请在宿主核对。','Cannot estimate locally. Check the host.'),
+        dst_gap_skipped:tr('已跳过夏令时缺失的钟点。','Skipped a nonexistent local time.'),
+        dst_fold_first:tr('重复钟点采用第一次。','Using the first occurrence of a repeated time.'),
+        dst_gap_shifted:tr('Cron 将缺失钟点顺延。','Cron shifted a nonexistent time forward.'),
+        cron_host_may_differ:tr('Cron 本地估算，以宿主为准。','Local Cron estimate. Host times may differ.'),
+        search_limit:tr('已达到预览搜索上限。','Reached the preview search limit.')
+      }
+      function clock(at,zone){
+        var stamp=new Intl.DateTimeFormat(tr('zh-CN','en-GB'),{timeZone:zone,year:'numeric',month:'short',
+          day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',
+          timeZoneName:'longOffset'}).format(new Date(at))
+        return h('div',null,h('strong',null,zone),h('br'),h('time',{dateTime:at},stamp))
+      }
+      var warnings=new Set(data.warnings||[])
+      if(data.unavailableReason)warnings.add(data.unavailableReason)
+      return h('div',{className:'dbte-times',role:'status','aria-live':'polite'},
+        h('strong',null,tr('未来触发时间 · 本地估算，以宿主为准','Upcoming times · estimates, subject to the host')),
+        h('ol',null,data.occurrences.map(function(t){
+          return h('li',{key:t.atUtc},clock(t.atUtc,t.ruleZone),local!==t.ruleZone?clock(t.atUtc,local):null)
+        })),
+        Array.from(warnings).map(function(w){return h('div',{key:w},notes[w]||notes.unsupported_rrule)}))
+    }
+
     function ScheduleEditor(props) {
       var draft = React.useState(null)
       var message = React.useState(null)
@@ -2319,6 +2356,9 @@ window.__ModuleLoader__.load({
       var key = JSON.stringify([props.task.revision, schedule?.scheduleId, schedule?.state, schedule?.timing])
       var dirty = !!draft[0]
       var value = draft[0]?.value ?? editableTiming(schedule)
+      var previewKey=JSON.stringify([props.session,props.task.taskId,key,value])
+      var latest=React.useRef(previewKey)
+      latest.current=previewKey
       var archived = props.task.status === 'archived'
       var stale = dirty && draft[0].key !== key
       var locked = busy[0] || archived || !props.available || stale
@@ -2345,11 +2385,13 @@ window.__ModuleLoader__.load({
         inFlight.current = true
         busy[1](true)
         message[1](null)
-        requestJson('/action', undefined, { action: 'configure-schedule', operation: operation,
+        requestJson('/action', undefined, { action: 'configure-schedule', operation: operation, count: operation==='preview'?3:undefined,
           session: props.session, taskId: props.task.taskId, expectedRevision: draft[0]?.revision ?? props.task.revision,
           confirmed: operation === 'delete', timing: usesDraft ? timingValue(value) : undefined }).then(function (result) {
           confirming[1](null)
           if (operation === 'preview') {
+            if(latest.current!==previewKey)return
+            if(Array.isArray(result.occurrences)){message[1]({key:key,previewKey:previewKey,preview:result});return}
             message[1]({ key: key, text: result.nextRunAt
               ? tr('预计（本地时间）','Estimated (local time) ') + shortTime(result.nextRunAt) + ' · ' + localZone()
               : tr('没有可计算的下次时间','No next occurrence could be calculated') })
@@ -2359,7 +2401,8 @@ window.__ModuleLoader__.load({
             props.refresh()
           }
         }).catch(function (error) {
-          message[1]({ text: error.message, error: true })
+          if(operation==='preview' && latest.current!==previewKey)return
+          message[1]({ text:tr(error.message,'Check the date, time zone and rule fields, then refresh.'), error: true })
           if (operation !== 'preview' || error.code === 'TASK_REVISION_CONFLICT') props.refresh()
         }).finally(function () { inFlight.current = false; busy[1](false) })
       }
@@ -2389,7 +2432,8 @@ window.__ModuleLoader__.load({
           confirming[0] === key ? h('div', { className: 'dbte-note' }, tr('删除定时计划？运行历史会保留。','Delete this schedule? Run history stays available.'),
             button(tr('确认删除','Confirm deletion'), function () { submit('delete') }, { disabled: locked || dirty }),
             button(tr('返回','Back'), function () { confirming[1](null) })) : null,
-          message[0] && (!message[0].key || message[0].key === key)
+          message[0]?.preview ? (message[0].previewKey===previewKey && !stale ? h(SchedulePreview,{data:message[0].preview}) : null)
+          : message[0] && (!message[0].key || message[0].key === key)
             ? h('p', { role: message[0].error ? 'alert' : 'status' }, message[0].text) : null) : null)
     }
 

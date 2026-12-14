@@ -183,3 +183,33 @@ describe('DST transition and UTC recurrence regressions', () => {
     expect(describeNextRun({ kind: 'rrule', rrule: sundayWeek }, new Date('2026-12-07T00:00:00.000Z'))).toBeUndefined()
   })
 })
+
+import { previewSchedule } from '../../src/services/schedule-adapter.js'
+describe('E07 three-occurrence estimates',()=>{
+  const timeZone='America/Los_Angeles'
+  const spring=new Date('2026-03-08T08:00:00Z')
+  it('distinguishes cron gap adjustment from local wall-clock skipping',()=>{
+    const cron=previewSchedule({kind:'cron',expression:'30 2 * * *',timeZone},spring,3)
+    expect(cron.occurrences.map(x=>x.atUtc)).toEqual(['2026-03-08T10:30:00.000Z','2026-03-09T09:30:00.000Z','2026-03-10T09:30:00.000Z'])
+    expect(cron.warnings).toContain('dst_gap_shifted')
+    const daily=previewSchedule({kind:'daily',hour:2,minute:30,timeZone},spring,3)
+    expect(daily.warnings).toContain('dst_gap_skipped')
+    expect(daily.occurrences[0]?.atUtc).toBe('2026-03-09T09:30:00.000Z')
+    const weekly=previewSchedule({kind:'rrule',rrule:'DTSTART;TZID=America/Los_Angeles:20260301T023000\nRRULE:FREQ=WEEKLY;BYDAY=SU'},new Date('2026-03-01T18:00:00Z'),3)
+    expect(weekly.occurrences.map(x=>x.atUtc)).toEqual(['2026-03-15T09:30:00.000Z','2026-03-22T09:30:00.000Z','2026-03-29T09:30:00.000Z'])
+  })
+  it('picks the first repeated local time and keeps distinct UTC instants',()=>{
+    for(const t of [{kind:'daily',hour:1,minute:30,timeZone},{kind:'cron',expression:'30 1 * * *',timeZone}] as const){
+      const result=previewSchedule(t,new Date('2026-11-01T07:00:00Z'),2)
+      expect(result.occurrences.map(x=>x.atUtc)).toEqual(['2026-11-01T08:30:00.000Z','2026-11-02T09:30:00.000Z'])
+      expect(result.warnings).toContain('dst_fold_first')
+    }
+  })
+  it('preserves old nextRunAt, reasons and one preview clock',()=>{
+    const at='2020-01-01T00:00:00.000Z'
+    expect(previewSchedule({kind:'at',at},spring,3)).toMatchObject({nextRunAt:at,occurrences:[],unavailableReason:'past_due_at'})
+    expect(previewSchedule({kind:'every',everySeconds:60},spring,3).occurrences[2]?.atUtc).toBe('2026-03-08T08:03:00.000Z')
+    expect(previewSchedule({kind:'rrule',rrule:'DTSTART:20260301T000000Z\nRRULE:FREQ=MONTHLY'},spring,3)).toMatchObject({unavailableReason:'unsupported_rrule'})
+    expect(()=>previewSchedule({kind:'daily',timeZone:'invalid',hour:1,minute:1},spring,3)).toThrow()
+  })
+})
