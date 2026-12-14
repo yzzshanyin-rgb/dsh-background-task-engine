@@ -980,3 +980,62 @@ describe('session attention', () => {
     }
   })
 })
+
+it('E03 reviews a lost acknowledgement without resending and binds a retry to one confirmation',async()=>{
+  const schedule=new FakeSchedule()
+  const {engine,taskId,routes}=await build(schedule)
+  const now=Date.now()
+  try{
+    vi.setSystemTime(now)
+    const rule=await engine.taskService.scheduleCreate({sessionId:SESSION_A,taskId,timing:{kind:'every',everySeconds:60}})
+    const body={session:SESSION_A,taskId,scheduleId:rule.scheduleId,expectedRevision:rule.revision,confirmed:true,requestId:'test_early_01'}
+    const post=(extra={})=>call(routes,'/action',{method:'POST',body:{...body,action:'schedule-test',...extra}})
+    const table=engine.repository.scheduleTests
+    vi.spyOn(table,'update').mockRejectedValueOnce(new Error('lost receipt'))
+    await post()
+    const test=engine.repository.scheduleTestRows(taskId,rule.scheduleId)[0]!
+    expect(test.requestStatus).toBe('requesting')
+    const review={action:'review-schedule-test',previousTestId:test.testId}
+    vi.setSystemTime(now+119000)
+    expect((await post(review)).body).toMatchObject({requestStatus:'uncertain',reviewToken:null})
+    vi.setSystemTime(now+120000)
+    const result=await post(review)
+    expect(result.body.reviewToken).toEqual(expect.any(String))
+    expect(schedule.calls.filter(c=>c.op==='run')).toHaveLength(1)
+    const send={previousTestId:test.testId,reviewToken:result.body.reviewToken,requestId:'second_request_1'}
+    await post(send)
+    await post(send)
+    await post({...send,requestId:'expired_intent_2'})
+    expect(schedule.calls.filter(c=>c.op==='run')).toHaveLength(2)
+  } finally {vi.useRealTimers();await engine.dispose()}
+})
+
+it('E03 never reissues an in-flight request at 130 seconds and does not query the host from attention',async()=>{
+  const schedule=new FakeSchedule()
+  const {engine,routes,taskId}=await build(schedule)
+  const at=Date.now()
+  const delayed=Promise.withResolvers<{id:string}>()
+  try{
+    vi.setSystemTime(at)
+    const rule=await engine.taskService.scheduleCreate({sessionId:SESSION_A,taskId,timing:{kind:'every',everySeconds:60}})
+    const send=vi.spyOn(schedule,'run').mockImplementation(()=>delayed.promise)
+    const body={session:SESSION_A,taskId,action:'schedule-test',confirmed:true,scheduleId:rule.scheduleId,expectedRevision:rule.revision,requestId:'inflight_01'}
+    const pending=call(routes,'/action',{method:'POST',body})
+    await vi.waitFor(()=>expect(send).toHaveBeenCalledTimes(1))
+    vi.setSystemTime(at+130000)
+    const first=engine.repository.scheduleTestRows(taskId,rule.scheduleId)[0]!
+    const review=await call(routes,'/action',{method:'POST',body:{...body,action:'review-schedule-test',previousTestId:first.testId}})
+    expect(review.body).toMatchObject({error:{code:'TASK_REVISION_CONFLICT'}})
+    await call(routes,'/action',{method:'POST',body:{...body,requestId:'inflight_02'}})
+    expect(send).toHaveBeenCalledTimes(1)
+    const reads=vi.spyOn(schedule,'view')
+    await call(routes,'/attention?scope=all&session='+SESSION_A)
+    await call(routes,'/overview?session='+SESSION_A)
+    expect(reads).not.toHaveBeenCalled()
+    delayed.resolve({id:rule.scheduleId})
+    await pending
+    const res=await call(routes,'/attention?scope=all&session='+SESSION_A)
+    expect((res.body.items as any[]).filter(x=>x.reason==='schedule_test_review')).toHaveLength(1)
+    expect(reads).not.toHaveBeenCalled()
+  }finally{delayed.resolve({id:''});vi.useRealTimers();await engine.dispose()}
+})

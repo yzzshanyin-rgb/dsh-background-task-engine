@@ -212,6 +212,29 @@ export function boardAttention(engine: TaskEngine, sessionId: string, limit: num
       reason, status: run.status, enteredAt: run.updatedAt, detail: null, primaryAction: 'view-run',
       priority: reason === 'queued' ? 1 : 3 })
   }
+  const latest = new Map<string,import('../domain/records.js').ScheduleTest>()
+  for(const [,test] of engine.repository.scheduleTests.entries()){
+    if(test.ownerSessionId!==sessionId || test.reusesTestId)continue
+    const task=engine.repository.getTask(test.taskId)
+    if(task?.ownerSessionId!==sessionId || task.scheduleRef?.scheduleId!==test.scheduleId)continue
+    const old=latest.get(task.taskId)
+    if(!old || old.requestedAt<test.requestedAt || (old.requestedAt===test.requestedAt && old.testId<test.testId))latest.set(task.taskId,test)
+  }
+  if(latest.size){
+    const byTask=new Map<string,RunRecord[]>()
+    for(const run of runs){
+      if(!latest.has(run.taskId))continue
+      const bucket=byTask.get(run.taskId)??[]
+      bucket.push(run)
+      byTask.set(run.taskId,bucket)
+    }
+    for(const test of latest.values()){
+      const state=engine.taskService.testState(test,byTask.get(test.taskId)??[])
+      if(!['review','conflict'].includes(state.reviewState))continue
+      items.push({itemId:test.testId,runId:null,taskId:test.taskId,title:engine.repository.requireTask(test.taskId).title,
+        reason:'schedule_test_review',status:test.requestStatus,enteredAt:test.requestedAt,detail:null,primaryAction:'view-task',priority:4})
+    }
+  }
   const needsReview = new Set<string>()
   for (const op of engine.repository.listScheduleOps().sort((a, b) => compareDesc(a.updatedAt, a.operationId, b.updatedAt, b.operationId))) {
     if (op.ownerSessionId !== sessionId || !['reconciling', 'failed_needs_user'].includes(op.status) || needsReview.has(op.taskId)) continue

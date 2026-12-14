@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { EngineConfig } from '../config.js';
-import { type RunRecord, type ScheduleRef, type TaskRecord, type TaskStatus } from '../domain/records.js';
+import { type RunRecord, type ScheduleRef, type ScheduleTest, type TaskRecord, type TaskStatus } from '../domain/records.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import type { Repository } from '../storage/repository.js';
 import type { AuditTrail } from './audit.js';
@@ -92,6 +92,100 @@ export declare class TaskService {
     private readonly now;
     private readonly ownerLock;
     private readonly expireQueuedRuns?;
+    private readonly inFlightTests;
+    private readonly reviews;
+    private readonly unsavedTests;
+    testState(test: ScheduleTest, runs: RunRecord[]): {
+        correlation: string;
+        run: {
+            runId: string;
+            taskId: string;
+            taskRevision: number;
+            taskOwnerSessionId: string;
+            sessionId: string;
+            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+            triggerType: "manual" | "schedule";
+            progress: number;
+            requiredTotal: number;
+            requiredCompleted: number;
+            totalSteps: number;
+            startedAt: string;
+            updatedAt: string;
+            templateSnapshot: {
+                revision: number;
+                title: string;
+                steps: {
+                    stepId: string;
+                    title: string;
+                    instruction: string;
+                    order: number;
+                    required: boolean;
+                    completionCriteria?: string | undefined;
+                    retryPolicy?: "safe_retry" | "verify_before_retry" | "manual_only" | undefined;
+                }[];
+            };
+            schemaVersion: number;
+            scheduleId?: string | undefined;
+            occurrenceKey?: string | undefined;
+            idempotencyKey?: string | undefined;
+            currentStepId?: string | undefined;
+            claimedAt?: string | undefined;
+            engineInstanceId?: string | undefined;
+            executorIdentity?: string | undefined;
+            livenessVersion?: number | undefined;
+            manualAliveAt?: string | undefined;
+            interruptionReason?: "executor_terminated" | "claim_expired" | "user_confirmed" | "agent_reported" | undefined;
+            livenessEvidence?: "user_confirmed" | "heartbeat" | "host_confirmed" | "unverified" | undefined;
+            interruptionDetectedAt?: string | undefined;
+            pruneCutoff?: string | undefined;
+            interruptionRepairPending?: boolean | undefined;
+            livenessReview?: {
+                decision: "executor_running" | "unconfirmed" | "executor_stopped";
+                requestId: string;
+                expectedGeneration: number;
+                previewVersion: string;
+                at: string;
+            } | undefined;
+            boardRequestId?: string | undefined;
+            finishedAt?: string | undefined;
+            summary?: string | undefined;
+            error?: {
+                code: string;
+                message: string;
+            } | undefined;
+            artifacts?: {
+                kind: "https_url" | "host_file";
+                label: string;
+                ref: string;
+            }[] | undefined;
+            attentionAcknowledged?: {
+                reason: "failed" | "interrupted";
+                acknowledgedAt: string;
+            } | undefined;
+            resumesRunId?: string | undefined;
+            recoveryCheckpoint?: {
+                runId: string;
+                claimed: boolean;
+            } | undefined;
+            boardRecoveryPreview?: string | undefined;
+            lastHeartbeatAt?: string | undefined;
+            leaseExpiresAt?: string | undefined;
+            executionToken?: string | undefined;
+            requiresExecutionToken?: boolean | undefined;
+            executionGeneration?: number | undefined;
+            staleDetectedAt?: string | undefined;
+            failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
+            needsUserConfirmation?: boolean | undefined;
+            recoveryConfirmation?: {
+                sourceRunId: string;
+                failedStepIds: string[];
+                confirmedAt: string;
+                confirmationNote?: string | undefined;
+            } | undefined;
+        } | null;
+        reviewState: string;
+        reviewAfter: string | null;
+    };
     constructor(repo: Repository, config: EngineConfig, audit: AuditTrail, schedules: ScheduleAdapter, ledger: ScheduleLedger, now?: () => string, ownerLock?: KeyedMutex, expireQueuedRuns?: ((sessionId: string) => Promise<number>) | undefined);
     create(input: CreateTaskInput): Promise<TaskRecord>;
     private createTask;
@@ -381,11 +475,16 @@ export declare class TaskService {
                     confirmationNote?: string | undefined;
                 } | undefined;
             } | null;
+            correlation: string;
+            reviewAfter: string | undefined;
+            reviewState: string;
         } | null;
         latestTest: {
-            testId: string;
-            requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
-            requestedAt: string;
+            deliveredAt: string | null;
+            trackUntil: string;
+            canCorrelate: boolean;
+            errorCode: string | null;
+            correlation: string;
             run: {
                 runId: string;
                 taskId: string;
@@ -472,12 +571,26 @@ export declare class TaskService {
                     confirmationNote?: string | undefined;
                 } | undefined;
             } | null;
-            deliveredAt: string | null;
-            trackUntil: string;
-            canCorrelate: boolean;
-            errorCode: string | null;
+            reviewState: string;
+            reviewAfter: string | null;
+            testId: string;
+            requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
+            requestedAt: string;
         } | null;
     } | null>;
+    reviewScheduleTest(input: {
+        sessionId: string;
+        taskId: string;
+        scheduleId: string;
+        expectedRevision: number;
+        previousTestId: string;
+    }): Promise<{
+        testId: string;
+        requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
+        reviewToken: `${string}-${string}-${string}-${string}-${string}` | null;
+        reviewState: string;
+        runId: string | null;
+    }>;
     testSchedule(input: {
         sessionId: string;
         taskId: string;
@@ -485,6 +598,7 @@ export declare class TaskService {
         expectedRevision: number;
         requestId: string;
         previousTestId?: string;
+        reviewToken?: string;
         confirmed: boolean;
     }): Promise<{
         testId: string;

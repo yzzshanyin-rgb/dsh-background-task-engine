@@ -640,6 +640,12 @@ function actionRoute(engine: () => TaskEngine, admitWrite: WriteAdmission) {
         const reason = requireParam(typeof body.reason === 'string' ? body.reason : undefined, 'reason')
         return active.runService.acknowledgeAttention(session, taskId, runId, reason)
       }
+      if (action === 'review-schedule-test') {
+        if(typeof body.previousTestId!=='string' || typeof body.scheduleId!=='string' || body.confirmed!==true
+          || !Number.isSafeInteger(expectedRevision)) throw new TaskEngineError('TASK_INVALID_ARGUMENTS','请确认要核对的试触发。')
+        return active.taskService.reviewScheduleTest({sessionId:session,taskId,scheduleId:body.scheduleId,
+          previousTestId:body.previousTestId,expectedRevision:expectedRevision!})
+      }
       if (action === 'schedule-test') {
         const scheduleId = typeof body.scheduleId === 'string' ? body.scheduleId : ''
         const requestId = typeof body.requestId === 'string' ? body.requestId : ''
@@ -649,6 +655,7 @@ function actionRoute(engine: () => TaskEngine, admitWrite: WriteAdmission) {
         }
         const test = await active.taskService.testSchedule({
           sessionId: session, taskId, scheduleId, expectedRevision, requestId, confirmed: true,
+          reviewToken:typeof body.reviewToken==='string'?body.reviewToken:undefined,
           previousTestId: typeof body.previousTestId === 'string' ? body.previousTestId : undefined,
         })
         return { testId: test.testId, requestStatus: test.requestStatus }

@@ -1117,15 +1117,33 @@ window.__ModuleLoader__.load({
       var error = React.useState('')
       var test = schedule.latestTest
       var tracking = test && Date.parse(test.trackUntil) > Date.now()
-      var active = test && (test.requestStatus === 'requesting' || activeRun(test.run))
-      var needsReview = test && !test.run && test.requestStatus !== 'rejected' && !tracking
-      var canStart = schedule.canTest && !props.scheduleDirty && !active && (!tracking || test.requestStatus === 'rejected' || test.run)
+      var review = React.useState(null)
+      var needsReview = test && !test.run && test.requestStatus !== 'rejected'
       var previousId = needsReview ? test.testId : undefined
-      var key = ['dbte-schedule-test', props.session, props.task.taskId, schedule.scheduleId, previousId || ''].join(':')
+      var key = JSON.stringify(['dbte-schedule-test', props.session, props.task.taskId, schedule.scheduleId, test?.testId])
       var confirmationKey = JSON.stringify([key, props.task.revision, schedule.state, schedule.timing])
+      var token = review[0]?.key === confirmationKey && review[0].expires > Date.now() ? review[0].token : null
+      var canReview = needsReview && test.reviewState === 'review'
+      var active = test && (activeRun(test.run) || test.run?.status === 'blocked' || test.correlation === 'conflict')
+      var canStart = Boolean(schedule.canTest && !props.scheduleDirty && !active && (!needsReview || (canReview && !tracking && token)))
       var labels = {
-        requesting: '正在请求宿主', accepted: '已请求宿主试触发', pending: '宿主已有投递等待处理',
-        rejected: '宿主拒绝试触发', uncertain: '请求结果待核验',
+        requesting: tr('正在请求宿主','Requesting delivery'), accepted: tr('已请求宿主试触发','Test requested'),
+        pending: tr('宿主已有投递等待处理','Delivery pending'), rejected: tr('宿主拒绝试触发，请核对规则','Test rejected. Check the rule.'),
+        uncertain: tr('请求结果待核验','Request outcome unknown'),
+      }
+      function verifyDelivery() {
+        if (submitting.current || !canReview) return
+        submitting.current = true
+        busy[1](true)
+        error[1]('')
+        confirmation[1](false)
+        requestJson('/action', undefined, {action:'review-schedule-test', session:props.session, taskId:props.task.taskId,
+          expectedRevision:props.task.revision, scheduleId:schedule.scheduleId, previousTestId:previousId, confirmed:true})
+          .then(function (result) {
+            review[1]({key:confirmationKey, token:result.reviewToken, expires:Date.now()+300000})
+            props.refresh()
+          }).catch(function () { error[1](tr('核对未完成，请刷新定时详情。','Review incomplete. Refresh the schedule.')) })
+          .finally(function () { submitting.current=false; busy[1](false) })
       }
 
       function submit() {
@@ -1139,7 +1157,7 @@ window.__ModuleLoader__.load({
         requestJson('/action', undefined, {
           action: 'schedule-test', session: props.session, taskId: props.task.taskId,
           scheduleId: schedule.scheduleId, expectedRevision: props.task.revision,
-          requestId: requestId, previousTestId: previousId, confirmed: true,
+          requestId: requestId, previousTestId: previousId, reviewToken: token, confirmed: true,
         }).then(function (result) {
           if (result.requestStatus !== 'requesting') {
             saveRecoveryRequest(key, undefined)
@@ -1165,7 +1183,7 @@ window.__ModuleLoader__.load({
       return h('section', { 'aria-label': tr('定时', "Schedule") },
         h('div', { className: 'dbte-head' }, h('h4', null, tr('定时', "Schedule")), h('span', { className: 'dbte-spacer' }),
           h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0],
-            onClick: function () { confirmation[1](confirmationKey) } }, tr('试触发一次', "Test schedule once"))),
+            onClick: function () { confirmation[1](confirmationKey) } }, needsReview && token ? tr('另发一次试触发','Send another test') : tr('试触发一次', "Test schedule once"))),
         h('p', null, '规则' + labelOf({ active: '已启用', paused: tr('已暂停', "Paused"), unlinked: '已解除' }, schedule.state) + ' · ' + nextLabel),
         !schedule.canTest ? h('p', { className: 'dbte-meta' }, schedule.hostStatus === 'unavailable'
           ? '宿主未提供 Schedule 服务' : schedule.hostStatus === 'unverified' ? '无法核验宿主规则'
@@ -1174,14 +1192,20 @@ window.__ModuleLoader__.load({
           tr('最近投递 · ', "Latest delivery \u00b7 ") + shortTime(schedule.latestDelivery.deliveredAt) + ' · ',
           schedule.latestDelivery.run ? h('button', { type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(schedule.latestDelivery.run.runId) } }, runLabel(schedule.latestDelivery.run))
-            : tr('已投递，尚未观察到认领', "Delivered. Awaiting claim"))
+            : schedule.latestDelivery.correlation === 'conflict' ? tr('投递证据冲突，请核对原会话','Delivery evidence conflicts. Check the original session.')
+              : schedule.latestDelivery.reviewState === 'review' ? tr('未见运行，请核对原会话','No matching run. Check the original session.')
+              : tr('已投递，尚未找到匹配运行', 'Delivered. No matching run yet.'),
+          !schedule.latestDelivery.run ? h('button',{type:'button',className:'dbte-btn',onClick:props.refresh},tr('核对投递','Check delivery')) : null)
           : h('p', { className: 'dbte-meta' }, tr('最近投递未核验', "Latest delivery is unverified")),
         schedule.latestScheduledRun ? h('div', null,
           tr('最近定时运行 · ', "Latest scheduled run \u00b7 ") + runLabel(schedule.latestScheduledRun) + ' · ' + shortTime(schedule.latestScheduledRun.startedAt),
           !schedule.latestScheduledRun.occurrenceVerified ? ' · 触发未核验' : '',
           h('button', { type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(schedule.latestScheduledRun.runId) } }, tr('查看定时运行', "View scheduled run"))) : tr('尚无定时运行记录', "No scheduled runs yet"),
-        test ? h('p', { role: 'status' }, labels[test.requestStatus],
+        test ? h('p', { role: 'status' }, test.run ? null : test.reviewState === 'still_processing'
+          ? tr('仍在处理，请勿重发','Still processing. Do not resend.') : test.correlation === 'conflict'
+            ? tr('证据冲突，请核对原会话','Conflicting records. Check the original session.') : labels[test.requestStatus],
+          canReview ? h('button',{type:'button',className:'dbte-btn',disabled:busy[0],onClick:verifyDelivery},tr('核对试触发','Review test')) : null,
           test.deliveredAt ? ' · 宿主已投递' : '',
           test.run ? h('button', { type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(test.run.runId) } }, '本次运行 · ' + runLabel(test.run))
@@ -1190,10 +1214,10 @@ window.__ModuleLoader__.load({
         error[0] ? h('p', { role: 'alert' }, error[0]) : null,
         confirmation[0] === confirmationKey ? h('div', { className: 'dbte-note' },
           h('p', null, '将在会话 ' + props.session + ' 实际执行「' + props.task.title + '」的步骤（版本 ' + props.task.revision + '）。'),
-          needsReview ? h('p', null, '请先在原生定时中核对前次请求，前次可能仍会运行。') : null,
+          needsReview ? h('p', null, tr('原请求可能仍生效，另发可能再次执行。','The original request may still run. Sending again could execute twice.')) : null,
           h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: function () { confirmation[1](false) } }, tr('返回', "Back")),
           h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0], onClick: submit },
-            needsReview ? '已核对，确认试触发' : tr('确认试触发', "Confirm schedule test"))) : null)
+            needsReview ? tr('已核对，确认试触发','Confirm another test') : tr('确认试触发', "Confirm schedule test"))) : null)
     }
 
     function ScheduleReconcile(props) {
@@ -1466,12 +1490,13 @@ window.__ModuleLoader__.load({
           item?.focus({ preventScroll: true })
         }
       }, [data])
-      var reason = { queued: tr('等待认领','Awaiting claim'), dispatch_unknown: tr('投递待核验','Delivery unverified'),
+      var reason = { schedule_test_review:tr('试触发待核对','Review test delivery'), queued: tr('等待认领','Awaiting claim'), dispatch_unknown: tr('投递待核验','Delivery unverified'),
         claim_expired: tr('认领期限已过','Claim expired'), schedule_review: tr('定时待对账','Schedule needs reconciliation'),
         integrity: tr('存储完整性异常','Storage integrity issues'), blocked: '等待输入', confirmation: '需要人工确认', timeout: tr('已超时', "Timed out"),
         suspected_stale: tr('疑似失联', "Possibly disconnected"), failed: tr('失败', "Failed"), interrupted: tr('已中断', "Interrupted") }
       var action = { 'diagnostics': tr('查看诊断','View diagnostics'), 'view-task': tr('查看定时计划','View schedule'), 'view-recovery': '查看等待认领的恢复运行', 'review-recovery': '查看等待事项或恢复计划', 'view-run': '查看运行' }
-      return h('section', { ref: list, 'aria-label': '待处理运行' },
+      return h('section', { ref: list, 'aria-label': tr('待处理运行','Needs attention') },
+        h('p', {className:'dbte-meta'},tr('只汇总本机已记录的异常；自然投递请在定时详情核对。','Only local issues are listed. Check natural deliveries in schedule details.')),
         h('div', { className: 'dbte-head' }, h('h4', null, '待处理运行' + (data ? '（' + data.total + '）' : '')),
           h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, tr('刷新', "Refresh"))),
         readError(snapshot, loaded[1]),
