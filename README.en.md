@@ -150,11 +150,14 @@ schedule. When a delivery arrives:
 task_run_begin({ triggerPayload: "<the delivered message>" })
 ```
 
-The tool extracts `task_id_json`, `schedule_id_json` and `occurrence_at`, then
-uses `schedule:<scheduleId>:<occurrence>` as the idempotency key. A duplicated
-delivery returns the existing run with `deduplicated: true` instead of starting a
-second execution. **Delivery proves the message was enqueued — not that the run
-finished.**
+The development branch identifies original deliveries by owner session, task, schedule and UTC instant. It keeps the original `occurrence_at` text. Include seconds and a time zone, with up to nine fractional digits. Equivalent offsets return the existing run with `deduplicated: true` and no new execution credential. Conflicting evidence blocks the affected scheduled starts pending [offline review](docs/BACKUP-RESTORE.md).
+
+**Using the board**
+
+- Delivery confirms enqueueing. Check the original session if no matching run appears after 120 seconds. Review an uncertain test before sending another one. The first request may still execute. Review tokens expire after five minutes and can be used once.
+- Check unresolved items from batches of up to 50 tasks. Compare revisions, states and tags before confirming another action. Seeing the target state after disconnecting does not establish which request changed it.
+- Each append reads one more page. Refresh loaded pages explicitly when ordering changes. Closing the panel drops page caches and batch results.
+- Preview up to three upcoming times in the rule and browser zones. A daylight saving gap can skip a daily occurrence or shift a Cron estimate. The host determines delivery. See the [development verification record](docs/PRD-FINAL-VERIFICATION.md).
 
 ## Data model
 
@@ -184,9 +187,7 @@ creates a **new** run with `resumesRunId`; completed steps are carried over, the
 run continues at the first unfinished step, and a run whose failed step may have
 had side effects requires an explicit `confirmation`.
 
-Retention: terminal runs older than `historyRetentionDays` (default 90) are
-pruned with their step rows at startup. Active runs, templates and audit events
-are never pruned.
+Startup prunes up to 200 expired terminal runs. Managed schedules require both the occurrence and the end time to precede the cutoff. Shortening `historyRetentionDays` (default 90) narrows the acceptance window immediately. A longer setting cannot reverse a persisted replay floor. Confirm retention before upgrading, as existing rules receive a one-time baseline. Use a single writer per profile and check external effects before resuming.
 
 A stale heartbeat or expired lease prompts review. Confirming that the executor is still running renews the lease and clears the stale flag. The last real heartbeat and the run deadline stay independent. A plugin reload also keeps
 the original worker authorized until a verified host integration confirms

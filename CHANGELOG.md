@@ -4,6 +4,13 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- E01–E02 统一定时投递的纳秒级身份，升级时记录保护下界，清理可从中断处继续。启动、诊断和离线还原共用冲突检查。升级前请先核对保留期并备份。
+- E03–E04 分开显示投递和运行结果，新增试触发核对与单次确认。整次运行收尾只接受 `succeeded`、`failed`、`blocked` 和 `interrupted`。
+- E05–E06 保留批量未完成项，支持按 ID 核对和逐项确认，翻页仅读取下一页，详情返回保留位置与选择。
+- E07 新增未来三次的双时区预览、夏令时提示和键盘打开看板后的焦点管理。
+
 ## [1.2.14] - 2026-12-14
 
 - 看板支持编辑步骤恢复策略、查看已有恢复运行和复制过期定时草稿。宿主切换会话后优先显示当前会话的任务。

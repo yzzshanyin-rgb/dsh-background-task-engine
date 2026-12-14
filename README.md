@@ -138,9 +138,14 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 task_run_begin({ triggerPayload: "<投递消息原文>" })
 ```
 
-工具会从中提取 `task_id_json`、`schedule_id_json` 与 `occurrence_at`，并以
-`schedule:<scheduleId>:<occurrence>` 作为幂等键。重复投递会返回已有运行并标记
-`deduplicated: true`，不会重复启动。**投递只证明消息已入队，不代表运行完成。**
+工具从投递原文提取 `task_id_json`、`schedule_id_json` 与 `occurrence_at`。开发分支按所属会话、任务、规则和 UTC 瞬时识别定时触发，时间必须包含秒和时区，最多保留 9 位小数。相同瞬时的不同偏移写法命中同一条原始运行，返回 `deduplicated: true`，不再发执行凭证。历史原文保留。证据冲突时停止相关定时新建，按[离线备份与恢复](docs/BACKUP-RESTORE.md)保全数据，人工核对。
+
+**看板使用提示**
+
+- 宿主已投递仅说明消息入队。定时详情按需核对最近回执，满 120 秒仍未匹配时请查看原会话。试触发结果不明时先点“核对试触发”。原请求仍可能生效，另发可能重复执行。核对凭据单次使用，5 分钟后失效。
+- 批量操作每次最多 50 项。只核对未完成项，比较版本、状态和标签后再确认。断连后即使已达到目标状态，也无法据此判断本次操作是否生效。
+- “加载更多”只取下一页，多页时暂停自动刷新。列表排序变化后可点“刷新已加载页”。关闭面板会清除分页缓存和本批结果。
+- 保存前可查看未来最多三次的规则时间与本地时间。夏令时缺时可能使每日规则跳过当天，Cron 估算可能顺延。实际投递以宿主为准。详见[开发验证记录](docs/PRD-FINAL-VERIFICATION.md)。
 
 ## 数据模型
 
@@ -152,7 +157,7 @@ StorageDomain 单元为 `dsh_background_task_engine`，schema 版本 `2`
 | `tasks` | `taskId` | 模板、状态、revision、所属会话、步骤、定时引用 |
 | `task_runs` | `runId` | 状态、触发来源、快照、进度、时间、摘要/错误、`resumesRunId`、心跳/租约/执行凭证/失败类别 |
 | `task_run_steps` | `runId/stepId` | 本次运行的步骤状态、尝试次数、时间、摘要/错误、失败类别、恢复策略 |
-| `idempotency` | `taskId/idempotencyKey` | 幂等占位（`reserved`/`committed`），创建失败会被释放 |
+| `idempotency` | `taskId/idempotencyKey` | 幂等占位（`reserved`/`committed`），只有确认未执行的残留才可释放 |
 | `active_runs` | `runId` | 并发名额索引，按会话/任务计数，结束即释放 |
 | `run_index` | `taskId/startedAt/runId` | 按任务与开始时间的键集索引，供历史分页 |
 | `schedule_ops` | `operationId` | 定时操作台账：pending/processing/succeeded/failed/reconciling + `lastError` |
@@ -177,8 +182,7 @@ TaskRun  queued → running → succeeded | failed | blocked | interrupted
 `task_runs` 上缓存的 `progress`/`currentStepId` 由步骤状态重算，漂移时 `task_run_begin` 或
 `task_engine_status` 之后的重算会修回（`reconcileRun`），因此步骤表始终是事实来源。
 
-保留策略：终态运行及其步骤行超过 `historyRetentionDays`（默认 90 天）后，会在启动时分批清理
-（每批 200 条，清理失败不影响正常执行）。活动运行、任务模板与审计事件永不清理。
+启动时最多清理 200 条过期终态运行，`historyRetentionDays` 默认 90 天。受管定时的触发时间与结束时间都过期，才可推进规则保护下界并清理。缩短保留期会立即收紧新投递的接受范围。调大天数无法撤销已写入的下界。首次升级按当前配置为已有规则建立基线，升级前请确认保留期。一个 profile 仅支持单实例写入。手动恢复仍需核查外部副作用。
 
 ### 心跳、租约与失联
 
