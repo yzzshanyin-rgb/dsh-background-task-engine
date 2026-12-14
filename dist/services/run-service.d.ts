@@ -1,5 +1,5 @@
 import type { LivenessDecision, RunRecord, RunStepRecord, StepError, FailureCategory, RunArtifact } from '../domain/records.js';
-import { runIndexKey } from '../domain/records.js';
+import { FINISH_STATUSES, runIndexKey } from '../domain/records.js';
 import { orderedSteps, runTransitionProblem } from '../domain/state.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import type { EngineConfig } from '../config.js';
@@ -43,7 +43,7 @@ export interface StepReportInput {
 export interface FinishInput {
     sessionId: string;
     runId: string;
-    status: 'succeeded' | 'failed' | 'blocked' | 'interrupted' | 'skipped';
+    status: typeof FINISH_STATUSES[number];
     summary?: string;
     artifacts?: RunArtifact[];
     error?: StepError;
@@ -169,7 +169,7 @@ export declare class RunService {
         taskRevision: number;
         taskOwnerSessionId: string;
         sessionId: string;
-        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+        status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
         triggerType: "manual" | "schedule";
         progress: number;
         requiredTotal: number;
@@ -253,8 +253,8 @@ export declare class RunService {
             runId: string;
             taskId: string;
             title: string;
-            reason: "blocked" | "failed" | "interrupted" | "timeout" | "suspected_stale" | "confirmation";
-            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+            reason: "failed" | "blocked" | "interrupted" | "timeout" | "suspected_stale" | "confirmation";
+            status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
             enteredAt: string;
             detail: string | null;
             recoveryRunId: string | null;
@@ -281,13 +281,13 @@ export declare class RunService {
             stepId: string;
             title: string;
             order: number;
-            status: "running" | "failed" | "skipped" | "pending" | "completed";
+            status: "failed" | "running" | "skipped" | "pending" | "completed";
         }[];
         pendingSteps: {
             stepId: string;
             title: string;
             order: number;
-            status: "running" | "failed" | "skipped" | "pending" | "completed";
+            status: "failed" | "running" | "skipped" | "pending" | "completed";
         }[];
         riskyStepIds: string[];
         previewVersion: string;
@@ -321,7 +321,7 @@ export declare class RunService {
         confirmed: boolean;
     }): Promise<{
         runId: string;
-        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+        status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
         requiresRecoveryReview: boolean;
     }>;
     private interrupt;

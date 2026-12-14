@@ -1,11 +1,4 @@
-/**
- * Shared tool plumbing: uniform error envelope, argument validation, JSON Schema
- * shapes and rendering (PRD 6.3, FR-009, 12.3).
- *
- * Every task_* tool returns `{ success: true, ... }` or
- * `{ success: false, error: { code, message, retryable, relatedRunId? } }`.
- * Tools never throw: an Agent only has to branch on `success`.
- */
+import { FINISH_STATUSES } from '../domain/records.js';
 import { sessionIdOf } from '../host.js';
 import { TaskEngineError, TASK_ERROR_CODES, toErrorPayload } from '../errors.js';
 import { RUN_STATUSES } from '../domain/records.js';
@@ -266,6 +259,9 @@ export function buildTool(input, engine) {
                 const parsed = input.args.safeParse(rawArgs ?? {});
                 if (!parsed.success) {
                     const issue = parsed.error.issues[0];
+                    if (input.name === 'task_run_finish' && issue?.path[0] === 'status') {
+                        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'Invalid finish status / 收尾状态仅支持 ' + FINISH_STATUSES.join(' / '), { retryable: false });
+                    }
                     const path = issue?.path?.join('.') || '参数';
                     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `${path} ${issue?.message ?? '不合法'}`.trim());
                 }

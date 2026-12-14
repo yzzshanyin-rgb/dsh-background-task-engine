@@ -18,6 +18,7 @@ export const SCHEMA_VERSION = 2;
  */
 export const DOMAIN_NAME = 'dsh_background_task_engine';
 export const TASK_STATUSES = ['active', 'paused', 'archived'];
+export const FINISH_STATUSES = ['succeeded', 'failed', 'blocked', 'interrupted'];
 export const RUN_STATUSES = [
     'queued',
     'running',

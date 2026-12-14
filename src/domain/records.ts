@@ -24,6 +24,7 @@ export const DOMAIN_NAME = 'dsh_background_task_engine';
 export const TASK_STATUSES = ['active', 'paused', 'archived'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export const FINISH_STATUSES = ['succeeded','failed','blocked','interrupted'] as const;
 export const RUN_STATUSES = [
   'queued',
   'running',

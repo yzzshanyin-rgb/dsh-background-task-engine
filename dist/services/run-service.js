@@ -16,7 +16,7 @@ import { inspectOccurrences, identity, original } from '../storage/occurrences.j
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { TaskEngineError } from '../errors.js';
-import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
+import { FINISH_STATUSES, DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
 import { ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, failedSteps, firstPendingStep, isTerminalRun, isClaimExpired, occupiesSlot, orderedSteps, requiredProgress, runHealth, runTimeoutBase, runTransitionProblem, startBlockers, stepTransitionProblem, inspectSnapshotSteps, } from '../domain/state.js';
 import { parseTriggerMessage } from '../prompt/guidance.js';
 import { newRunId } from '../utils/id.js';
@@ -396,6 +396,9 @@ export class RunService {
     async finish(input) {
         return this.lock.runExclusive(`run:${input.runId}`, async () => {
             const current = this.repo.requireOwnedRun(input.runId, input.sessionId);
+            if (!FINISH_STATUSES.includes(input.status)) {
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '收尾状态仅支持 ' + FINISH_STATUSES.join(' / '), { retryable: false });
+            }
             if (isTerminalRun(current.status)) {
                 throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 已结束（${current.status}）。`);
             }

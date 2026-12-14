@@ -85,7 +85,7 @@ Twelve model-facing tools, all returning
 | `task_run` | Start a manual run now | `taskId`, `manualRunId?`, `defer?` |
 | `task_run_begin` | Claim a run (task or queued run or delivery payload) | `taskId?`, `runId?`, `triggerPayload?`, `scheduleId?`, `occurrenceKey?`, `idempotencyKey?` |
 | `task_step_report` | Report a step | `runId`, `stepId`, `action`, `summary?`, `error?` |
-| `task_run_finish` | Submit the run result | `runId`, `status`, `summary?`, `error?` |
+| `task_run_finish` | Submit succeeded / failed / blocked / interrupted. After blocking, only failed / interrupted are valid. | `runId`, `status`, `summary?`, `error?` |
 | `task_run_history` | Page run history | `taskId`, `status?`, `limit?`, `cursor?` |
 | `task_resume` | Recover a failed/interrupted/blocked run | `runId`, `confirmation?` |
 

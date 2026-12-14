@@ -1,3 +1,4 @@
+import { FINISH_STATUSES } from '../domain/records.js'
 /**
  * Shared tool plumbing: uniform error envelope, argument validation, JSON Schema
  * shapes and rendering (PRD 6.3, FR-009, 12.3).
@@ -353,6 +354,9 @@ export function buildTool(input: ToolBuilderInput, engine: TaskEngine | null | (
         const parsed = input.args.safeParse(rawArgs ?? {})
         if (!parsed.success) {
           const issue = parsed.error.issues[0]
+          if (input.name === 'task_run_finish' && issue?.path[0] === 'status') {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'Invalid finish status / 收尾状态仅支持 ' + FINISH_STATUSES.join(' / '), {retryable:false})
+          }
           const path = issue?.path?.join('.') || '参数'
           throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `${path} ${issue?.message ?? '不合法'}`.trim())
         }

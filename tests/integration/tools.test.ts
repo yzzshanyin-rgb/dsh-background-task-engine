@@ -747,3 +747,17 @@ describe('isolation, concurrency and safety (PRD 14.5)', () => {
     expect(errorCode(result)).toBe('TASK_NOT_FOUND')
   })
 })
+
+it('E04 rejects legacy whole-run skipped at the tool and service without touching the run',async()=>{
+  const h=createHarness()
+  try{
+    const task=await createTask(h)
+    const result=expectOk(await h.call('task_run',SESSION_A,{taskId:task.taskId}))
+    const engine=(await import('../../src/index.js')).engineOf(h.ctx)!
+    const run=engine.repository.requireRun(String(result.runId))
+    const args={runId:run.runId,executionToken:run.executionToken,status:'skipped'}
+    expect(errorCode(await h.call('task_run_finish',SESSION_A,args))).toBe('TASK_INVALID_ARGUMENTS')
+    await expect(engine.runService.finish({...args,sessionId:SESSION_A,status:'skipped' as never})).rejects.toMatchObject({code:'TASK_INVALID_ARGUMENTS',retryable:false})
+    expect(engine.repository.requireRun(run.runId)).toEqual(run)
+  }finally{await h.dispose()}
+})

@@ -18,6 +18,7 @@ export declare const SCHEMA_VERSION = 2;
 export declare const DOMAIN_NAME = "dsh_background_task_engine";
 export declare const TASK_STATUSES: readonly ["active", "paused", "archived"];
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+export declare const FINISH_STATUSES: readonly ["succeeded", "failed", "blocked", "interrupted"];
 export declare const RUN_STATUSES: readonly ["queued", "running", "blocked", "succeeded", "failed", "interrupted", "skipped"];
 export type RunStatus = (typeof RUN_STATUSES)[number];
 export declare const STEP_STATUSES: readonly ["pending", "running", "completed", "failed", "skipped"];
@@ -206,12 +207,12 @@ export declare const runRecordSchema: z.ZodObject<{
     taskOwnerSessionId: z.ZodString;
     sessionId: z.ZodString;
     status: z.ZodEnum<{
-        queued: "queued";
-        running: "running";
-        blocked: "blocked";
         succeeded: "succeeded";
         failed: "failed";
+        blocked: "blocked";
         interrupted: "interrupted";
+        queued: "queued";
+        running: "running";
         skipped: "skipped";
     }>;
     triggerType: z.ZodEnum<{
@@ -337,8 +338,8 @@ export declare const runStepRecordSchema: z.ZodObject<{
     title: z.ZodString;
     required: z.ZodBoolean;
     status: z.ZodEnum<{
-        running: "running";
         failed: "failed";
+        running: "running";
         skipped: "skipped";
         pending: "pending";
         completed: "completed";
@@ -417,12 +418,12 @@ export declare const runIndexRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
     ownerSessionId: z.ZodString;
     status: z.ZodEnum<{
-        queued: "queued";
-        running: "running";
-        blocked: "blocked";
         succeeded: "succeeded";
         failed: "failed";
+        blocked: "blocked";
         interrupted: "interrupted";
+        queued: "queued";
+        running: "running";
         skipped: "skipped";
     }>;
     startedAt: z.ZodString;

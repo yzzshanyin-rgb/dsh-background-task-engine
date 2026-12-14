@@ -36,7 +36,7 @@ export declare class ExecutionDispatchService {
     start(sessionId: string, taskId: string, expectedRevision: number, requestId: string): Promise<{
         taskId: string;
         runId: string;
-        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+        status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
         deduplicated: boolean;
         dispatch: {
             status: "unknown" | "pending" | "accepted" | "rejected" | "unavailable";
@@ -48,7 +48,7 @@ export declare class ExecutionDispatchService {
     retry(sessionId: string, taskId: string, runId: string, requestId: string): Promise<{
         taskId: string;
         runId: string;
-        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+        status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
         deduplicated: boolean;
         dispatch: {
             status: "unknown" | "pending" | "accepted" | "rejected" | "unavailable";

@@ -19,7 +19,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { TaskEngineError } from '../errors.js';
 import type { LivenessDecision, RunRecord, RunStepRecord, TaskRecord, StepError, FailureCategory, RetryPolicy, RunArtifact } from '../domain/records.js';
-import { DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
+import { FINISH_STATUSES, DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
 import {
   ACTIVE_RUN_STATUSES,
   RESUMABLE_RUN_STATUSES,
@@ -88,7 +88,7 @@ export interface StepReportInput {
 export interface FinishInput {
   sessionId: string;
   runId: string;
-  status: 'succeeded' | 'failed' | 'blocked' | 'interrupted' | 'skipped';
+  status: typeof FINISH_STATUSES[number];
   summary?: string;
   artifacts?: RunArtifact[];
   error?: StepError;
@@ -527,6 +527,9 @@ export class RunService {
   async finish(input: FinishInput): Promise<{ run: RunRecord; steps: RunStepRecord[] }> {
     return this.lock.runExclusive(`run:${input.runId}`, async () => {
       const current = this.repo.requireOwnedRun(input.runId, input.sessionId);
+      if (!FINISH_STATUSES.includes(input.status)) {
+        throw new TaskEngineError('TASK_INVALID_ARGUMENTS','收尾状态仅支持 ' + FINISH_STATUSES.join(' / '),{retryable:false});
+      }
       if (isTerminalRun(current.status)) {
         throw new TaskEngineError('TASK_RUN_ALREADY_FINISHED', `运行 ${current.runId} 已结束（${current.status}）。`);
       }

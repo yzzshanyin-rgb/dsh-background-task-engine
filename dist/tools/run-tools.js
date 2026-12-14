@@ -7,7 +7,7 @@ import { isFailure } from './shared.js';
 import { EXECUTION_PROTOCOL } from '../prompt/guidance.js';
 import { elapsedLabel } from '../utils/time.js';
 import { shortId } from '../utils/id.js';
-import { RUN_STATUSES, runArtifactsSchema } from '../domain/records.js';
+import { FINISH_STATUSES, RUN_STATUSES, runArtifactsSchema } from '../domain/records.js';
 import { buildTool, out, progressLine, renderGeneric, runView, RUN_FIELDS, } from './shared.js';
 const ERROR_INPUT = {
     type: 'object',
@@ -240,7 +240,7 @@ export function createRunTools(engine) {
     }, engine);
     const finish = buildTool({
         name: 'task_run_finish',
-        description: '提交运行结果，把 TaskRun 置为 succeeded / failed / blocked / interrupted / skipped。'
+        description: '提交运行结果，把 TaskRun 置为 succeeded / failed / blocked / interrupted。已阻塞的运行只允许 failed / interrupted。'
             + 'succeeded 要求全部必需步骤都已 completed；failed 要求先有失败步骤或给出 error；blocked 必须在 summary 中写明等待事项。'
             + '阻断类状态（blocked）不是终态，可用 task_resume 创建新运行继续。',
         parameters: {
@@ -251,7 +251,7 @@ export function createRunTools(engine) {
             },
             status: {
                 type: 'string',
-                enum: ['succeeded', 'failed', 'blocked', 'interrupted', 'skipped'],
+                enum: [...FINISH_STATUSES],
                 description: '终态结果；blocked 表示等待用户处理。',
             },
             summary: { type: 'string', description: '结果摘要（最多 2000 字符）。' },
@@ -268,7 +268,7 @@ export function createRunTools(engine) {
         args: z.object({
             runId: z.string().trim().min(4).max(64),
             executionToken: z.string().trim().min(4).max(200).optional(),
-            status: z.enum(['succeeded', 'failed', 'blocked', 'interrupted', 'skipped']),
+            status: z.enum(FINISH_STATUSES),
             summary: z.string().trim().optional(),
             artifacts: runArtifactsSchema.optional(),
             error: errorInput.optional(),

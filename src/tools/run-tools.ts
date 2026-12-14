@@ -11,7 +11,7 @@ import type { TaskEngine } from '../services/engine.js'
 import { EXECUTION_PROTOCOL } from '../prompt/guidance.js'
 import { elapsedLabel } from '../utils/time.js'
 import { shortId } from '../utils/id.js'
-import { RUN_STATUSES, runArtifactsSchema, type RunStatus, type RunArtifact } from '../domain/records.js'
+import { FINISH_STATUSES, RUN_STATUSES, runArtifactsSchema, type RunStatus, type RunArtifact } from '../domain/records.js'
 import {
   buildTool,
   out,
@@ -266,7 +266,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
     {
       name: 'task_run_finish',
       description:
-        '提交运行结果，把 TaskRun 置为 succeeded / failed / blocked / interrupted / skipped。'
+        '提交运行结果，把 TaskRun 置为 succeeded / failed / blocked / interrupted。已阻塞的运行只允许 failed / interrupted。'
         + 'succeeded 要求全部必需步骤都已 completed；failed 要求先有失败步骤或给出 error；blocked 必须在 summary 中写明等待事项。'
         + '阻断类状态（blocked）不是终态，可用 task_resume 创建新运行继续。',
       parameters: {
@@ -277,7 +277,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
         },
         status: {
           type: 'string',
-          enum: ['succeeded', 'failed', 'blocked', 'interrupted', 'skipped'],
+          enum: [...FINISH_STATUSES],
           description: '终态结果；blocked 表示等待用户处理。',
         },
         summary: { type: 'string', description: '结果摘要（最多 2000 字符）。' },
@@ -294,7 +294,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
       args: z.object({
         runId: z.string().trim().min(4).max(64),
         executionToken: z.string().trim().min(4).max(200).optional(),
-        status: z.enum(['succeeded', 'failed', 'blocked', 'interrupted', 'skipped']),
+        status: z.enum(FINISH_STATUSES),
         summary: z.string().trim().optional(),
         artifacts: runArtifactsSchema.optional(),
         error: errorInput.optional(),
@@ -327,7 +327,7 @@ export function createRunTools(engine: () => TaskEngine): ToolDefinitionLike[] {
           sessionId: String(args.sessionId),
           runId: String(args.runId),
           executionToken: args.executionToken as string | undefined,
-          status: args.status as 'succeeded' | 'failed' | 'blocked' | 'interrupted' | 'skipped',
+          status: args.status as typeof FINISH_STATUSES[number],
           summary: args.summary as string | undefined,
           artifacts: args.artifacts as RunArtifact[] | undefined,
           error: toStepError(args.error as { code?: string; message: string } | undefined),

@@ -103,7 +103,7 @@ export declare class TaskService {
             taskRevision: number;
             taskOwnerSessionId: string;
             sessionId: string;
-            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+            status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
             triggerType: "manual" | "schedule";
             progress: number;
             requiredTotal: number;
@@ -306,7 +306,7 @@ export declare class TaskService {
             taskRevision: number;
             taskOwnerSessionId: string;
             sessionId: string;
-            status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+            status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
             triggerType: "manual" | "schedule";
             progress: number;
             requiredTotal: number;
@@ -395,7 +395,7 @@ export declare class TaskService {
                 taskRevision: number;
                 taskOwnerSessionId: string;
                 sessionId: string;
-                status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+                status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
                 triggerType: "manual" | "schedule";
                 progress: number;
                 requiredTotal: number;
@@ -491,7 +491,7 @@ export declare class TaskService {
                 taskRevision: number;
                 taskOwnerSessionId: string;
                 sessionId: string;
-                status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+                status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
                 triggerType: "manual" | "schedule";
                 progress: number;
                 requiredTotal: number;

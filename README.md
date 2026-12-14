@@ -79,7 +79,7 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 | `task_run` | 立即手动执行 | `taskId`、`manualRunId?`、`defer?` |
 | `task_run_begin` | 认领一次运行（任务 / 排队中的运行 / 投递原文） | `taskId?`、`runId?`、`triggerPayload?`、`scheduleId?`、`occurrenceKey?`、`idempotencyKey?` |
 | `task_step_report` | 上报步骤状态 | `runId`、`stepId`、`action`、`summary?`、`error?` |
-| `task_run_finish` | 提交运行结果 | `runId`、`status`、`summary?`、`error?` |
+| `task_run_finish` | 提交运行结果（succeeded / failed / blocked / interrupted，阻塞后仅 failed / interrupted） | `runId`、`status`、`summary?`、`error?` |
 | `task_run_history` | 分页查询运行历史 | `taskId`、`status?`、`limit?`、`cursor?` |
 | `task_resume` | 恢复失败/中断/阻塞的运行 | `runId`、`confirmation?` |
 | `task_run_heartbeat` | 上报心跳并续租，防止被误判失联 | `runId`、`executionToken?`、`note?` |

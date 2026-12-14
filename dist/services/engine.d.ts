@@ -161,12 +161,12 @@ export declare const domainSchemas: {
         taskOwnerSessionId: import("zod").ZodString;
         sessionId: import("zod").ZodString;
         status: import("zod").ZodEnum<{
-            queued: "queued";
-            running: "running";
-            blocked: "blocked";
             succeeded: "succeeded";
             failed: "failed";
+            blocked: "blocked";
             interrupted: "interrupted";
+            queued: "queued";
+            running: "running";
             skipped: "skipped";
         }>;
         triggerType: import("zod").ZodEnum<{
@@ -291,8 +291,8 @@ export declare const domainSchemas: {
         title: import("zod").ZodString;
         required: import("zod").ZodBoolean;
         status: import("zod").ZodEnum<{
-            running: "running";
             failed: "failed";
+            running: "running";
             skipped: "skipped";
             pending: "pending";
             completed: "completed";

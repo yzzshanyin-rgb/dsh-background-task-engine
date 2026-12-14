@@ -128,7 +128,7 @@ export declare function boardRuns(engine: TaskEngine, sessionId: string, params:
         title: string;
         startedAt: string;
         finishedAt: string | null;
-        status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+        status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
         taskRevision: number;
         triggerType: "manual" | "schedule";
         resumesRunId: string | null;
@@ -145,7 +145,7 @@ export declare function boardAttention(engine: TaskEngine, sessionId: string, li
     taskRevision: number;
     taskOwnerSessionId: string;
     sessionId: string;
-    status: "queued" | "running" | "blocked" | "succeeded" | "failed" | "interrupted" | "skipped";
+    status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
     triggerType: "manual" | "schedule";
     progress: number;
     requiredTotal: number;
