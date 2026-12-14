@@ -24,7 +24,7 @@ import { describeNextRun } from './schedule-adapter.js'
 import type { TaskEngine } from './engine.js'
 import { RUN_STATUSES, livenessDecisions, type LivenessDecision, type RunRecord, type RunStepRecord, type TaskRecord, type TaskStatus } from '../domain/records.js'
 
-import { applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns,
+import { batchStatus, applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns,
   configureBoardSchedule, createBoardTask, editBoardTask } from './board-center.js'
 import type { ListTasksInput } from './task-service.js'
 
@@ -204,6 +204,8 @@ export function registerUiRoutes(
         const { taskId, revision } = await createBoardTask(active, session, body)
         return { taskId, revision }
       }, 640 * 1024) },
+      { path: `${ROUTE_PREFIX}/batch-status`, handler: centerWrite(engine, admitWrite, batchStatus, undefined,
+        body => Array.isArray(body.taskIds) ? Math.max(1, Math.min(50, body.taskIds.length)) : 1) },
       { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch, undefined, body => Array.isArray(body.items) ? Math.max(1, Math.min(50, body.items.length)) : 1) },
       { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
       { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },

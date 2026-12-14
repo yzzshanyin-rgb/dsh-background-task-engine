@@ -535,6 +535,15 @@ window.__ModuleLoader__.load({
     }
 
     /** 统一的请求封装：非 2xx 与 {error} 都抛 Error，调用方只处理一种失败。 */
+    function retrySeconds(response) {
+      var raw = response.headers?.get('retry-after')?.trim() || ''
+      if (/^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))) return Number(raw)
+      if (/^[a-z]{3}, \d\d [a-z]{3} \d{4} \d\d:\d\d:\d\d GMT$/i.test(raw) && Number.isFinite(Date.parse(raw))) {
+        return Math.max(0, Math.ceil((Date.parse(raw) - Date.now()) / 1000))
+      }
+      return 3
+    }
+
     function requestJson(path, params, body, signal) {
       var init = { headers: { accept: 'application/json' }, signal: signal }
       if (body !== undefined) {
@@ -549,12 +558,15 @@ window.__ModuleLoader__.load({
             payload = JSON.parse(text)
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid response')
           } catch (error) {
-            throw new Error('宿主返回了无法读取的响应（' + response.status + '）')
+            throw Object.assign(new Error(tr('无法读取宿主响应','Unreadable host response') + ' (' + response.status + ')'),
+              {status:response.status,retryAfter:retrySeconds(response)})
           }
           if (!response.ok || (payload && payload.error)) {
             var message = payload && payload.error && payload.error.message ? payload.error.message : '请求失败（' + response.status + '）'
             var failure = new Error(message)
             failure.code = payload && payload.error ? payload.error.code : undefined
+            failure.status=response.status
+            failure.retryAfter=retrySeconds(response)
             throw failure
           }
           return payload
@@ -1517,6 +1529,21 @@ window.__ModuleLoader__.load({
           onClick: function () { props.pages[1](pages + 1) } }, tr('加载更多', "Load more")) : null)
     }
 
+    function useBatchState() {
+      var state = {current:React.useRef(null), feedback:React.useState(null), busy:React.useState(false), lock:React.useRef(false),
+        remaining:React.useState(0), alive:React.useRef(true)}
+      React.useEffect(function () {
+        state.alive.current=true
+        return function () {state.alive.current=false}
+      }, [])
+      React.useEffect(function () {
+        if (!state.remaining[0]) return
+        var timer=setTimeout(function () {state.remaining[1](state.remaining[0]-1)},1000)
+        return function () {clearTimeout(timer)}
+      }, [state.remaining[0]])
+      return state
+    }
+
     function TaskList(props) {
       var session = props.session
       var filter = props.filter
@@ -1526,8 +1553,12 @@ window.__ModuleLoader__.load({
       var operation = React.useState('pause')
       var bulkTags = React.useState('')
       var batchConfirm = React.useState(false)
-      var batchFeedback = React.useState(null)
-      var batchBusy = React.useState(false)
+      var batch = props.batch
+      var batchFeedback = batch.feedback
+      var batchBusy = batch.busy
+      batch.current.current=batchFeedback[0]
+      var waiting = batch.remaining[0]
+      var locked = batchBusy[0] || waiting > 0
       var listRef = React.useRef(null)
       var restore = React.useRef(null)
       var loaded = useSnapshot(
@@ -1582,26 +1613,85 @@ window.__ModuleLoader__.load({
 
       function toggle(row) {
         var next = selected[0].filter(function (item) { return item.taskId !== row.taskId })
-        if (next.length === selected[0].length && next.length < 50) next.push({ taskId: row.taskId, expectedRevision: row.revision, title: row.title })
+        if (next.length === selected[0].length && next.length < 50) next.push({ taskId: row.taskId, expectedRevision: row.revision, title: row.title, status:row.status, tags:row.tags || [] })
         selected[1](next)
         batchConfirm[1](false)
       }
 
       function submitBatch() {
-        if (selected[0].length === 0 || batchBusy[0]) return
-        if (operation[0] === 'archive' && !batchConfirm[0]) { batchConfirm[1](true); return }
+        if (locked || batch.lock.current || batch.current.current?.targets.length || !selected[0].length) return
+        var action=operation[0]
+        var tags=action==='set-tags' ? tagsOf(bulkTags[0]) : undefined
+        if ((action==='archive'||tags) && !batchConfirm[0]) {batchConfirm[1](true); return}
+        sendBatch({session:session, action:action, tags:tags, targets:selected[0].slice()},false)
+      }
+
+      async function sendBatch(intent, checking) {
+        if(!batch.alive.current || locked || batch.lock.current || intent.session!==session || (checking && batch.current.current!==intent))return
+        batch.lock.current=true
         batchBusy[1](true)
-        batchFeedback[1](null)
-        requestJson('/batch-action', undefined, { session: session, action: operation[0], items: selected[0],
-          confirmed: batchConfirm[0], tags: operation[0] === 'set-tags' ? tagsOf(bulkTags[0]) : undefined,
-        }).then(function (result) {
-          batchFeedback[1]({ items: result.items.map(function (item) {
-            return { ...item, title: selected[0].find(function (entry) { return entry.taskId === item.taskId })?.title }
-          }) })
-          selected[1]([])
-          batchConfirm[1](false)
-          loaded[1]()
-        }).catch(function (failure) { batchFeedback[1]({ error: failure.message }) }).finally(function () { batchBusy[1](false) })
+        var entries=intent.targets
+        var rows=[]
+        var success=intent.success || []
+        try {
+          var response=await requestJson(checking?'/batch-status':'/batch-action',undefined,checking
+            ? {session:session,taskIds:entries.map(function(t){return t.taskId})}
+            : {session:session,action:intent.action,tags:intent.tags,confirmed:true,
+              items:entries.map(function(t){return {taskId:t.taskId,expectedRevision:t.expectedRevision}})})
+          if(Array.isArray(response.items))rows=response.items
+        } catch(failure){
+          if(failure.status===429 && batch.alive.current)batch.remaining[1](failure.retryAfter)
+        } finally {
+          batch.lock.current=false
+          if(batch.alive.current)batchBusy[1](false)
+        }
+        if(!batch.alive.current)return
+        var unresolved=[]
+        entries.forEach(function(t){
+          var matches=rows.filter(function(r){return r && r.taskId===t.taskId})
+          var reply=matches.length===1 ? matches[0] : null
+          if(!checking && reply?.success===true){success=success.concat(t.title);return}
+          var current=reply?.current
+          var known=checking && current && Number.isInteger(current.revision) && Array.isArray(current.tags)
+            && typeof reply.scheduleReviewRequired==='boolean'
+          var reached=known && (intent.action==='set-tags' ? JSON.stringify(current.tags)===JSON.stringify(intent.tags)
+            : current.status===({pause:'paused',resume:'active',archive:'archived'})[intent.action])
+          var applicable=known && current.status!=='archived' && !reached && !reply.scheduleReviewRequired
+            && (intent.action!=='pause'||current.status==='active') && (intent.action!=='resume'||current.status==='paused')
+          unresolved.push({...t,current:current,verified:Boolean(known),reached:reached,applicable:applicable,
+            reason:checking?t.reason:reply?.success===false?reply.error?.code:null,review:reply?.scheduleReviewRequired})
+        })
+        batchFeedback[1]({...intent,targets:unresolved.concat(intent.others||[]),others:undefined,success:success})
+        if(!checking){selected[1]([]);batchConfirm[1](false);loaded[1]()}
+      }
+
+      function results(intent) {
+        if (!intent) return null
+        var failures=intent.targets
+        var labels={TASK_REVISION_CONFLICT:tr('版本已更新，核对差异','Version changed. Review changes.'),
+          TASK_ALREADY_RUNNING:tr('有活动运行，请先核对','Check the active run first.'),
+          TASK_NOT_FOUND:tr('不可核验','Unavailable'),TASK_SCHEDULE_FAILED:tr('请先核对定时台账','Review schedule history first.')}
+        function snapshot(t){return 'v'+(t.revision??t.expectedRevision)+' · '+labelOf(TASK_STATUS_LABELS,t.status)+' · '+(t.tags||[]).join(', ')}
+        function confirm(item) {
+          if(!item.applicable || batch.current.current!==intent || locked)return
+          var other=failures.filter(function(t){return t!==item})
+          var next={...item,status:item.current.status,tags:item.current.tags,expectedRevision:item.current.revision}
+          sendBatch({...intent, targets:[next], others:other},false)
+        }
+        return h('section',{className:'dbte-form-block','aria-label':tr('批量结果','Bulk results')},
+          h('p',{role:'status'},tr('成功 ','Succeeded ')+intent.success.length+tr(' 项，需处理 ',' · Review ')+failures.length),
+          intent.success.length?h('details',null,h('summary',null,tr('成功项目','Successful tasks')),intent.success.join(', ')):null,
+          waiting?h('p',{role:'status'},tr('请求受限，稍后手动核对 ','Rate limited. Check manually in ')+waiting+'s'):null,
+          failures.map(function(t){
+            return h('div',{key:t.taskId},h('strong',null,t.title),
+              h('p',null,t.review?tr('请先核对定时台账','Review schedule history first.'):t.reached?tr('当前已是目标状态','Currently at target'):
+                t.reason?(labels[t.reason]||tr('操作失败，请核对','Failed. Check current state.')+' '+t.reason):tr('结果未知，请先核对','Outcome unknown. Check first.')),
+              t.current?h('p',null,snapshot(t)+' → '+snapshot(t.current)):null,
+              t.applicable?button((t.reason?tr('确认重试','Confirm retry'):tr('确认另起操作','Confirm new action'))+' · '+intent.action+
+                (intent.tags?' ['+intent.tags.join(', ')+']':''),function(){confirm(t)},{disabled:locked}):null)
+          }),
+          failures.length?button(tr('核对当前状态','Check current status'),function(){sendBatch(intent,true)},{disabled:locked}):null,
+          button(tr('关闭本批结果','Dismiss batch results'),function(){batchFeedback[1](null)},{disabled:locked}))
       }
 
       function taskRow(row) {
@@ -1636,7 +1726,7 @@ window.__ModuleLoader__.load({
         return h('div', { key: row.taskId, className: 'dbte-management-row' }, open,
           h('div', { className: 'dbte-task-actions' },
             row.status !== 'archived' ? h('input', { type: 'checkbox',
-              'aria-label': tr('选择 ','Select ') + row.title,
+              'aria-label': tr('选择 ','Select ') + row.title, disabled:locked || (selected[0].length>=50 && !selected[0].some(function(t){return t.taskId===row.taskId})),
               checked: selected[0].some(function (item) { return item.taskId === row.taskId }),
               onChange: function () { toggle(row) } }) : null,
             row.status !== 'archived' ? button(row.favorite ? tr('取消收藏','Unfavorite') : tr('收藏','Favorite'),
@@ -1700,20 +1790,17 @@ window.__ModuleLoader__.load({
               ['updated', tr('收藏优先、最近更新','Favorites, then updated')], ['created', tr('创建时间','Created')],
               ['last-run', tr('最近运行','Last run')], ['name', tr('名称','Name')], ['next', tr('下次定时','Next occurrence')],
             ], function (value) { setField('sort', value) }))),
-        selected[0].length ? h('section', { className: 'dbte-form-block', 'aria-label': tr('批量管理','Bulk actions') },
+        selected[0].length ? h('fieldset', { disabled:locked, className: 'dbte-form-block', 'aria-label': tr('批量管理','Bulk actions') },
           h('p', null, tr('已选择 ','Selected ') + selected[0].length + '/50'),
           selectField(tr('批量操作','Bulk action'), operation[0], [
             ['pause', tr('暂停','Pause')], ['resume', tr('恢复','Resume')], ['archive', tr('归档','Archive')], ['set-tags', tr('替换标签','Replace tags')],
-          ], function (value) { operation[1](value); batchConfirm[1](false) }),
-          operation[0] === 'set-tags' ? inputField(tr('标签（用逗号分隔）','Tags (comma separated)'), bulkTags[0], bulkTags[1]) : null,
-          batchConfirm[0] ? h('p', null, tr('确认归档选中的任务？历史记录将保留。','Archive the selected tasks? Run history stays available.')) : null,
-          button(batchConfirm[0] ? tr('确认归档','Confirm archive') : tr('执行批量操作','Apply bulk action'), submitBatch, { disabled: batchBusy[0] }),
-          button(tr('清除选择','Clear selection'), function () { selected[1]([]); batchConfirm[1](false) })) : null,
-        batchFeedback[0]?.error ? h('p', { role: 'alert' }, batchFeedback[0].error) : null,
-        batchFeedback[0]?.items ? h('ul', { 'aria-label': tr('批量结果','Bulk results') }, batchFeedback[0].items.map(function (item) {
-          return h('li', { key: item.taskId }, (item.title || item.taskId) + ' · ' +
-            (item.success ? tr('成功','Succeeded') : item.error.message))
-        })) : null,
+          ], function(value){operation[1](value);batchConfirm[1](false)}),
+          operation[0]==='set-tags'?inputField(tr('标签（用逗号分隔）','Tags (comma separated)'),bulkTags[0],function(v){bulkTags[1](v);batchConfirm[1](false)}):null,
+          batchConfirm[0]?h('p',null,operation[0]==='archive'?tr('确认归档选中的任务？历史记录将保留。','Archive selected tasks and retain history?'):
+            tr('确认替换标签？将移除 ','Replace tags? Removing ')+Array.from(new Set(selected[0].flatMap(function(t){return t.tags.filter(function(v){return !tagsOf(bulkTags[0]).includes(v)})}))).join(', ')):null,
+          button(batchConfirm[0]?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:locked || Boolean(batchFeedback[0]?.targets.length)}),
+          button(tr('清除选择','Clear selection'),function(){selected[1]([]);batchConfirm[1](false)})):null,
+        results(batchFeedback[0]),
         error,
         current.pages > 1 && data?.items?.some(function (row) { return activeRun(row.lastRun) })
           ? h('p', { className: 'dbte-meta', role: 'status' },
@@ -2394,6 +2481,7 @@ window.__ModuleLoader__.load({
       var listFilter = React.useState({ status: '', query: '', pages: 1 })
       var scheduleFilter = React.useState({ status: '', query: '', pages: 1, schedule: 'any', sort: 'next' })
       var managementPending = React.useRef(false)
+      var batchState = useBatchState()
       var attentionPages = React.useState(1)
       var revision = React.useState(0)
       var reloadToken = revision[0]
@@ -2636,6 +2724,7 @@ window.__ModuleLoader__.load({
         })
       } else {
         body = h(TaskList, {
+          batch: batchState,
           key: route.view,
           filter: route.view === 'schedules' ? scheduleFilter : listFilter,
           schedulesOnly: route.view === 'schedules',

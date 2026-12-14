@@ -454,6 +454,7 @@ describe('board routes', () => {
       `${ROUTE_PREFIX}/action`,
       `${ROUTE_PREFIX}/attention`,
       `${ROUTE_PREFIX}/batch-action`,
+      `${ROUTE_PREFIX}/batch-status`,
       `${ROUTE_PREFIX}/diagnostics`,
       `${ROUTE_PREFIX}/health-check`,
       `${ROUTE_PREFIX}/notifications`,
@@ -1038,4 +1039,22 @@ it('E03 never reissues an in-flight request at 130 seconds and does not query th
     expect((res.body.items as any[]).filter(x=>x.reason==='schedule_test_review')).toHaveLength(1)
     expect(reads).not.toHaveBeenCalled()
   }finally{delayed.resolve({id:''});vi.useRealTimers();await engine.dispose()}
+})
+
+it('E05 reads only owned batch snapshots with one local lookup per id',async()=>{
+  const schedule=new FakeSchedule()
+  const {engine,routes,taskId}=await build(schedule)
+  try{
+    const read=vi.spyOn(schedule,'view')
+    const query=(taskIds:string[],session=SESSION_A)=>call(routes,'/batch-status',{method:'POST',body:{taskIds,session}})
+    expect((await query([taskId,taskId])).status).toBe(400)
+    const result=await query([taskId,'tsk_missing'])
+    expect(result.body.items).toMatchObject([{taskId,current:{revision:1,status:'active',tags:[]},scheduleReviewRequired:false},
+      {taskId:'tsk_missing',current:null}])
+    expect(JSON.stringify(result.body)).not.toContain('title')
+    expect((await query([taskId],SESSION_B)).body.items).toEqual([{taskId,current:null,scheduleReviewRequired:false}])
+    expect(read).not.toHaveBeenCalled()
+    const conflict=await call(routes,'/batch-action',{method:'POST',body:{session:SESSION_A,action:'pause',items:[{taskId,expectedRevision:9}]}})
+    expect(conflict.body.items).toMatchObject([{taskId,success:false,current:{revision:1},error:{code:'TASK_REVISION_CONFLICT'}}])
+  }finally{await engine.dispose()}
 })

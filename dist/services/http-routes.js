@@ -20,7 +20,7 @@ import { sanitizeMessage, TaskEngineError, toErrorPayload } from '../errors.js';
 import { HEALTH_LABELS, runHealth } from '../domain/state.js';
 import { describeNextRun } from './schedule-adapter.js';
 import { RUN_STATUSES, livenessDecisions } from '../domain/records.js';
-import { applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns, configureBoardSchedule, createBoardTask, editBoardTask } from './board-center.js';
+import { batchStatus, applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns, configureBoardSchedule, createBoardTask, editBoardTask } from './board-center.js';
 export const ROUTE_PREFIX = '/dsh-background-task/api';
 const BOARD_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
 /** Limit bursts across all board routes without persisting client selectors. */
@@ -163,6 +163,7 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
                     const { taskId, revision } = await createBoardTask(active, session, body);
                     return { taskId, revision };
                 }, 640 * 1024) },
+            { path: `${ROUTE_PREFIX}/batch-status`, handler: centerWrite(engine, admitWrite, batchStatus, undefined, body => Array.isArray(body.taskIds) ? Math.max(1, Math.min(50, body.taskIds.length)) : 1) },
             { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch, undefined, body => Array.isArray(body.items) ? Math.max(1, Math.min(50, body.items.length)) : 1) },
             { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
             { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },

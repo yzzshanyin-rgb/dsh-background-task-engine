@@ -81,14 +81,29 @@ export declare function editBoardTask(engine: TaskEngine, sessionId: string, tas
     } | undefined;
     retiredScheduleIds?: string[] | undefined;
 }>;
+export declare function batchStatus(engine: TaskEngine, sessionId: string, body: Record<string, unknown>): Promise<{
+    items: {
+        taskId: string;
+        current: {
+            revision: number;
+            status: "active" | "paused" | "archived";
+            tags: string[];
+        } | null;
+        scheduleReviewRequired: boolean;
+    }[];
+}>;
 export declare function applyBatch(engine: TaskEngine, sessionId: string, value: unknown): Promise<{
     items: ({
         taskId: string;
         success: boolean;
         revision: number;
         status: "active" | "paused" | "archived";
-        error?: undefined;
     } | {
+        current?: {
+            revision: number;
+            status: "active" | "paused" | "archived";
+            tags: string[];
+        } | undefined;
         taskId: string;
         success: boolean;
         error: import("../errors.js").TaskErrorPayload;

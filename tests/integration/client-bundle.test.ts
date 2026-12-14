@@ -523,13 +523,15 @@ describe('configuration card', () => {
  * 显示别人的任务，状态文案错就会让人误以为运行成功。这里把这三件事钉住。
  */
 interface FakeResponse {
+  headers?: { get: (name: string) => string | null }
   ok: boolean
   status: number
   text: () => Promise<string>
 }
 
-function jsonResponse(body: unknown, status = 200): FakeResponse {
+function jsonResponse(body: unknown, status = 200, headers: Record<string,string> = {}): FakeResponse {
   return {
+    headers:{get:name=>headers[name.toLowerCase()]??null},
     ok: status >= 200 && status < 300,
     status,
     text: () => Promise.resolve(JSON.stringify(body)),
@@ -1483,5 +1485,73 @@ describe('audit UI and session priority regressions', () => {
       action: 'update-task',
       steps: [{ stepId: 'stp_1', retryPolicy: 'safe_retry' }],
     }])
+  })
+})
+
+describe('E05/E06 board operations',()=>{
+  function setup(fetchImpl:(url:string,init?:any)=>Promise<unknown>){
+    const harness=mountClient(createForm(DEFAULTS),[ROW_ID],{session:'sess_alpha_0001',fetchImpl})
+    const {Component}=registrationsFor(harness,'conversation.composer.dock')[0]!
+    const render=async()=>{
+      if(!vi.isFakeTimers())return settle(harness,Component,{})
+      harness.render(Component,{})
+      await vi.advanceTimersByTimeAsync(0)
+      return harness.render(Component,{})
+    }
+    const button=(tree:TreeNode|null,name:string)=>findAll(tree,n=>n.type==='button'&&textOf(n).startsWith(name))[0]!.props as any
+    const select=async(i:number)=>{(findAll(await render(),n=>n.props.type==='checkbox')[i]!.props.onChange as Function)()}
+    return {render,button,select}
+  }
+
+  it('isolates two unresolved rows and only sends newly confirmed revisions',async()=>{
+    const rows=Array.from({length:20},(_,i)=>({...BOARD_FIXTURE.items[0],taskId:'tsk_'+i,title:'sample '+i}))
+    const writes:any[]=[], checks:any[]=[]
+    const {render,select,button}=setup(async(url,init)=>{
+      if(url.endsWith('/batch-action')){
+        const body=JSON.parse(init.body)
+        writes.push(body)
+        return jsonResponse({items:body.items.map(({taskId}:any,i:number)=>i<18?{taskId,success:true}:
+          {taskId,success:false,error:{code:i===18?'TASK_REVISION_CONFLICT':'TASK_ALREADY_RUNNING'}})})
+      }
+      if(url.endsWith('/batch-status')){
+        const ids=JSON.parse(init.body).taskIds
+        checks.push(ids)
+        return jsonResponse({items:ids.map((taskId:string)=>({taskId,current:{revision:3,status:'active',tags:[]},scheduleReviewRequired:false}))})
+      }
+      return jsonResponse({items:rows})
+    })
+    toggleBoard(await render(),true)
+    for(let i=0;i<20;i++)await select(i)
+    const click=button(await render(),'执行批量操作').onClick
+    click();click()
+    expect(textOf(await render())).toContain('成功 18 项，需处理 2')
+    button(await render(),'核对当前状态').onClick()
+    button(await render(),'确认重试').onClick()
+    await render()
+    expect(checks).toEqual([['tsk_18','tsk_19']])
+    expect(writes).toHaveLength(2)
+    expect(writes[1].items).toEqual([{taskId:'tsk_18',expectedRevision:3}])
+  })
+
+  it('retains unknown rows on a malformed 429 and never retries on timeout',async()=>{
+    vi.useFakeTimers()
+    try{
+      let posts=0
+      const {render,select,button}=setup(async url=>{
+        if(url.endsWith('/batch-action')){
+          posts++
+          return {...jsonResponse({},429,{'retry-after':'invalid'}),text:async()=>'<error>'}
+        }
+        return jsonResponse(BOARD_FIXTURE)
+      })
+      toggleBoard(await render(),true)
+      await select(0)
+      button(await render(),'执行批量操作').onClick()
+      expect(textOf(await render())).toContain('结果未知')
+      expect(button(await render(),'核对当前状态').disabled).toBe(true)
+      for(let i=0;i<3;i++){await vi.advanceTimersByTimeAsync(1000);await render()}
+      expect(button(await render(),'核对当前状态').disabled).toBe(false)
+      expect(posts).toBe(1)
+    }finally{vi.useRealTimers()}
   })
 })

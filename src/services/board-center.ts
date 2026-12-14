@@ -66,6 +66,22 @@ export async function editBoardTask(engine: TaskEngine, sessionId: string, taskI
   return engine.taskService.update({ sessionId, taskId, ...input(update, body), source: 'board' })
 }
 
+function visibleSnapshot(engine:TaskEngine, sessionId:string, taskId:string) {
+  const task=engine.repository.getTask(taskId)
+  return task?.ownerSessionId===sessionId ? {revision:task.revision,status:task.status,tags:task.tags??[]} : null
+}
+
+export async function batchStatus(engine:TaskEngine,sessionId:string,body:Record<string,unknown>) {
+  const ids=input(z.array(id).min(1).max(50),body.taskIds)
+  if(new Set(ids).size!==ids.length)throw new TaskEngineError('TASK_INVALID_ARGUMENTS','任务 ID 重复。')
+  const pending=new Set(engine.repository.listScheduleOps().filter(op=>op.ownerSessionId===sessionId
+    && !['succeeded','failed'].includes(op.status) && !op.reconciledAt).map(op=>op.taskId))
+  return {items:ids.map(taskId=>{
+    const current=visibleSnapshot(engine,sessionId,taskId)
+    return {taskId,current,scheduleReviewRequired:!!current && pending.has(taskId)}
+  })}
+}
+
 export async function applyBatch(engine: TaskEngine, sessionId: string, value: unknown) {
   const request = input(batch, value)
   if (new Set(request.items.map(item => item.taskId)).size !== request.items.length) {
@@ -75,6 +91,7 @@ export async function applyBatch(engine: TaskEngine, sessionId: string, value: u
     throw new TaskEngineError('TASK_PERMISSION_DENIED', '请确认归档选中的任务。')
   }
   const batchTags = request.action === 'set-tags' ? input(tags, request.tags) : undefined
+  if (batchTags && !batchTags.some(tag=>tag.trim()) && !request.confirmed) throw new TaskEngineError('TASK_PERMISSION_DENIED','请确认清空标签。')
   const items = []
   for (const item of request.items) {
     try {
@@ -85,7 +102,9 @@ export async function applyBatch(engine: TaskEngine, sessionId: string, value: u
           expectedStatus: request.action === 'pause' ? 'active' : request.action === 'resume' ? 'paused' : undefined })
       items.push({ taskId: task.taskId, success: true, revision: task.revision, status: task.status })
     } catch (error) {
-      items.push({ taskId: item.taskId, success: false, error: toErrorPayload(error) })
+      const payload = toErrorPayload(error)
+      const current = payload.code==='TASK_REVISION_CONFLICT' ? visibleSnapshot(engine,sessionId,item.taskId) : null
+      items.push({taskId:item.taskId,success:false,error:payload,...(current?{current}:{})})
     }
   }
   return { items }
