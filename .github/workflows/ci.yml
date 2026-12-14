@@ -11,7 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+          # An implicit tag checkout can replace its annotation with the event commit.
+          ref: ${{ github.ref_type == 'tag' && github.ref || github.sha }}
+          fetch-depth: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && '0' || '1' }}
+          persist-credentials: false
+      - name: Check the tag still resolves to the event commit
+        if: github.ref_type == 'tag'
+        run: test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.13.0'
@@ -34,3 +40,15 @@ jobs:
           include-hidden-files: true
       - run: npm run build
       - run: test -z "$(git status --porcelain -- dist)"
+      - name: Recheck the annotated release tag from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          ref="refs/tags/$tag"
+          if git show-ref --verify --quiet "$ref"; then
+            git merge-base --is-ancestor "$ref" HEAD
+            git switch --detach "$ref"
+            node scripts/verify-release-meta.mjs "$tag"
+          else
+            node -e 'if (require("./release-evidence/" + process.argv[1] + "/release.json").status !== "candidate") throw Error("Published tag missing")' "$tag"
+          fi
