@@ -1326,3 +1326,162 @@ it('discards a late response from the previous conversation', async () => {
   expect(result).toContain('新会话任务')
   expect(result).not.toContain('每周巡检')
 })
+
+describe('audit UI and session priority regressions', () => {
+  function buttonNamed(tree: TreeNode | null, label: string) {
+    return findAll(tree, node => node.type === 'button' && textOf(node) === label)[0]!
+  }
+
+  it('prefers the live host-detected session over stale localStorage and clears manual override on host switch', async () => {
+    const urls: string[] = []
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_stale_0001',
+      fetchImpl: async (url) => {
+        urls.push(url)
+        return jsonResponse(BOARD_FIXTURE)
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const liveA = { sessionId: 'sess_live_0002' }
+    toggleBoard(await settle(harness, Component, liveA), true)
+    const opened = await settle(harness, Component, liveA)
+    expect(urls.at(-1)).toContain('session=sess_live_0002')
+    expect(urls.some(url => url.includes('sess_stale_0001'))).toBe(false)
+    expect(buttonNamed(opened, '清除手动会话')).toBeUndefined()
+
+    // Manual switch temporarily overrides the detected session until cleared or host switches.
+    ;(buttonNamed(opened, '切换会话').props.onClick as () => void)()
+    const prompt = await settle(harness, Component, liveA)
+    const input = findAll(prompt, node => node.type === 'input' && node.props['aria-label'] === '会话 ID')[0]!
+    ;(input.props.onChange as (event: unknown) => void)({ target: { value: 'sess_manual_0003' } })
+    ;(buttonNamed(await settle(harness, Component, liveA), '使用').props.onClick as () => void)()
+    const overridden = await settle(harness, Component, liveA)
+    expect(urls.at(-1)).toContain('session=sess_manual_0003')
+    expect(buttonNamed(overridden, '清除手动会话')).toBeDefined()
+
+    // Host switching to another conversation clears the previous manual override.
+    const liveB = { sessionId: 'sess_live_0004' }
+    await settle(harness, Component, liveB)
+    expect(urls.at(-1)).toContain('session=sess_live_0004')
+  })
+
+  it('offers direct navigation to an existing successor recovery run in RecoveryPlan', async () => {
+    const urls: string[] = []
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: async (url) => {
+        urls.push(url)
+        if (url.includes('/task?')) {
+          return jsonResponse({
+            task: { taskId: 'tsk_alpha', title: '恢复导航测试', status: 'active', revision: 1, steps: [] },
+            schedule: null,
+            runs: [{ runId: 'run_old', taskId: 'tsk_alpha', status: 'failed', progress: 0, requiredCompleted: 0, requiredTotal: 1, startedAt: '2026-12-14T00:00:00.000Z', health: 'failed' }],
+          })
+        }
+        if (url.includes('runId=run_old')) {
+          return jsonResponse({
+            run: { runId: 'run_old', taskId: 'tsk_alpha', status: 'failed', progress: 0, requiredCompleted: 0, requiredTotal: 1, triggerType: 'manual', health: 'failed', resumable: false },
+            steps: [],
+            resumePreview: {
+              canResume: false,
+              reason: '已有后续恢复运行，请查看该运行，勿重复执行。',
+              recoveryRunId: 'run_successor_01',
+              taskRevision: 1,
+              sourceRunId: 'run_old',
+              needsConfirmation: false,
+              carriedSteps: [],
+              pendingSteps: [{ stepId: 'stp_1', order: 1, title: '步骤一', status: 'failed' }],
+              riskyStepIds: [],
+              previewVersion: 'a'.repeat(64),
+            },
+          })
+        }
+        if (url.includes('runId=run_successor_01')) {
+          return jsonResponse({
+            run: { runId: 'run_successor_01', taskId: 'tsk_alpha', status: 'running', progress: 50, requiredCompleted: 1, requiredTotal: 2, triggerType: 'manual', health: 'normal' },
+            steps: [],
+          })
+        }
+        return jsonResponse(BOARD_FIXTURE)
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    toggleBoard(await settle(harness, Component, {}), true)
+    ;(findAll(await settle(harness, Component, {}), node => node.props['data-task-id'] === 'tsk_alpha')[0]!.props.onClick as () => void)()
+    const detail = await settle(harness, Component, {})
+    ;(findAll(detail, node => node.type === 'button' && textOf(node).includes('run_old'))[0]!.props.onClick as () => void)()
+    ;(buttonNamed(await settle(harness, Component, {}), '查看恢复计划').props.onClick as () => void)()
+    const plan = await settle(harness, Component, {})
+    const jump = buttonNamed(plan, '查看已有恢复运行')
+    expect(jump).toBeDefined()
+    ;(jump.props.onClick as () => void)()
+    const openedSuccessor = await settle(harness, Component, {})
+    expect(urls.at(-1)).toContain('runId=run_successor_01')
+    expect(textOf(openedSuccessor)).toContain('run_successor_01')
+  })
+
+  it('shows multi-page auto-refresh notice, edits step retryPolicy, and copies stale schedule drafts', async () => {
+    const posts: Array<Record<string, unknown>> = []
+    const clipboard: string[] = []
+    const runningRow = {
+      ...BOARD_FIXTURE.items[0]!,
+      lastRun: { ...BOARD_FIXTURE.items[0]!.lastRun, status: 'running', health: 'normal' },
+    }
+    const task = {
+      taskId: 'tsk_alpha', title: '策略与草稿测试', revision: 1, status: 'active',
+      steps: [{ stepId: 'stp_1', title: '步骤一', required: true, instruction: '执行检查', retryPolicy: 'manual_only' }],
+    }
+    const schedule = { scheduleId: 'sched_01', state: 'active', timing: { kind: 'every', every_seconds: 600 }, nextRunAt: '2026-12-15T00:00:00Z' }
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      clipboard: async (text) => { clipboard.push(text) },
+      fetchImpl: async (url, init) => {
+        if (url.includes('cursor=p2')) return jsonResponse({ items: [{ ...runningRow, taskId: 'tsk_beta', title: '第二页运行中' }], nextCursor: null })
+        if (url.includes('/tasks?')) return jsonResponse({ items: [runningRow], nextCursor: 'p2' })
+        if (url.includes('/task-edit?')) return jsonResponse({ task, stepLimit: 10 })
+        if (url.includes('/task?')) return jsonResponse({ task, schedule, scheduleAvailable: true, runs: [] })
+        if (url.endsWith('/action')) {
+          posts.push(JSON.parse((init as { body: string }).body))
+          task.revision += 1
+          return jsonResponse({ taskId: task.taskId, revision: task.revision })
+        }
+        return jsonResponse(BOARD_FIXTURE)
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    ;(buttonNamed(await render(), '加载更多').props.onClick as () => void)()
+    const multiPage = await render()
+    expect(textOf(multiPage)).toContain('已加载多页，自动刷新已暂停')
+
+    // Open task detail, make schedule dirty & stale, then copy schedule draft.
+    ;(findAll(multiPage, node => node.props['data-task-id'] === 'tsk_alpha')[0]!.props.onClick as () => void)()
+    const detail = await render()
+    const everyInput = findAll(detail, node => node.props.value === '600')[0]!
+    ;(everyInput.props.onChange as (event: unknown) => void)({ target: { value: '780' } })
+    await render()
+    schedule.timing.every_seconds = 900
+    task.revision += 1
+    harness.focus()
+    const stale = await render()
+    ;(buttonNamed(stale, '复制定时草稿').props.onClick as () => void)()
+    await render()
+    expect(clipboard.at(-1)).toContain('780')
+
+    // Open task edit form and change step retryPolicy from manual_only to safe_retry.
+    ;(buttonNamed(stale, '放弃定时修改').props.onClick as () => void)()
+    ;(buttonNamed(await render(), '编辑').props.onClick as () => void)()
+    const formTree = await render()
+    const policySelect = findAll(formTree, node => node.type === 'select' && node.props.value === 'manual_only')[0]!
+    ;(policySelect.props.onChange as (event: unknown) => void)({ target: { value: 'safe_retry' } })
+    const updatedForm = await render()
+    const form = findAll(updatedForm, node => node.type === 'form')[0]!
+    await (form.props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault() {} })
+    await render()
+    expect(posts).toMatchObject([{
+      action: 'update-task',
+      steps: [{ stepId: 'stp_1', retryPolicy: 'safe_retry' }],
+    }])
+  })
+})

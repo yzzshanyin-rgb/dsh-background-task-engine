@@ -958,6 +958,7 @@ window.__ModuleLoader__.load({
           busy: props.busy,
           onBack: function () { reviewing[1](false) },
           onSubmit: props.onResumeRun,
+          onOpenRun: props.onOpenRun,
         }))
       }
 
@@ -1474,6 +1475,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbte-head' }, h('h4', null, '待处理运行' + (data ? '（' + data.total + '）' : '')),
           h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, tr('刷新', "Refresh"))),
         readError(snapshot, loaded[1]),
+        pages > 1 && data?.hasActiveRuns ? h('p', { className: 'dbte-meta', role: 'status' },
+          tr('已加载多页，自动刷新已暂停；点击「刷新」更新已加载页面。',
+            'Multiple pages loaded; auto-refresh is paused. Click Refresh to update loaded pages.')) : null,
         data ? data.items.length ? h('ul', { className: 'dbte-steps' }, data.items.map(function (item) {
           return h('li', { key: item.itemId ?? item.runId }, h('div', null,
             h('strong', null, item.title), ' · ' + reason[item.reason] + ' · ', timeView(item.enteredAt),
@@ -1686,6 +1690,10 @@ window.__ModuleLoader__.load({
             (item.success ? tr('成功','Succeeded') : item.error.message))
         })) : null,
         error,
+        current.pages > 1 && data?.items?.some(function (row) { return activeRun(row.lastRun) })
+          ? h('p', { className: 'dbte-meta', role: 'status' },
+            tr('已加载多页，自动刷新已暂停；点击「刷新」更新已加载页面。',
+              'Multiple pages loaded; auto-refresh is paused. Click Refresh to update loaded pages.')) : null,
         h('div', { role: 'status' }, announcement),
         rows,
         data?.nextCursor ? h('button', {
@@ -1703,7 +1711,9 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         null,
-        h('div', { className: 'dbte-list-message' }, '无法自动识别当前会话。请粘贴会话 ID 后继续。'),
+        h('div', { className: 'dbte-list-message' }, props.switching
+          ? tr('输入要切换的会话 ID：', 'Enter a session ID to switch to:')
+          : tr('无法自动识别当前会话。请粘贴会话 ID 后继续。', 'Could not detect the current session. Paste a session ID to continue.')),
         h(
           'div',
           { className: 'dbte-session-form' },
@@ -1781,11 +1791,16 @@ window.__ModuleLoader__.load({
           h('input', { type: 'checkbox', checked: confirmed[0], disabled: props.busy,
             onChange: function (event) { confirmed[1](event.target.checked) } }),
           '我已核对可能重复执行的步骤') : null,
-        h('div', null, h('button', {
-          type: 'button', className: 'dbte-btn',
-          disabled: props.busy || (!plan.canResume && !previousRequest) || (plan.needsConfirmation && !confirmed[0]),
-          onClick: function () { props.onSubmit(run, plan, confirmed[0]) },
-        }, tr('创建恢复运行', "Queue recovery"))))
+        h('div', { className: 'dbte-head' },
+          plan.recoveryRunId && props.onOpenRun ? h('button', {
+            type: 'button', className: 'dbte-btn', disabled: props.busy,
+            onClick: function () { props.onOpenRun(plan.recoveryRunId) },
+          }, tr('查看已有恢复运行', 'View existing recovery run')) : null,
+          h('button', {
+            type: 'button', className: 'dbte-btn',
+            disabled: props.busy || (!plan.canResume && !previousRequest) || (plan.needsConfirmation && !confirmed[0]),
+            onClick: function () { props.onSubmit(run, plan, confirmed[0]) },
+          }, tr('创建恢复运行', "Queue recovery"))))
     }
 
     function NotificationsView(props) {
@@ -2026,7 +2041,8 @@ window.__ModuleLoader__.load({
         var fields = { title: value.title, description: value.description, tags: tags,
           steps: value.steps.map(function (step) {
             return { stepId: step.stepId, title: step.title, instruction: step.instruction,
-              completionCriteria: step.completionCriteria ?? '', required: step.required !== false }
+              completionCriteria: step.completionCriteria ?? '', required: step.required !== false,
+              ...(step.retryPolicy ? { retryPolicy: step.retryPolicy } : {}) }
           }) }
         var key = JSON.stringify(fields)
         if (request.current?.key !== key) request.current = { key: key, id: newRecoveryRequestId() }
@@ -2098,6 +2114,11 @@ window.__ModuleLoader__.load({
                 function (next) { changeStep(index, 'completionCriteria', next) }, { maxLength: Math.max(2000, step.completionCriteria?.length ?? 0) }),
               field(tr('必需','Required'), h('input', { type: 'checkbox', checked: step.required !== false,
                 onChange: function (event) { changeStep(index, 'required', event.target.checked) } })),
+              selectField(tr('恢复策略','Retry policy'), step.retryPolicy ?? 'verify_before_retry', [
+                ['verify_before_retry', tr('重试前核对（默认）','Verify before retry (default)')],
+                ['safe_retry', tr('可安全重试（safe_retry）','Safe to retry (safe_retry)')],
+                ['manual_only', tr('仅人工处理（manual_only）','Manual only (manual_only)')],
+              ], function (next) { changeStep(index, 'retryPolicy', next) }),
               h('div', { className: 'dbte-head' },
                 button(tr('上移','Move up'), function () { move(index, -1) }, { disabled: index === 0, 'aria-label': prefix + ' ' + tr('上移','Move up') }),
                 button(tr('下移','Move down'), function () { move(index, 1) },
@@ -2187,6 +2208,12 @@ window.__ModuleLoader__.load({
         !props.available ? h('p', null, tr('宿主未提供定时服务，仍可手动执行。','The host has no Schedule service. Manual runs are available.')) : null,
         stale || archived ? h('p', { role: 'alert' }, tr('任务或定时已变更，草稿已保留。请核对最新计划后再编辑。',
           'The task or schedule changed. Your draft is preserved. Review the latest schedule before editing again.')) : null,
+        (stale || archived) && dirty ? h(CopyPrompt, {
+          text: JSON.stringify(timingValue(value) ?? value, null, 2),
+          label: tr('复制定时草稿', 'Copy schedule draft'),
+          manualLabel: tr('手动复制定时草稿', 'Copy schedule draft manually'),
+          copied: tr('已复制定时草稿。', 'Schedule draft copied.'),
+        }) : null,
         props.available || dirty ? h('form', { className: 'dbte-form', onSubmit: function (event) {
             event.preventDefault(); submit(schedule ? 'update' : 'create')
           } },
@@ -2632,11 +2659,13 @@ window.__ModuleLoader__.load({
       var open = React.useState(false)
       var isOpen = open[0]
       var setOpen = open[1]
-      var session = React.useState(function () { var saved = storedSession(); return validSessionId(saved) ? saved : '' })
+      var savedSession = React.useState(function () { var saved = storedSession(); return validSessionId(saved) ? saved : '' })
+      var override = React.useState(null)
       var picking = React.useState(false)
       var detected = detectSessionId(props)
-      var sessionId = session[0] || detected
-      var setSessionId = session[1]
+      var activeOverride = override[0] && override[0].forDetected === detected ? override[0].value : ''
+      var sessionId = activeOverride || detected || savedSession[0]
+      var hasManualSession = Boolean(activeOverride || (!detected && savedSession[0]))
 
       React.useEffect(function () {
         var panel = panelRef.current
@@ -2682,8 +2711,19 @@ window.__ModuleLoader__.load({
       }
 
       function adopt(value) {
-        rememberSession(value)
-        setSessionId(value)
+        if (value === '') {
+          override[1](null)
+          if (!detected) {
+            rememberSession('')
+            savedSession[1]('')
+          }
+        } else if (detected) {
+          override[1](value === detected ? null : { forDetected: detected, value: value })
+        } else {
+          rememberSession(value)
+          savedSession[1](value)
+          override[1](null)
+        }
         picking[1](false)
       }
 
@@ -2697,7 +2737,7 @@ window.__ModuleLoader__.load({
       var content = null
       if (isOpen) {
         content = picking[0] || sessionId === ''
-          ? h(SessionPrompt, { onSession: adopt })
+          ? h(SessionPrompt, { onSession: adopt, switching: Boolean(sessionId) })
           : h(BoardPanel, { key: sessionId, session: sessionId, dirty: dirty[0], setDirty: dirty[1] })
       }
 
@@ -2738,7 +2778,7 @@ window.__ModuleLoader__.load({
                   h('h2', null, tr('任务管理中心','Task center')),
                   sessionId ? button(picking[0] ? tr('取消切换','Cancel switch') : tr('切换会话','Switch session'),
                     function () { changeSession() }) : null,
-                  session[0] ? button(tr('清除手动会话','Clear manual session'), function () { changeSession('') }) : null,
+                  hasManualSession ? button(tr('清除手动会话','Clear manual session'), function () { changeSession('') }) : null,
                   h(
                     'button',
                     {

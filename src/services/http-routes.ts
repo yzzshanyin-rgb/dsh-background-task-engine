@@ -43,14 +43,22 @@ function createWriteAdmission(): WriteAdmission {
   const capacity = 30
   const maxSessions = 512
   const globalCapacity = 100
+  const sessionRefillMs = 100
+  const globalRefillMs = 50
   let global = { tokens: globalCapacity, at: performance.now() }
   return (session, cost = 1) => {
     const now = performance.now()
     const previous = sessions.get(session)
-    const tokens = previous ? Math.min(capacity, previous.tokens + (now - previous.at) / 100) : capacity
-    const globalTokens = Math.min(globalCapacity, global.tokens + (now - global.at) / 50)
-    if (tokens < Math.min(cost, capacity) || globalTokens < cost) {
-      throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。')
+    const tokens = previous ? Math.min(capacity, previous.tokens + (now - previous.at) / sessionRefillMs) : capacity
+    const globalTokens = Math.min(globalCapacity, global.tokens + (now - global.at) / globalRefillMs)
+    const requiredSession = Math.min(cost, capacity)
+    if (tokens < requiredSession || globalTokens < cost) {
+      const sessionWaitMs = Math.max(0, (requiredSession - tokens) * sessionRefillMs)
+      const globalWaitMs = Math.max(0, (cost - globalTokens) * globalRefillMs)
+      const retryAfterSeconds = Math.max(1, Math.ceil(Math.max(sessionWaitMs, globalWaitMs) / 1000))
+      throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。', {
+        details: { retryAfterSeconds },
+      })
     }
     if (!previous && sessions.size >= maxSessions) sessions.delete(sessions.keys().next().value!)
     sessions.delete(session)
@@ -430,7 +438,11 @@ function taskRoute(engine: () => TaskEngine) {
           createdAt: op.createdAt,
           updatedAt: op.updatedAt,
         })),
-        runs: runs.slice(0, 20).map((run) => summarizeRun(active, run, now)),
+        runs: runs.slice(0, 20).map((run) => {
+          const summary = summarizeRun(active, run, now)
+          if (!summary.resumable) return summary
+          return { ...summary, resumable: active.runService.recoveryPreview(session, run.runId)?.canResume === true }
+        }),
       }
     })
   }
@@ -834,7 +846,12 @@ async function handle(res: any, work: () => Promise<unknown>): Promise<void> {
       : ['TASK_REVISION_CONFLICT', 'TASK_ALREADY_RUNNING', 'TASK_REQUEST_CONFLICT', 'TASK_LIVENESS_CHANGED'].includes(payload.code) ? 409
       : ['TASK_STORAGE_ERROR', 'TASK_INTERNAL_ERROR'].includes(payload.code) ? 500
       : payload.code === 'TASK_SCHEDULE_UNAVAILABLE' ? 503 : 400
-    if (status === 429) res.setHeader?.('retry-after', '1')
+    if (status === 429) {
+      const retryAfter = error instanceof TaskEngineError && typeof error.details?.retryAfterSeconds === 'number'
+        ? Math.max(1, Math.ceil(error.details.retryAfterSeconds))
+        : 1
+      res.setHeader?.('retry-after', String(retryAfter))
+    }
     writeJson(res, status, { success: false, error: payload })
   }
 }

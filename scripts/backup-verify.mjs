@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { link, lstat, mkdtemp, open, readFile, rename, rmdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { DOMAIN_NAME, SCHEMA_VERSION, TABLES, idempotencyKeyOf, stepKey } from '../dist/domain/records.js'
 import { createDomainSpec, verifyIntegrity } from '../dist/storage/spec.js'
@@ -123,6 +124,24 @@ function required(value, name) {
   return value
 }
 
+const UNSUPPORTED_DIR_SYNC_CODES = new Set(['EINVAL', 'EROFS', 'EBADF', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EISDIR'])
+
+export async function syncDirectoryBestEffort(dir, openFn = open, warn = console.error) {
+  let handle
+  try {
+    handle = await openFn(dir, 'r')
+    await handle.sync()
+  } catch (error) {
+    if (error && typeof error === 'object' && UNSUPPORTED_DIR_SYNC_CODES.has(error.code)) {
+      warn(`warning: directory fsync unsupported for ${dir} (${error.code}); restore already completed`)
+      return
+    }
+    throw error
+  } finally {
+    await handle?.close()
+  }
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -205,8 +224,7 @@ async function main() {
       installed = true
       if (process.platform !== 'win32') {
         for (const dir of [staging, dirname(storage)]) {
-          const handle = await open(dir, 'r')
-          try { await handle.sync() } finally { await handle.close() }
+          await syncDirectoryBestEffort(dir)
         }
       }
       return { applied: true, ...preview, rollbackFile: current ? rollback : null }
@@ -224,9 +242,11 @@ async function main() {
   }
 }
 
-try {
-  console.log(JSON.stringify(await main(), null, 2))
-} catch (error) {
-  console.error(error.message)
-  process.exitCode = 1
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    console.log(JSON.stringify(await main(), null, 2))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
 }

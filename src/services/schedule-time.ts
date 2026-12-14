@@ -164,7 +164,7 @@ export function buildWallClockRrule(
 
 /** Human description of when a daily/weekly rule next fires, in its own zone. */
 export function describeNextOccurrence(timeZone: string, rrule: string, now: Date = new Date()): string | undefined {
-  const match = /^DTSTART(?:;TZID=([^:\r\n]+))?:(\d{8}T\d{6})(Z)?\r?$/m.exec(rrule);
+  const match = /^DTSTART(?:;TZID=([^:\r\n]+))?:(\d{8}T\d{6})(Z)?\r?$/im.exec(rrule);
   if (!match || (match[1] && match[3])) return undefined;
   const zone = match[3] ? 'UTC' : match[1] ?? timeZone;
   if (!isValidTimeZone(zone)) return undefined;
@@ -179,12 +179,13 @@ export function describeNextOccurrence(timeZone: string, rrule: string, now: Dat
   if (anchor.getUTCFullYear() !== year || anchor.getUTCMonth() !== month - 1 || anchor.getUTCDate() !== day
     || hour > 23 || minute > 59 || second > 59) return undefined;
 
-  const rule = /^RRULE:(.+)$/m.exec(rrule)?.[1]?.trim();
+  const rule = /^RRULE:(.+)$/im.exec(rrule)?.[1]?.trim().toUpperCase();
   if (!rule) return undefined;
   const fields = new Map(rule.split(';').map(part => part.split('=', 2) as [string, string]));
   const weekly = fields.get('FREQ') === 'WEEKLY';
   if (!weekly && fields.get('FREQ') !== 'DAILY') return undefined;
-  if ([...fields.keys()].some(key => !['FREQ', 'INTERVAL', 'BYDAY'].includes(key))) return undefined;
+  if ([...fields.keys()].some(key => !['FREQ', 'INTERVAL', 'BYDAY', 'WKST'].includes(key))) return undefined;
+  if (fields.has('WKST') && fields.get('WKST') !== 'MO') return undefined;
   const interval = Number(fields.get('INTERVAL') ?? 1);
   if (!Number.isSafeInteger(interval) || interval < 1 || interval > 366) return undefined;
   const byDay = fields.get('BYDAY');
@@ -203,7 +204,7 @@ export function describeNextOccurrence(timeZone: string, rrule: string, now: Dat
       const date = new Date(base + step * period + offset * DAY_MS);
       if (date < anchor) continue;
       const instant = occurrence(zone, calendarTime(date, hour, minute, second));
-      if (instant && instant >= now) {
+      if (instant && instant > now) {
         return `${instant.toISOString()}（${zone} 当地时间 ${pad(hour)}:${pad(minute)}）`;
       }
     }

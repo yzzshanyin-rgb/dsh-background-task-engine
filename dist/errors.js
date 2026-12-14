@@ -54,6 +54,61 @@ export class TaskEngineError extends Error {
             this.details = options.details;
     }
 }
+const PROSE_AFTER_PATH = /^(?:to|from|into|after|before|when|while|with|without|at|in|on|by|for|of|and|or|as|is|was|are|were|not|no|see|via|per|vs|failed|error|attempt|read|write|copy|move|delete|open|close|during|because|instead|expected|got|found|missing|cannot|could|unable)\b/i;
+const FILE_EXT = /\.[A-Za-z]{2,6}$/;
+/**
+ * Redact bare absolute paths while allowing spaces inside directory names
+ * (e.g. `Application Support/`), without swallowing prose up to later slashes
+ * (`1/3`) or subsequent paths (`to /tmp/b.json`).
+ */
+function redactBarePaths(text) {
+    const rootPattern = /\/(?:Users|home|Applications|private|var|opt|usr|tmp|srv|root|System|nix|mnt|etc|run|Volumes)\/|\b[A-Za-z]:\\/g;
+    const isStop = (ch) => /\s|["'`<>|:(),;!?]/.test(ch);
+    let out = '';
+    let cursor = 0;
+    let match;
+    while ((match = rootPattern.exec(text)) !== null) {
+        const start = match.index;
+        if (start < cursor)
+            continue;
+        const sep = match[0].endsWith('\\') ? '\\' : '/';
+        let end = start + match[0].length;
+        while (end < text.length) {
+            let segmentStart = end;
+            while (end < text.length && !isStop(text[end])) {
+                if (text[end] === sep)
+                    segmentStart = end + 1;
+                end += 1;
+            }
+            if (text[end] !== ' ')
+                break;
+            const prevWord = text.slice(segmentStart, end);
+            if (FILE_EXT.test(prevWord))
+                break;
+            const nextSep = text.indexOf(sep, end + 1);
+            if (nextSep === -1)
+                break;
+            const bridge = text.slice(end + 1, nextSep);
+            if (bridge.length === 0
+                || bridge.length > 64
+                || /\s$/.test(bridge)
+                || /["'`<>|:(),;!?=\\/]/.test(bridge)
+                || bridge.split(' ').length > 3
+                || PROSE_AFTER_PATH.test(bridge))
+                break;
+            const tailAfterSep = text.slice(nextSep + 1);
+            if (/^\d+$/.test(bridge.split(' ').at(-1) ?? '') && /^\d+(?=$|[\s.,;!?)\]])/.test(tailAfterSep))
+                break;
+            if (nextSep + 1 < text.length && /\s/.test(text[nextSep + 1]))
+                break;
+            end = nextSep + 1;
+        }
+        out += text.slice(cursor, start) + '<path>';
+        cursor = end;
+        rootPattern.lastIndex = end;
+    }
+    return out + text.slice(cursor);
+}
 /**
  * Remove host paths, stack frames and credentials from any message that may
  * reach the model (PRD 10.3 / 12.3: errors must not leak paths, stacks or
@@ -66,17 +121,17 @@ export function sanitizeMessage(input, maxLength = 800) {
         .split('\n')
         .filter((line) => !/^\s+at\s/.test(line))
         .join(' ');
+    text = text.replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|execution[_-]?token|token|secret|password|authorization)\b["']?(\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|(?:(?:Bearer|Basic)[ \t]+)?\S+)/gi, (_match, key) => `${key}: [redacted]`);
     text = text.replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9_.+=/-]{12,}/gi, '[redacted]');
-    text = text.replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|execution[_-]?token|token|secret|password|authorization)\b["']?(\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|\S+)/gi, (_match, key) => `${key}: [redacted]`);
     text = text.replace(/\bexec_[A-Za-z0-9_-]+_\d+_[a-f0-9]{32}\b/gi, '[redacted]');
     const posixRoot = String.raw `/(?:Users|home|Applications|private|var|opt|usr|tmp|srv|root|System|nix|mnt|etc|run|Volumes)/`;
-    const driveRoot = String.raw `[A-Za-z]:\\`;
+    const driveRoot = String.raw `\b[A-Za-z]:\\`;
     const absoluteRoot = `(?:${posixRoot}|${driveRoot})`;
-    // Quotes delimit full paths. For bare paths, consume spaces within directory
-    // names while keeping the text after the last path component.
-    const quoted = new RegExp('(["\'])' + absoluteRoot + '.*?\\1', 'g');
-    const barePath = new RegExp(absoluteRoot + String.raw `(?:[^\n"'\/\\<>|:()]*[/\\])*[^\s"'<>|:()]*`, 'g');
-    text = text.replace(quoted, '<path>').replace(barePath, '<path>');
+    // Quotes delimit full paths; bare paths use the bounded directory scanner.
+    const doubleQuoted = new RegExp('"' + absoluteRoot + '[^"\\n]*"', 'g');
+    const singleQuoted = new RegExp("'" + absoluteRoot + "[^'\\n]*'", 'g');
+    const backtickQuoted = new RegExp('`' + absoluteRoot + '[^`\\n]*`', 'g');
+    text = redactBarePaths(text.replace(doubleQuoted, '<path>').replace(singleQuoted, '<path>').replace(backtickQuoted, '<path>'));
     text = text.replace(/\s+/g, ' ').trim();
     if (text.length > maxLength)
         text = `${text.slice(0, maxLength)}…`;

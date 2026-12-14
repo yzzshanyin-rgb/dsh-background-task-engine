@@ -49,8 +49,11 @@ export function parseTriggerMessage(text, taskIdHint, scheduleIdHint) {
     const source = text.trim();
     const batch = /^reminders_json:[ \t]*([\s\S]+)$/m.exec(source);
     if (batch?.[1]) {
+        const jsonArray = extractLeadingJsonArray(batch[1]);
+        if (!jsonArray)
+            return {};
         try {
-            const entries = JSON.parse(batch[1]);
+            const entries = JSON.parse(jsonArray);
             if (!Array.isArray(entries))
                 return {};
             const matches = [];
@@ -78,6 +81,39 @@ export function parseTriggerMessage(text, taskIdHint, scheduleIdHint) {
         ...(!scheduleId || !/^[A-Za-z0-9_.:-]{1,128}$/.test(scheduleId) ? {} : { scheduleId }),
         ...(!occurrenceKey || occurrenceKey.length < 4 || occurrenceKey.length > 64 ? {} : { occurrenceKey }),
     };
+}
+function extractLeadingJsonArray(text) {
+    let index = 0;
+    while (index < text.length && /\s/.test(text[index]))
+        index += 1;
+    if (text[index] !== '[')
+        return undefined;
+    const start = index;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (; index < text.length; index += 1) {
+        const ch = text[index];
+        if (inString) {
+            if (escaped)
+                escaped = false;
+            else if (ch === '\\')
+                escaped = true;
+            else if (ch === '"')
+                inString = false;
+            continue;
+        }
+        if (ch === '"')
+            inString = true;
+        else if (ch === '[')
+            depth += 1;
+        else if (ch === ']') {
+            depth -= 1;
+            if (depth === 0)
+                return text.slice(start, index + 1);
+        }
+    }
+    return undefined;
 }
 function field(text, key) {
     const value = new RegExp('^' + key + '[:=][ \\t]*([^\\r\\n]*)$', 'm').exec(text)?.[1]?.trim();

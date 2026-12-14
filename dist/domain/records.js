@@ -90,6 +90,7 @@ export const scheduleRefSchema = z.object({
     /** IANA zone the timing was authored in; the host keeps it per timing kind. */
     timeZone: z.string().max(64).optional(),
 });
+export const MAX_RETIRED_SCHEDULE_IDS = 500;
 export const taskRecordSchema = z.object({
     taskId: idSchema,
     title: z.string().min(2).max(80),
@@ -368,4 +369,12 @@ export function runIndexKey(taskId, startedAt, runId) {
 /** `${taskId}/${idempotencyKey}` — one reservation per key per task. */
 export function idempotencyKeyOf(taskId, idempotencyKey) {
     return `${taskId}/${idempotencyKey}`;
+}
+/** Keep the newest retired schedule IDs bounded on the task record. */
+export function appendRetiredScheduleId(existing, scheduleId) {
+    const deduped = (existing ?? []).filter((id) => id !== scheduleId);
+    deduped.push(scheduleId);
+    return deduped.length > MAX_RETIRED_SCHEDULE_IDS
+        ? deduped.slice(deduped.length - MAX_RETIRED_SCHEDULE_IDS)
+        : deduped;
 }

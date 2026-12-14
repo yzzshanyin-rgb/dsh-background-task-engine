@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DOMAIN_NAME, SCHEMA_VERSION, TABLES } from '../../src/domain/records.js'
 import { MIGRATIONS, runMigrations, verifyIntegrity } from '../../src/storage/spec.js'
 import { verifyReport } from '../../scripts/host-e2e/verify-report.mjs'
+import { syncDirectoryBestEffort } from '../../scripts/backup-verify.mjs'
 import { createHarness, SESSION_A, THREE_STEPS } from '../helpers/harness.js'
 
 const time = (minutes: number) => new Date(Date.UTC(2026, 11, 7, 0, minutes)).toISOString()
@@ -153,6 +154,22 @@ describe('offline backup and restore', () => {
     backup = join(directory, 'upgraded-backup.json')
     expect(readResult(createBackup())).toMatchObject({ schemaVersion: SCHEMA_VERSION, storageVersion: 1, counts: saved.counts })
     expect(backupCli('verify', '--engine', '1').stderr).toContain('schema 版本')
+  })
+
+  it('tolerates unsupported directory fsync errors after restore while surfacing real I/O errors', async () => {
+    const warnings: string[] = []
+    const makeError = (code: string) => Object.assign(new Error(code), { code })
+    for (const code of ['EINVAL', 'ENOTSUP', 'EROFS']) {
+      await expect(syncDirectoryBestEffort('/tmp/fake-dir', async () => ({
+        sync: async () => { throw makeError(code) },
+        close: async () => {},
+      }) as never, (msg: string) => warnings.push(msg))).resolves.toBeUndefined()
+    }
+    expect(warnings).toHaveLength(3)
+    await expect(syncDirectoryBestEffort('/tmp/fake-dir', async () => ({
+      sync: async () => { throw makeError('EIO') },
+      close: async () => {},
+    }) as never, (msg: string) => warnings.push(msg))).rejects.toMatchObject({ code: 'EIO' })
   })
 })
 

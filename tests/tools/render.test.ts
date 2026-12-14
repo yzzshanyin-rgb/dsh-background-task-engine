@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest'
 import { SESSION_A, THREE_STEPS, createHarness, expectOk, executionTokenFor } from '../helpers/harness.js'
 import { renderGeneric, out, TASK_FIELDS } from '../../src/tools/shared.js'
 import { describeTiming, toHostTiming, ScheduleAdapter } from '../../src/services/schedule-adapter.js'
-import { buildSchedulePrompt } from '../../src/prompt/guidance.js'
+import { buildSchedulePrompt, parseTriggerMessage } from '../../src/prompt/guidance.js'
+import { sanitizeMessage } from '../../src/errors.js'
 
 describe('uniform envelope', () => {
   it('renders failures as a single actionable line', () => {
@@ -210,5 +211,53 @@ describe('schedule adapter failure mapping', () => {
     })
     await expect(adapter.remove('sch_1', 'sess')).resolves.toEqual({ deleted: false, alreadyGone: true })
     await expect(adapter.view('sch_1')).resolves.toBeUndefined()
+  })
+})
+
+describe('trigger parsing and message sanitization regressions', () => {
+  it('parses reminders_json batch payloads even when trailing text follows the JSON array', () => {
+    const entries = [
+      {
+        schedule_id: 'sched_a',
+        occurrence_at: '2026-12-14T09:00:00.000Z',
+        reminder_prompt: '[DSH BACKGROUND TASK] 提示 [含方括号]\ntask_id_json: "tsk_alpha1234"',
+      },
+      {
+        schedule_id: 'sched_b',
+        occurrence_at: '2026-12-14T09:05:00.000Z',
+        reminder_prompt: 'task_id_json: "tsk_beta5678"',
+      },
+    ]
+    const singleLine = `reminders_json: ${JSON.stringify(entries)}\n\n请尽快处理以上提醒。`
+    const multiLine = `reminders_json:\n${JSON.stringify(entries, null, 2)}\n附加说明：不要重复执行`
+
+    expect(parseTriggerMessage(singleLine, 'tsk_alpha1234')).toEqual({
+      taskId: 'tsk_alpha1234',
+      scheduleId: 'sched_a',
+      occurrenceKey: '2026-12-14T09:00:00.000Z',
+    })
+    expect(parseTriggerMessage(multiLine, 'tsk_beta5678')).toEqual({
+      taskId: 'tsk_beta5678',
+      scheduleId: 'sched_b',
+      occurrenceKey: '2026-12-14T09:05:00.000Z',
+    })
+  })
+
+  it('redacts short Authorization credentials and bare paths without swallowing surrounding prose', () => {
+    expect(sanitizeMessage('Authorization: Basic YTpibA==')).toBe('Authorization: [redacted]')
+    expect(sanitizeMessage('Authorization: Bearer shorttok failed')).toBe('Authorization: [redacted] failed')
+    expect(sanitizeMessage('token count is 5')).toBe('token count is 5')
+    expect(sanitizeMessage('Error reading /Users/alice/config.json after attempt 1/3 failed'))
+      .toBe('Error reading <path> after attempt 1/3 failed')
+    expect(sanitizeMessage('Cannot copy /Users/alice/a.json to /tmp/b.json'))
+      .toBe('Cannot copy <path> to <path>')
+    expect(sanitizeMessage('Cannot copy /Users/alice/Makefile to /tmp/Makefile'))
+      .toBe('Cannot copy <path> to <path>')
+    expect(sanitizeMessage('Failed reading /Users/alice/Library/Application Support/DSH/storage.json: ENOENT'))
+      .toBe('Failed reading <path>: ENOENT')
+    expect(sanitizeMessage('Cannot open C:\\Users\\Alice Smith\\AppData\\Local\\DSH\\data.json failed'))
+      .toBe('Cannot open <path> failed')
+    expect(sanitizeMessage('Cannot open "/Users/alice/My Folder/file name.txt" right now'))
+      .toBe('Cannot open <path> right now')
   })
 })

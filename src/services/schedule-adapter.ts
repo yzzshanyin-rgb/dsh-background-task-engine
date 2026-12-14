@@ -91,7 +91,7 @@ export function describeNextRun(timing: HostTiming, now = new Date(), anchor?: s
   }
   if (value.kind === 'rrule') {
     const rule = String(value.rrule ?? '')
-    const zone = /TZID=([^:\n]+)/.exec(rule)?.[1] ?? DEFAULT_TIME_ZONE
+    const zone = /TZID=([^:\r\n]+)/i.exec(rule)?.[1] ?? DEFAULT_TIME_ZONE
     return describeNextOccurrence(zone, rule, now)?.split('（', 1)[0]
   }
   if (value.kind === 'cron') {
@@ -167,7 +167,7 @@ export function scheduleTimingMetadata(timing: HostTiming, scheduledAt?: string)
   const validTimestamp = timestampSchema.safeParse(scheduledAt)
   const cron = timing.cron as { time_zone?: unknown } | undefined
   const zone = timing.kind === 'cron' ? cron?.time_zone
-    : timing.kind === 'rrule' && typeof timing.rrule === 'string' ? /^DTSTART;TZID=([^:\r\n]+):/m.exec(timing.rrule)?.[1] : undefined
+    : timing.kind === 'rrule' && typeof timing.rrule === 'string' ? /^DTSTART;TZID=([^:\r\n]+):/im.exec(timing.rrule)?.[1] : undefined
   return {
     nextRunAt: validTimestamp.success && Number.isFinite(Date.parse(validTimestamp.data)) ? validTimestamp.data : undefined,
     timeZone: typeof zone === 'string' && isValidTimeZone(zone) ? zone : undefined,

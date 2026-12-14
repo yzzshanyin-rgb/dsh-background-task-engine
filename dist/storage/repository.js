@@ -9,7 +9,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { TaskEngineError, invalidArguments } from '../errors.js';
-import { TABLES, activeRunRecordSchema, boardRunRequestSchema, engineInstanceSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, scheduleTestSchema, } from '../domain/records.js';
+import { TABLES, MAX_RETIRED_SCHEDULE_IDS, appendRetiredScheduleId, activeRunRecordSchema, boardRunRequestSchema, engineInstanceSchema, idempotencyKeyOf, idempotencyRecordSchema, runIndexKey, runIndexRecordSchema, runRecordSchema, runStepRecordSchema, scheduleOpRecordSchema, stepKey, taskRecordSchema, scheduleTestSchema, } from '../domain/records.js';
 import { runTransitionProblem, stepTransitionProblem } from '../domain/state.js';
 const META_KEY = 'global';
 export class Repository {
@@ -496,6 +496,19 @@ export class Repository {
     listScheduleOps(taskId) {
         const rows = [...this.scheduleOps.entries()].map(([, row]) => row);
         return taskId === undefined ? rows : rows.filter((row) => row.taskId === taskId);
+    }
+    retiredIdsAfterDelete(task, scheduleId) {
+        const prior = task.retiredScheduleIds ?? [];
+        if (prior.length < MAX_RETIRED_SCHEDULE_IDS)
+            return appendRetiredScheduleId(prior, scheduleId);
+        // Never evict the only proof of an earlier deletion. The journal retains
+        // successful deletes that are outside the task's bounded recent list.
+        const proven = new Set(this.listScheduleOps(task.taskId)
+            .filter(op => op.ownerSessionId === task.ownerSessionId && op.action === 'delete' && op.status === 'succeeded')
+            .map(op => op.scheduleId));
+        const next = appendRetiredScheduleId(prior, scheduleId);
+        const retained = new Set(next);
+        return prior.every(id => retained.has(id) || proven.has(id)) ? next : prior;
     }
     async pruneScheduleOps(retentionDays, limit = 200) {
         const cutoff = this.now().getTime() - retentionDays * 86_400_000;

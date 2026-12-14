@@ -171,4 +171,15 @@ describe('DST transition and UTC recurrence regressions', () => {
     expect(describeNextRun({ kind: 'rrule', rrule: rule }, new Date('2026-12-10T10:00:00Z')))
       .toBe('2026-12-21T09:00:45.000Z')
   })
+
+  it('supports lowercase RRULE, accepts WKST=MO, rejects non-Monday WKST, and advances strictly past now', () => {
+    const lower = 'dtstart;tzid=Asia/Shanghai:20261207T090000\nrrule:freq=weekly;byday=mo,we;wkst=mo'
+    expect(describeNextRun({ kind: 'rrule', rrule: lower }, new Date('2026-12-07T00:00:00.000Z')))
+      .toBe('2026-12-07T01:00:00.000Z')
+    // At the exact trigger instant, move to the next strictly future occurrence.
+    expect(describeNextRun({ kind: 'rrule', rrule: lower }, new Date('2026-12-07T01:00:00.000Z')))
+      .toBe('2026-12-09T01:00:00.000Z')
+    const sundayWeek = 'DTSTART;TZID=Asia/Shanghai:20261207T090000\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;WKST=SU'
+    expect(describeNextRun({ kind: 'rrule', rrule: sundayWeek }, new Date('2026-12-07T00:00:00.000Z'))).toBeUndefined()
+  })
 })

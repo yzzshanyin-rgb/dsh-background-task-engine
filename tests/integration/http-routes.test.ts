@@ -18,6 +18,7 @@ import { SESSION_A, SESSION_B, THREE_STEPS } from '../helpers/harness.js'
 
 interface Reply {
   status: number
+  headers: Record<string, string>
   body: Record<string, unknown>
 }
 
@@ -65,8 +66,11 @@ async function call(
   }
   let status = 0
   let payload = ''
+  const headers: Record<string, string> = {}
   const res = {
-    setHeader: () => undefined,
+    setHeader: (name: string, value: string) => {
+      headers[name.toLowerCase()] = String(value)
+    },
     end: (text: string) => {
       payload = text
     },
@@ -78,7 +82,7 @@ async function call(
     },
   }
   await handler(req, res)
-  return { status, body: JSON.parse(payload) as Record<string, unknown> }
+  return { status, headers, body: JSON.parse(payload) as Record<string, unknown> }
 }
 
 async function build(schedule = new FakeSchedule(), dispatch?: ExecutionDispatchAdapter): Promise<{
@@ -929,5 +933,48 @@ describe('session attention', () => {
     await engine.runService.begin({ sessionId: SESSION_A, runId: recovery.run.runId })
     expect((await call(routes, path)).body).toMatchObject({ total: 0, hasActiveRuns: true })
     await engine.dispose()
+  })
+
+  it('reports accurate Retry-After after a large batch write and aligns /task resumable with /run', async () => {
+    const { engine, routes, taskId, runId } = await build()
+    try {
+      // Align /task resumable with /run once a successor recovery run exists.
+      await engine.runService.finish({
+        sessionId: SESSION_A, runId, executionToken: engine.repository.getRun(runId)?.executionToken,
+        status: 'blocked', summary: '等待输入',
+      })
+      const beforeTask = await call(routes, `/task?session=${SESSION_A}&taskId=${taskId}`)
+      expect((beforeTask.body.runs as Array<Record<string, unknown>>)[0]?.resumable).toBe(true)
+      const preview = engine.runService.recoveryPreview(SESSION_A, runId)!
+      await engine.runService.resume({
+        sessionId: SESSION_A, runId,
+        board: { taskId, previewVersion: preview.previewVersion, requestId: 'align-task-run-resumable' },
+      })
+      const afterRun = await call(routes, `/run?session=${SESSION_A}&runId=${runId}`)
+      const afterTask = await call(routes, `/task?session=${SESSION_A}&taskId=${taskId}`)
+      expect((afterRun.body.run as Record<string, unknown>).resumable).toBe(false)
+      const sourceInTask = (afterTask.body.runs as Array<Record<string, unknown>>).find((r) => r.runId === runId)
+      expect(sourceInTask?.resumable).toBe(false)
+
+      // 50-item batch-action creates token debt; immediate follow-up write must report accurate Retry-After >= 2.
+      const items = Array.from({ length: 50 }, (_, index) => ({
+        taskId: `tsk_batch_${String(index).padStart(4, '0')}`,
+        expectedRevision: 1,
+      }))
+      const batch = await call(routes, '/batch-action', {
+        method: 'POST',
+        body: { session: SESSION_A, action: 'pause', items },
+      })
+      expect(batch.status).toBe(200)
+      const throttled = await call(routes, '/action', {
+        method: 'POST',
+        body: { session: SESSION_A, taskId, action: 'pause', expectedRevision: 1 },
+      })
+      expect(throttled.status).toBe(429)
+      expect((throttled.body.error as { code: string }).code).toBe('TASK_RATE_LIMITED')
+      expect(Number(throttled.headers['retry-after'])).toBeGreaterThanOrEqual(2)
+    } finally {
+      await engine.dispose()
+    }
   })
 })

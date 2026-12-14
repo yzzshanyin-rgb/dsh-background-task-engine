@@ -215,8 +215,10 @@ export class ScheduleLedger {
     const task = this.repo.getTask(op.taskId);
     if (task?.ownerSessionId !== op.ownerSessionId) throw new Error('无法确认操作归属，请核验任务与规则。');
     const ref = task.scheduleRef;
+    const isClosedFailure = (other: ScheduleOpRecord) => other.status === 'failed' && other.reconciledAt !== undefined;
     const competing = this.repo.listScheduleOps(task.taskId).filter(other =>
       other.operationId !== op.operationId && other.ownerSessionId === op.ownerSessionId
+      && !isClosedFailure(other)
       && other.createdAt >= op.createdAt
       && (other.taskRevision === undefined || op.taskRevision === undefined || other.taskRevision >= op.taskRevision));
     const newerSucceeded = competing.some(other => other.status === 'succeeded'
@@ -229,10 +231,15 @@ export class ScheduleLedger {
     if (confirmedRetry && op.action !== 'create' && newerSucceeded) {
       throw new NotAppliedError('这条历史操作已被较新的成功操作覆盖，已结案。');
     }
+    const orthogonalSucceeded = (other: ScheduleOpRecord) => other.status === 'succeeded'
+      && other.scheduleId !== undefined && other.scheduleId === op.scheduleId
+      && ((op.action === 'update' && (other.action === 'pause' || other.action === 'resume'))
+        || ((op.action === 'pause' || op.action === 'resume') && other.action === 'update'));
+    const blockingCompeting = competing.filter(other => !orthogonalSucceeded(other));
     // Local-only reconciliation never replays a host write or a task status change.
     const canRepair = op.taskRevision !== undefined && op.taskStatus === undefined
       && (op.taskRevision === task.revision || (confirmedRetry && op.action !== 'create' && op.taskRevision < task.revision))
-      && competing.length === 0;
+      && blockingCompeting.length === 0;
     const timing = op.timing as TimingInput | undefined;
     let hostTiming: ReturnType<typeof toHostTiming> | undefined;
     try {
@@ -258,6 +265,7 @@ export class ScheduleLedger {
       const canReattach = confirmedRetry && op.taskRevision !== undefined && op.taskRevision < task.revision
         && op.taskStatus === undefined && (task.status === 'active' || live.status === 'paused')
         && !this.repo.listScheduleOps(task.taskId).some(other => other.operationId !== op.operationId
+          && !isClosedFailure(other)
           && other.createdAt >= op.createdAt);
       if ((!canRepair && !canReattach) || ref || task.status === 'archived' || !timing || !hostTiming
         || !sameScheduleTiming(live.timing, hostTiming) || (live.status !== 'active' && live.status !== 'paused')) {
@@ -289,7 +297,7 @@ export class ScheduleLedger {
       }
       await this.repo.mutateTask(task.taskId, task.revision, (current) => {
         const next = { ...current, revision: current.revision + 1,
-          retiredScheduleIds: [...new Set([...(current.retiredScheduleIds ?? []), id])] };
+          retiredScheduleIds: this.repo.retiredIdsAfterDelete(current, id) };
         delete next.scheduleRef;
         return next;
       });
@@ -312,7 +320,7 @@ export class ScheduleLedger {
     if (localApplied && taskStatusApplied) return id;
     if (!canRepair) throw new Error('本地关联仍未确认，请核验任务版本并重试原操作。');
     await this.repo.mutateTask(task.taskId, task.revision, (current) => {
-      const scheduleRef = { ...ref, updatedAt: at };
+      const scheduleRef = { ...(current.scheduleRef ?? ref), updatedAt: at };
       delete scheduleRef.lastError;
       if (op.action === 'update' && timing && hostTiming) {
         scheduleRef.timing = hostTiming;

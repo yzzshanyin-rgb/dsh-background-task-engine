@@ -59,6 +59,33 @@ describe('PRD scheduled occurrence and claim timing', () => {
     } finally { await h.dispose() }
   })
 
+  it('refreshes acceptOccurrencesFrom when resuming a paused task whose schedule is already active', async () => {
+    vi.setSystemTime(start)
+    const h = createHarness()
+    try {
+      const task = expectOk(await h.call('task_create', SESSION_A, { title: '先恢复规则再恢复任务', steps: THREE_STEPS }))
+      const rule = expectOk(await h.call('task_schedule', SESSION_A, {
+        taskId: task.taskId, action: 'create', timing: { kind: 'every', everySeconds: 60 },
+      }))
+      const engine = engineOf(h.ctx)!
+      const input = { sessionId: SESSION_A, taskId: String(task.taskId) }
+      vi.setSystemTime(at(2))
+      const paused = await engine.taskService.update({ ...input, status: 'paused',
+        expectedRevision: engine.repository.getTask(input.taskId)!.revision })
+      vi.setSystemTime(at(3))
+      const { task: scheduleResumed } = await engine.taskService.scheduleSetActive({ ...input, active: true })
+      expect(scheduleResumed.status).toBe('paused')
+      expect(scheduleResumed.scheduleRef?.state).toBe('active')
+      expect(scheduleResumed.revision).toBe(paused.revision + 1)
+      vi.setSystemTime(at(5))
+      await engine.taskService.update({ ...input, status: 'active', expectedRevision: scheduleResumed.revision })
+      const deliver = (minutes: number) => h.call('task_run_begin', SESSION_A,
+        { taskId: task.taskId, scheduleId: rule.scheduleId, occurrenceKey: at(minutes).toISOString() })
+      expect(errorCode(await deliver(4))).toBe('TASK_PERMISSION_DENIED')
+      expect(expectOk(await deliver(6)).status).toBe('running')
+    } finally { await h.dispose() }
+  })
+
   it('keeps deletion durable after journal pruning without banning other explicit occurrences', async () => {
     vi.setSystemTime(start)
     const h = createHarness()
@@ -77,6 +104,28 @@ describe('PRD scheduled occurrence and claim timing', () => {
       expect(errorCode(await h.call('task_run_begin', SESSION_A, { ...args, scheduleId: rule.scheduleId }))).toBe('TASK_PERMISSION_DENIED')
       expect(expectOk(await h.call('task_run_begin', SESSION_A, { ...args, scheduleId: 'explicit-external' })))
         .toMatchObject({ status: 'running', scheduleId: 'explicit-external' })
+    } finally { await h.dispose() }
+  })
+
+  it.each([500, 501])('preserves %i older deletions across journal cleanup', async (count) => {
+    vi.setSystemTime(start)
+    const h = createHarness()
+    try {
+      const task = expectOk(await h.call('task_create', SESSION_A, { title: '历史规则核对', steps: THREE_STEPS }))
+      const engine = engineOf(h.ctx)!
+      const taskId = String(task.taskId)
+      const older = Array.from({ length: count }, (_, index) => 'retired_' + index)
+      await engine.repository.mutateTask(taskId, undefined, row => ({ ...row, retiredScheduleIds: older }))
+      const rule = expectOk(await h.call('task_schedule', SESSION_A, {
+        taskId, action: 'create', timing: { kind: 'every', everySeconds: 60 },
+      }))
+      expectOk(await h.call('task_schedule', SESSION_A, { taskId, action: 'delete' }))
+      vi.setSystemTime(at(91 * 1440))
+      await engine.repository.pruneScheduleOps(90)
+      for (const scheduleId of [older[0], older.at(-1), rule.scheduleId]) {
+        const delivery = await h.call('task_run_begin', SESSION_A, { taskId, scheduleId, occurrenceKey: at(1).toISOString() })
+        expect(errorCode(delivery)).toBe('TASK_PERMISSION_DENIED')
+      }
     } finally { await h.dispose() }
   })
 

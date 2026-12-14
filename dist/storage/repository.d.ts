@@ -136,6 +136,7 @@ export declare class Repository {
     getScheduleOp(operationId: string): ScheduleOpRecord | undefined;
     putScheduleOp(op: ScheduleOpRecord): Promise<void>;
     listScheduleOps(taskId?: string): ScheduleOpRecord[];
+    retiredIdsAfterDelete(task: TaskRecord, scheduleId: string): string[];
     pruneScheduleOps(retentionDays: number, limit?: number): Promise<void>;
     listUnsettledScheduleOps(): ScheduleOpRecord[];
     readMetaState(): GlobalState | undefined;

@@ -118,6 +118,8 @@ export const scheduleRefSchema = z.object({
 });
 export type ScheduleRef = z.infer<typeof scheduleRefSchema>;
 
+export const MAX_RETIRED_SCHEDULE_IDS = 500;
+
 export const taskRecordSchema = z.object({
   taskId: idSchema,
   title: z.string().min(2).max(80),
@@ -427,4 +429,13 @@ export function runIndexKey(taskId: string, startedAt: string, runId: string): s
 /** `${taskId}/${idempotencyKey}` — one reservation per key per task. */
 export function idempotencyKeyOf(taskId: string, idempotencyKey: string): string {
   return `${taskId}/${idempotencyKey}`;
+}
+
+/** Keep the newest retired schedule IDs bounded on the task record. */
+export function appendRetiredScheduleId(existing: readonly string[] | undefined, scheduleId: string): string[] {
+  const deduped = (existing ?? []).filter((id) => id !== scheduleId);
+  deduped.push(scheduleId);
+  return deduped.length > MAX_RETIRED_SCHEDULE_IDS
+    ? deduped.slice(deduped.length - MAX_RETIRED_SCHEDULE_IDS)
+    : deduped;
 }

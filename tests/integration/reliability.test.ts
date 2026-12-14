@@ -14,7 +14,15 @@ import { engineOf } from '../../src/index.js'
 import { configRefs, type EngineConfigValues } from '../../src/config.js'
 import { createDomainSpec, META_KEY, runMigrations, verifyIntegrity } from '../../src/storage/spec.js'
 import { MIGRATIONS } from '../../src/storage/spec.js'
-import { SCHEMA_VERSION, TABLES, idempotencyKeyOf, type IdempotencyRecord, type RunRecord } from '../../src/domain/records.js'
+import {
+  MAX_RETIRED_SCHEDULE_IDS,
+  SCHEMA_VERSION,
+  TABLES,
+  appendRetiredScheduleId,
+  idempotencyKeyOf,
+  type IdempotencyRecord,
+  type RunRecord,
+} from '../../src/domain/records.js'
 
 /** An engine wired to a durable fake domain, for tests that need internals. */
 function buildEngine(config: Partial<EngineConfigValues> = {}, stored?: FakeDomain, schedule = new FakeSchedule(), liveness?: ConstructorParameters<typeof TaskEngine>[4]): { engine: TaskEngine; domain: FakeDomain } {
@@ -1131,5 +1139,105 @@ describe('schedule journal retention and supersession', () => {
     await repo.pruneScheduleOps(90)
     expect(repo.listScheduleOps(task.taskId).map(op => op.operationId)).toEqual(['op_prune_unresolved', 'op_prune_evidence'])
     await engine.dispose()
+  })
+
+  it('does not let closed validation failures deadlock reconciliation or create reattachment', async () => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    try {
+      await engine.ready
+      const task = await engine.taskService.create({ sessionId: SESSION_A, title: '校验失败不阻塞对账', steps: threeSteps() })
+      const input = { sessionId: SESSION_A, taskId: task.taskId }
+      await engine.taskService.scheduleCreate({ ...input, timing: { kind: 'every', everySeconds: 300 } })
+      vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+      await expect(engine.taskService.scheduleSetActive({ ...input, active: false })).rejects.toThrow('本地写入失败')
+      await expect(engine.taskService.scheduleUpdate({
+        ...input, timing: { kind: 'at', at: '2020-01-01T00:00:00+08:00' },
+      })).rejects.toMatchObject({ code: 'TASK_INVALID_ARGUMENTS' })
+
+      expect(await engine.taskService.reconcileSchedules()).toMatchObject({ checked: 1, settled: 1, ambiguous: 0 })
+      expect(engine.repository.requireTask(task.taskId).scheduleRef?.state).toBe('paused')
+
+      // Verify create reattachment is also not blocked by a closed failed op.
+      const second = await engine.taskService.create({ sessionId: SESSION_A, title: '重建关联不阻塞', steps: threeSteps() })
+      vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+      await expect(engine.taskService.scheduleCreate({
+        sessionId: SESSION_A, taskId: second.taskId, timing: { kind: 'every', everySeconds: 300 },
+      })).rejects.toThrow('本地写入失败')
+      const [createOp] = engine.taskService.scheduleOperations(SESSION_A, second.taskId)
+      const edited = await engine.taskService.update({
+        sessionId: SESSION_A, taskId: second.taskId, expectedRevision: 1, title: '修改后的标题',
+      })
+      await engine.repository.putScheduleOp({
+        operationId: 'op_rejected_after_create',
+        taskId: second.taskId,
+        ownerSessionId: SESSION_A,
+        taskRevision: edited.revision,
+        action: 'create',
+        status: 'failed',
+        createdAt: new Date(Date.now() + 1000).toISOString(),
+        updatedAt: new Date(Date.now() + 1000).toISOString(),
+        reconciledAt: new Date(Date.now() + 1000).toISOString(),
+      })
+      const reattached = await engine.taskService.retryScheduleOperation({
+        sessionId: SESSION_A, taskId: second.taskId, operationId: createOp!.operationId,
+        expectedRevision: edited.revision, confirmed: true,
+      })
+      expect(reattached.op.status).toBe('succeeded')
+      expect(reattached.task.scheduleRef).toBeDefined()
+    } finally {
+      await engine.dispose()
+    }
+  })
+
+  it('reconciles orthogonal pause and update operations without losing either change', async () => {
+    const schedule = new FakeSchedule()
+    const { engine } = buildEngine({}, undefined, schedule)
+    try {
+      await engine.ready
+      // Case 1: pause applied on host (local write failed) -> newer update succeeds -> manual retry repairs pause.
+      const t1 = await engine.taskService.create({ sessionId: SESSION_A, title: '正交暂停与更新', steps: threeSteps() })
+      await engine.taskService.scheduleCreate({ sessionId: SESSION_A, taskId: t1.taskId, timing: { kind: 'every', everySeconds: 300 } })
+      vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+      await expect(engine.taskService.scheduleSetActive({ sessionId: SESSION_A, taskId: t1.taskId, active: false })).rejects.toThrow()
+      const pauseOp = engine.taskService.scheduleOperations(SESSION_A, t1.taskId).at(-1)!
+      const afterUpdate = await engine.taskService.scheduleUpdate({
+        sessionId: SESSION_A, taskId: t1.taskId, timing: { kind: 'every', everySeconds: 600 },
+      })
+      const repairedPause = await engine.taskService.retryScheduleOperation({
+        sessionId: SESSION_A, taskId: t1.taskId, operationId: pauseOp.operationId,
+        expectedRevision: afterUpdate.revision, confirmed: true,
+      })
+      expect(repairedPause.op.status).toBe('succeeded')
+      expect(repairedPause.task.scheduleRef).toMatchObject({ state: 'paused', timing: { every_seconds: 600 } })
+
+      // Case 2: update applied on host (local write failed) -> newer pause succeeds -> manual retry repairs timing.
+      const t2 = await engine.taskService.create({ sessionId: SESSION_A, title: '正交更新与暂停', steps: threeSteps() })
+      await engine.taskService.scheduleCreate({ sessionId: SESSION_A, taskId: t2.taskId, timing: { kind: 'every', everySeconds: 300 } })
+      vi.spyOn(engine.repository, 'mutateTask').mockRejectedValueOnce(new Error('本地写入失败'))
+      await expect(engine.taskService.scheduleUpdate({
+        sessionId: SESSION_A, taskId: t2.taskId, timing: { kind: 'every', everySeconds: 900 },
+      })).rejects.toThrow()
+      const updateOp = engine.taskService.scheduleOperations(SESSION_A, t2.taskId).at(-1)!
+      const { task: afterPause } = await engine.taskService.scheduleSetActive({ sessionId: SESSION_A, taskId: t2.taskId, active: false })
+      const repairedUpdate = await engine.taskService.retryScheduleOperation({
+        sessionId: SESSION_A, taskId: t2.taskId, operationId: updateOp.operationId,
+        expectedRevision: afterPause.revision, confirmed: true,
+      })
+      expect(repairedUpdate.op.status).toBe('succeeded')
+      expect(repairedUpdate.task.scheduleRef).toMatchObject({ state: 'paused', timing: { every_seconds: 900 } })
+    } finally {
+      await engine.dispose()
+    }
+  })
+
+  it('bounds retiredScheduleIds to the newest entries', () => {
+    let ids: string[] | undefined
+    for (let index = 0; index < MAX_RETIRED_SCHEDULE_IDS + 25; index += 1) {
+      ids = appendRetiredScheduleId(ids, `sched_${index}`)
+    }
+    expect(ids).toHaveLength(MAX_RETIRED_SCHEDULE_IDS)
+    expect(ids?.[0]).toBe('sched_25')
+    expect(ids?.at(-1)).toBe(`sched_${MAX_RETIRED_SCHEDULE_IDS + 24}`)
   })
 })

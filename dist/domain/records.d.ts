@@ -88,6 +88,7 @@ export declare const scheduleRefSchema: z.ZodObject<{
     timeZone: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
 export type ScheduleRef = z.infer<typeof scheduleRefSchema>;
+export declare const MAX_RETIRED_SCHEDULE_IDS = 500;
 export declare const taskRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
     title: z.ZodString;
@@ -526,3 +527,5 @@ export declare function stepKey(runId: string, stepId: string): string;
 export declare function runIndexKey(taskId: string, startedAt: string, runId: string): string;
 /** `${taskId}/${idempotencyKey}` — one reservation per key per task. */
 export declare function idempotencyKeyOf(taskId: string, idempotencyKey: string): string;
+/** Keep the newest retired schedule IDs bounded on the task record. */
+export declare function appendRetiredScheduleId(existing: readonly string[] | undefined, scheduleId: string): string[];

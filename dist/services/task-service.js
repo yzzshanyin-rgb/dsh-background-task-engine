@@ -334,9 +334,16 @@ export class TaskService {
                 next.favorite = input.favorite;
             if (status)
                 next.status = status;
-            if (changeSchedule)
-                next.scheduleRef = { ...ref, state: status, updatedAt: this.now(),
+            const resumedTaskWithActiveSchedule = !changeSchedule
+                && task.status === 'paused' && status === 'active'
+                && ref !== undefined && ref.state === 'active';
+            if (changeSchedule) {
+                next.scheduleRef = { ...ref, state: status, updatedAt: next.updatedAt,
                     ...(status === 'active' && scheduleOperationAt ? { acceptOccurrencesFrom: scheduleOperationAt } : {}) };
+            }
+            else if (resumedTaskWithActiveSchedule) {
+                next.scheduleRef = { ...ref, acceptOccurrencesFrom: next.updatedAt, updatedAt: next.updatedAt };
+            }
             return next;
         });
         const updated = changeSchedule
@@ -569,7 +576,7 @@ export class TaskService {
             const removed = await this.schedules.remove(ref.scheduleId, input.sessionId);
             const updated = await this.repo.mutateTask(task.taskId, undefined, (current) => {
                 const next = { ...current, revision: current.revision + 1,
-                    retiredScheduleIds: [...new Set([...(current.retiredScheduleIds ?? []), ref.scheduleId])] };
+                    retiredScheduleIds: this.repo.retiredIdsAfterDelete(current, ref.scheduleId) };
                 delete next.scheduleRef;
                 return next;
             });

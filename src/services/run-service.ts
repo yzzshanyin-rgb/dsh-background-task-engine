@@ -215,10 +215,12 @@ export class RunService {
         if (ref && ref.scheduleId !== scheduleId) {
           throw new TaskEngineError('TASK_PERMISSION_DENIED', '触发规则与任务当前定时关联不一致。');
         }
+        // With no local link, an in-flight delete can also be the only evidence
+        // left after the host applied it but the final journal write failed.
         const retired = currentTask.retiredScheduleIds?.includes(scheduleId!)
           || (!ref && this.repo.listScheduleOps(currentTask.taskId).some(op =>
             op.ownerSessionId === input.sessionId && op.scheduleId === scheduleId
-              && op.action === 'delete' && op.status === 'succeeded'));
+              && op.action === 'delete' && op.status !== 'pending' && op.status !== 'failed'));
         if (retired || (ref && ref.state !== 'active')) {
           throw new TaskEngineError('TASK_PERMISSION_DENIED', '定时规则已停用，不能开始新的运行。');
         }
