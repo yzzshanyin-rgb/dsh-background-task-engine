@@ -1,5 +1,5 @@
-import { occurrenceIdentity, sameCanonicalOccurrence, PREFIX, compareTimes, parseInstant, looksLikeTime } from '../utils/occurrence.js';
-import { inspectOccurrences, identity, original } from '../storage/occurrences.js';
+import { occurrenceIdentity, sameCanonicalOccurrence, compareTimes, parseInstant, looksLikeTime } from '../utils/occurrence.js';
+import { inspectOccurrences, identity, original, validPrune } from '../storage/occurrences.js';
 /**
  * Run lifecycle: creation, heartbeats, step reports, finishing, recovery.
  *
@@ -19,7 +19,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { TaskEngineError } from '../errors.js';
 import type { LivenessDecision, RunRecord, RunStepRecord, TaskRecord, StepError, FailureCategory, RetryPolicy, RunArtifact } from '../domain/records.js';
-import { FINISH_STATUSES, DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
+import { invalidProtection, FINISH_STATUSES, DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
 import {
   ACTIVE_RUN_STATUSES,
   RESUMABLE_RUN_STATUSES,
@@ -211,7 +211,7 @@ export class RunService {
     if (
       !input.board &&
       triggerType !== 'schedule' &&
-      (idempotencyKey?.startsWith(PREFIX) ||
+      (idempotencyKey?.startsWith('schedule:') ||
         idempotencyKey?.startsWith(BOARD_RECOVERY_KEY) ||
         idempotencyKey?.startsWith(BOARD_START_KEY))
     ) {
@@ -275,7 +275,7 @@ export class RunService {
             : limits.some(t => t !== undefined && !parseInstant(t)) ? 'invalid-floor'
             : limits.some(t => t !== undefined && compareTimes(occurrenceKey!,t)<0) ? 'expired' : null;
           if (reason) {
-            this.audit.record({name:'task.schedule.changed', source:'delivery-denied',detail:reason});
+            this.audit.record({ name: 'task.schedule.changed', taskId, sessionId: input.sessionId, source: 'delivery-denied', detail: reason });
             throw new TaskEngineError('TASK_PERMISSION_DENIED', reason === 'expired'
               ? '定时投递已过期，如需补做请单独确认手动运行。'
               : reason === 'opaque' ? '无法核对定时触发时间，请核对原会话。' : '规则保护时间异常，请核对原记录。',{retryable:false});
@@ -337,7 +337,17 @@ export class RunService {
       try {
         await this.persistCreation(run, steps);
       } catch (error) {
-        if (triggerType === 'schedule') this.occurrences.conflicts.add(key);
+        if (triggerType === 'schedule') {
+          // Never infer a clean rollback from the exception alone. Read failures
+          // and partial or uncertain writes still require startup reconciliation.
+          let empty = false;
+          try {
+            empty = !this.repo.getIdempotency(taskId, key) && !this.repo.getRun(runId)
+              && !this.repo.activeRuns.get(runId) && !this.repo.runIndex.get(runIndexKey(taskId, run.startedAt, runId))
+              && this.repo.listSteps(runId).length === 0;
+          } catch { /* fail closed */ }
+          if (!empty) this.occurrences.conflicts.add(key);
+        }
         throw error;
       }
       if (triggerType === 'schedule') this.occurrences.byKey.set(key, runId);
@@ -1379,6 +1389,7 @@ export class RunService {
         (run.idempotencyKey && this.conflictedKeys.has(idempotencyKeyOf(run.taskId, run.idempotencyKey)))
       )
         return false;
+      if (run.pruneCutoff !== undefined && (!validPrune(run, this.repo.getTask(run.taskId)) || this.repo.activeRuns.get(run.runId))) return false;
       if (!original(run)) return compareTimes(end, cutoff) < 0;
       const task = this.repo.getTask(run.taskId);
       const key = identity(run);
@@ -1394,6 +1405,7 @@ export class RunService {
         return false;
       const ref = task.scheduleRef;
       const current = ref?.scheduleId === run.scheduleId;
+      if (current && invalidProtection(ref)) return false;
       if (!current && !task.retiredScheduleIds?.includes(run.scheduleId!)) return false;
       const boundary = run.pruneCutoff ?? cutoff;
       if (
@@ -1404,10 +1416,14 @@ export class RunService {
         return false;
       return compareTimes(end, boundary) < 0 && compareTimes(run.occurrenceKey!, boundary) < 0;
     };
+    const ordinary: RunRecord[] = [];
     for (const run of this.repo.listRuns()) {
       if (expired.length >= batchSize) break;
-      if (eligible(run)) expired.push(run);
+      if (run.pruneCutoff !== undefined) {
+        if (eligible(run)) expired.push(run);
+      } else if (ordinary.length < batchSize && eligible(run)) ordinary.push(run);
     }
+    expired.push(...ordinary.slice(0, batchSize - expired.length));
     const stepKeys = expired.length
       ? this.repo.stepKeysByRun(new Set(expired.map(run => run.runId)))
       : new Map<string, string[]>();

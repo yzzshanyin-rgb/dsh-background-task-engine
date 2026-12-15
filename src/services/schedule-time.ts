@@ -225,8 +225,9 @@ export function localOccurrences(
     for (const offset of offsets) {
       const date = new Date(base + step * period + offset * DAY_MS);
       if (date < anchor) continue;
-      const instant = occurrence(zone, calendarTime(date, hour, minute, second));
-      if (!instant) warnings.add('dst_gap_skipped');
+      const wall = calendarTime(date, hour, minute, second);
+      const instant = occurrence(zone, wall);
+      if (!instant && zonedWallClockToInstant(zone, wall) > now) warnings.add('dst_gap_skipped');
       if (instant && instant > now && dates.at(-1) !== instant.toISOString()) {
         if (isFirstFold(zone, instant)) warnings.add('dst_fold_first');
         dates.push(instant.toISOString());

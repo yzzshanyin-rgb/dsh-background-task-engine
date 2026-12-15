@@ -40,6 +40,9 @@ export function normalizeTaskTags(input) {
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '每个任务最多 10 个标签。');
     return [...tags.values()];
 }
+// Never evict a known but unpersisted receipt. Reserve room before host RPCs.
+const MAX_PENDING_RECEIPTS = 256;
+const MAX_REVIEW_GRANTS = 512;
 export class TaskService {
     repo;
     config;
@@ -799,6 +802,7 @@ export class TaskService {
                     testId: test.testId,
                     requestStatus: test.requestStatus,
                     requestedAt: test.requestedAt,
+                    dismissedAt: test.dismissedAt ?? null,
                     ...this.testState(test, originals),
                     deliveredAt: test.deliveredAt ?? null,
                     trackUntil: new Date(Date.parse(test.requestedAt) + 120_000).toISOString(),
@@ -821,15 +825,28 @@ export class TaskService {
             }
             return { task, test };
         };
+        if (input.dismiss) {
+            return this.ownerLock.runExclusive(input.sessionId, async () => {
+                const { test } = check();
+                const state = this.testState(test, this.repo.listRunsByTask(input.taskId));
+                if (test.requestStatus === 'requesting' || state.reviewState !== 'review') {
+                    throw new TaskEngineError('TASK_REVISION_CONFLICT', '请先核对试触发状态。');
+                }
+                if (!test.dismissedAt)
+                    await this.repo.saveScheduleTest({ ...test, dismissedAt: this.now() });
+                this.reviews.delete(test.testId);
+                return { testId: test.testId, dismissed: true };
+            });
+        }
         const before = await this.ownerLock.runExclusive(input.sessionId, async () => check());
         const board = await this.boardSchedule(input.sessionId, before.task);
         return this.ownerLock.runExclusive(input.sessionId, async () => {
             let { test } = check();
-            if (test.requestStatus !== before.test.requestStatus)
+            if (test.requestStatus !== before.test.requestStatus || test.dismissedAt !== before.test.dismissedAt)
                 throw new TaskEngineError('TASK_REVISION_CONFLICT', '试触发记录已变化。');
             if (test.requestStatus === 'requesting') {
                 // Only the response of this specific RPC can establish ownership of a receipt.
-                test = { ...(this.unsavedTests.get(test.testId) ?? test), requestStatus: 'uncertain' };
+                test = this.unsavedTests.get(test.testId) ?? { ...test, requestStatus: 'uncertain' };
                 await this.repo.saveScheduleTest(test);
                 this.unsavedTests.delete(test.testId);
             }
@@ -847,6 +864,9 @@ export class TaskService {
                 state.correlation !== 'conflict'
                 ? randomUUID()
                 : null;
+            if (reviewToken && this.reviews.size >= MAX_REVIEW_GRANTS) {
+                this.reviews.delete(this.reviews.keys().next().value);
+            }
             if (reviewToken)
                 this.reviews.set(test.testId, {
                     token: reviewToken,
@@ -928,6 +948,9 @@ export class TaskService {
                     : this.now(),
                 requestStatus: 'requesting',
             };
+            if (this.inFlightTests.size + this.unsavedTests.size >= MAX_PENDING_RECEIPTS) {
+                throw new TaskEngineError('TASK_STORAGE_ERROR', '待保存回执过多，请先核对已有试触发。', { retryable: false });
+            }
             this.inFlightTests.add(testId);
             try {
                 await this.repo.saveScheduleTest(test);
@@ -982,6 +1005,10 @@ export class TaskService {
                 }
                 catch (error) {
                     this.unsavedTests.set(test.testId, updated);
+                    // A failed acknowledgement can still have committed the receipt.
+                    if (this.repo.scheduleTests.get(test.testId)?.requestStatus === updated.requestStatus) {
+                        this.unsavedTests.delete(test.testId);
+                    }
                     throw error;
                 }
             });

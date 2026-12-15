@@ -24,7 +24,7 @@ import { batchStatus, applyBatch, boardAttention, boardDiagnostics, boardOvervie
 export const ROUTE_PREFIX = '/dsh-background-task/api';
 const BOARD_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
 /** Limit bursts across all board routes without persisting client selectors. */
-function createWriteAdmission() {
+function createWriteAdmission(message = '看板写入过于频繁，请稍后重试。') {
     const sessions = new Map();
     const capacity = 30;
     const maxSessions = 512;
@@ -32,17 +32,17 @@ function createWriteAdmission() {
     const sessionRefillMs = 100;
     const globalRefillMs = 50;
     let global = { tokens: globalCapacity, at: performance.now() };
-    return (session, cost = 1) => {
+    return (session, cost = 1, reviewedRetry = false) => {
         const now = performance.now();
         const previous = sessions.get(session);
         const tokens = previous ? Math.min(capacity, previous.tokens + (now - previous.at) / sessionRefillMs) : capacity;
         const globalTokens = Math.min(globalCapacity, global.tokens + (now - global.at) / globalRefillMs);
         const requiredSession = Math.min(cost, capacity);
-        if (tokens < requiredSession || globalTokens < cost) {
+        if ((!reviewedRetry && tokens < requiredSession) || globalTokens < cost) {
             const sessionWaitMs = Math.max(0, (requiredSession - tokens) * sessionRefillMs);
             const globalWaitMs = Math.max(0, (cost - globalTokens) * globalRefillMs);
             const retryAfterSeconds = Math.max(1, Math.ceil(Math.max(sessionWaitMs, globalWaitMs) / 1000));
-            throw new TaskEngineError('TASK_RATE_LIMITED', '看板写入过于频繁，请稍后重试。', {
+            throw new TaskEngineError('TASK_RATE_LIMITED', message, {
                 details: { retryAfterSeconds },
             });
         }
@@ -134,6 +134,37 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
             return;
         const disposers = [];
         const admitWrite = createWriteAdmission();
+        const admitCheck = createWriteAdmission('批量核对过于频繁，请稍后重试。');
+        // One reviewed retry may borrow a single token after a large batch. Keep
+        // charging both write buckets and never exempt ordinary writes or reads.
+        const batches = new Map();
+        const checkBatch = async (active, session, body) => {
+            const result = await batchStatus(active, session, body);
+            const recent = batches.get(session);
+            if (recent) {
+                recent.reviewed.clear();
+                for (const row of result.items) {
+                    if (recent.ids.has(row.taskId) && row.current && !row.scheduleReviewRequired)
+                        recent.reviewed.set(row.taskId, row.current.revision);
+                }
+            }
+            return result;
+        };
+        const admitBatch = (session, body) => {
+            const items = Array.isArray(body.items) ? body.items : [];
+            const recent = batches.get(session);
+            const retry = items.length === 1 && recent && recent.expires > performance.now()
+                && recent.action === body.action && recent.reviewed.has(items[0]?.taskId)
+                && recent.reviewed.get(items[0].taskId) === items[0].expectedRevision;
+            admitWrite(session, Math.max(1, Math.min(50, items.length)), retry);
+            batches.delete(session);
+            if (items.length >= 30 && items.length <= 50 && typeof body.action === 'string' && body.action.length <= 16) {
+                if (batches.size >= 512)
+                    batches.delete(batches.keys().next().value);
+                const ids = new Set(items.map(item => item?.taskId).filter(id => typeof id === 'string' && id.length <= 64));
+                batches.set(session, { ids, action: body.action, reviewed: new Map(), expires: performance.now() + 5000 });
+            }
+        };
         const binding = () => server.host;
         /** Every handler reaches the engine only through here. */
         const guard = (handler) => async (req, res) => {
@@ -159,12 +190,12 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
                     const { boardCreation: _receipt, ownerSessionId: _owner, retiredScheduleIds: _retired, ...definition } = task;
                     return { task: definition, stepLimit: active.config.maxStepsPerTask.get(), scheduleAvailable: active.scheduleAdapter.available };
                 }) },
-            { path: `${ROUTE_PREFIX}/task-create`, handler: centerWrite(engine, admitWrite, async (active, session, body) => {
+            { path: `${ROUTE_PREFIX}/task-create`, handler: centerWrite(engine, session => admitWrite(session), async (active, session, body) => {
                     const { taskId, revision } = await createBoardTask(active, session, body);
                     return { taskId, revision };
                 }, 640 * 1024) },
-            { path: `${ROUTE_PREFIX}/batch-status`, handler: centerWrite(engine, admitWrite, batchStatus, undefined, body => Array.isArray(body.taskIds) ? Math.max(1, Math.min(50, body.taskIds.length)) : 1) },
-            { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitWrite, applyBatch, undefined, body => Array.isArray(body.items) ? Math.max(1, Math.min(50, body.items.length)) : 1) },
+            { path: `${ROUTE_PREFIX}/batch-status`, handler: centerWrite(engine, session => admitCheck(session), checkBatch) },
+            { path: `${ROUTE_PREFIX}/batch-action`, handler: centerWrite(engine, admitBatch, applyBatch) },
             { path: `${ROUTE_PREFIX}/status`, handler: statusRoute(engine, binding) },
             { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
             { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
@@ -208,13 +239,13 @@ function centerRead(engine, read, requireReady = true) {
         return read(active, session, params);
     });
 }
-function centerWrite(engine, admitWrite, write, maxBytes, cost) {
+function centerWrite(engine, admit, write, maxBytes) {
     return async (req, res) => handle(res, async () => {
         if (req.method !== 'POST')
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST');
         const body = await readBody(req, maxBytes);
         const session = requireSession(typeof body.session === 'string' ? body.session : undefined);
-        admitWrite(session, cost?.(body));
+        admit(session, body);
         const active = engine();
         await active.waitReady();
         return write(active, session, body);
@@ -592,12 +623,12 @@ function actionRoute(engine, admitWrite) {
                 const reason = requireParam(typeof body.reason === 'string' ? body.reason : undefined, 'reason');
                 return active.runService.acknowledgeAttention(session, taskId, runId, reason);
             }
-            if (action === 'review-schedule-test') {
+            if (action === 'review-schedule-test' || action === 'dismiss-schedule-test') {
                 if (typeof body.previousTestId !== 'string' || typeof body.scheduleId !== 'string' || body.confirmed !== true
                     || !Number.isSafeInteger(expectedRevision))
                     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请确认要核对的试触发。');
                 return active.taskService.reviewScheduleTest({ sessionId: session, taskId, scheduleId: body.scheduleId,
-                    previousTestId: body.previousTestId, expectedRevision: expectedRevision });
+                    previousTestId: body.previousTestId, expectedRevision: expectedRevision, dismiss: action === 'dismiss-schedule-test' });
             }
             if (action === 'schedule-test') {
                 const scheduleId = typeof body.scheduleId === 'string' ? body.scheduleId : '';

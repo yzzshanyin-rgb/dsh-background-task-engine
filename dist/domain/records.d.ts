@@ -90,6 +90,7 @@ export declare const scheduleRefSchema: z.ZodObject<{
     timeZone: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
 export type ScheduleRef = z.infer<typeof scheduleRefSchema>;
+export declare function invalidProtection(ref: ScheduleRef | undefined): boolean;
 export declare const MAX_RETIRED_SCHEDULE_IDS = 500;
 export declare const taskRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
@@ -313,13 +314,13 @@ export declare const runRecordSchema: z.ZodObject<{
     executionGeneration: z.ZodOptional<z.ZodNumber>;
     staleDetectedAt: z.ZodOptional<z.ZodString>;
     failureCategory: z.ZodOptional<z.ZodEnum<{
-        unknown: "unknown";
         agent_error: "agent_error";
         tool_error: "tool_error";
         timeout: "timeout";
         permission: "permission";
         missing_input: "missing_input";
         external_side_effect: "external_side_effect";
+        unknown: "unknown";
     }>>;
     needsUserConfirmation: z.ZodOptional<z.ZodBoolean>;
     recoveryConfirmation: z.ZodOptional<z.ZodObject<{
@@ -355,13 +356,13 @@ export declare const runStepRecordSchema: z.ZodObject<{
     carryOverFromRunId: z.ZodOptional<z.ZodString>;
     updatedAt: z.ZodString;
     failureCategory: z.ZodOptional<z.ZodEnum<{
-        unknown: "unknown";
         agent_error: "agent_error";
         tool_error: "tool_error";
         timeout: "timeout";
         permission: "permission";
         missing_input: "missing_input";
         external_side_effect: "external_side_effect";
+        unknown: "unknown";
     }>>;
     retryPolicy: z.ZodOptional<z.ZodEnum<{
         safe_retry: "safe_retry";
@@ -486,6 +487,7 @@ export declare const scheduleTestSchema: z.ZodObject<{
         rejected: "rejected";
         uncertain: "uncertain";
     }>;
+    dismissedAt: z.ZodOptional<z.ZodString>;
     reusesTestId: z.ZodOptional<z.ZodString>;
     occurrenceKey: z.ZodOptional<z.ZodString>;
     deliveredAt: z.ZodOptional<z.ZodString>;
@@ -499,8 +501,8 @@ export declare const boardRunRequestSchema: z.ZodObject<{
     expectedRevision: z.ZodNumber;
     runId: z.ZodOptional<z.ZodString>;
     dispatchStatus: z.ZodEnum<{
-        unknown: "unknown";
         pending: "pending";
+        unknown: "unknown";
         accepted: "accepted";
         rejected: "rejected";
         sending: "sending";

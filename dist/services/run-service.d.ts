@@ -240,7 +240,7 @@ export declare class RunService {
         requiresExecutionToken?: boolean | undefined;
         executionGeneration?: number | undefined;
         staleDetectedAt?: string | undefined;
-        failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
+        failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
         needsUserConfirmation?: boolean | undefined;
         recoveryConfirmation?: {
             sourceRunId: string;

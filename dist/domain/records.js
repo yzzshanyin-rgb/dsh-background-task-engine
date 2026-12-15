@@ -9,6 +9,7 @@
  * are absent.
  */
 import { z } from 'zod';
+import { parseInstant } from '../utils/occurrence.js';
 import { CONFIG_LIMITS } from '../config.js';
 /** Bumped when the stored shape changes; migrations bring older rows forward. */
 export const SCHEMA_VERSION = 2;
@@ -75,6 +76,7 @@ export const stepDefinitionSchema = z.object({
     retryPolicy: z.enum(RETRY_POLICIES).optional(),
 });
 export const DEFAULT_RETRY_POLICY = 'verify_before_retry';
+const protectionTime = timestampSchema.refine(value => parseInstant(value) !== null);
 export const scheduleRefSchema = z.object({
     scheduleId: z.string().min(1).max(128),
     timingKind: z.string().min(1).max(32),
@@ -87,11 +89,14 @@ export const scheduleRefSchema = z.object({
     /** Wall clock the next occurrence is expected at, when the host reports one. */
     nextRunAt: timestampSchema.optional(),
     /** After reactivating a paused managed rule, do not accept earlier deliveries. */
-    replayFloorAt: timestampSchema.optional(),
-    acceptOccurrencesFrom: timestampSchema.optional(),
+    replayFloorAt: protectionTime.optional(),
+    acceptOccurrencesFrom: protectionTime.optional(),
     /** IANA zone the timing was authored in; the host keeps it per timing kind. */
     timeZone: z.string().max(64).optional(),
 });
+export function invalidProtection(ref) {
+    return [ref?.replayFloorAt, ref?.acceptOccurrencesFrom].some(v => v !== undefined && !parseInstant(v));
+}
 export const MAX_RETIRED_SCHEDULE_IDS = 500;
 export const taskRecordSchema = z.object({
     taskId: idSchema,
@@ -183,7 +188,7 @@ export const runRecordSchema = z.object({
     interruptionReason: z.enum(['executor_terminated', 'claim_expired', 'user_confirmed', 'agent_reported']).optional(),
     livenessEvidence: z.enum(['heartbeat', 'host_confirmed', 'user_confirmed', 'unverified']).optional(),
     interruptionDetectedAt: timestampSchema.optional(),
-    pruneCutoff: timestampSchema.optional(),
+    pruneCutoff: protectionTime.optional(),
     interruptionRepairPending: z.boolean().optional(),
     livenessReview: z.object({
         decision: z.enum(livenessDecisions),
@@ -331,6 +336,7 @@ export const scheduleTestSchema = z.object({
     requestId: z.string().max(100),
     requestedAt: timestampSchema,
     requestStatus: z.enum(['requesting', 'accepted', 'pending', 'rejected', 'uncertain']),
+    dismissedAt: timestampSchema.optional(),
     reusesTestId: z.string().max(260).optional(),
     occurrenceKey: z.string().max(256).optional(),
     deliveredAt: timestampSchema.optional(),

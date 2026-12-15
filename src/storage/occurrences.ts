@@ -1,5 +1,6 @@
 import {
   TABLES,
+  invalidProtection,
   idempotencyKeyOf,
   stepKey,
   type RunRecord,
@@ -8,7 +9,8 @@ import {
   type IdempotencyRecord,
 } from '../domain/records.js'
 import type { DomainLike } from '../host.js'
-import { PREFIX, occurrenceIdentity, looksLikeTime, parseInstant } from '../utils/occurrence.js'
+import { isTerminalRun } from '../domain/state.js'
+import { compareTimes, PREFIX, occurrenceIdentity, looksLikeTime, parseInstant } from '../utils/occurrence.js'
 import type { IntegrityIssue } from './spec.js'
 
 export const original = (r: RunRecord) => r.triggerType === 'schedule' && !r.resumesRunId
@@ -16,6 +18,20 @@ export function identity(r: RunRecord) {
   return original(r) && r.scheduleId && r.occurrenceKey
     ? occurrenceIdentity(r.taskOwnerSessionId, r.taskId, r.scheduleId, r.occurrenceKey)
     : undefined
+}
+
+// Missing steps are expected only after a confirmed, protected cascade began.
+export function validPrune(run: RunRecord, task?: TaskRecord): boolean {
+  const cutoff = run.pruneCutoff
+  const end = run.finishedAt ?? run.updatedAt
+  if (!cutoff || !parseInstant(cutoff) || !original(run) || !isTerminalRun(run.status)
+    || run.interruptionRepairPending || !task || task.taskId !== run.taskId
+    || run.sessionId !== task.ownerSessionId || run.taskOwnerSessionId !== task.ownerSessionId
+    || !run.scheduleId || !run.occurrenceKey || !parseInstant(run.occurrenceKey)
+    || !parseInstant(end) || compareTimes(end, cutoff) >= 0 || compareTimes(run.occurrenceKey, cutoff) >= 0) return false
+  const ref = task.scheduleRef
+  if (ref?.scheduleId !== run.scheduleId) return task.retiredScheduleIds?.includes(run.scheduleId) === true
+  return !invalidProtection(ref) && !!ref.replayFloorAt && compareTimes(ref.replayFloorAt, cutoff) >= 0
 }
 
 // Durable evidence is authoritative. Never infer a schedule ID by splitting a legacy key.
@@ -64,6 +80,12 @@ export function inspectOccurrences(domain: DomainLike) {
         : {}),
     })
   }
+  for (const [taskId, task] of tasks.entries()) {
+    if (invalidProtection(task.scheduleRef)) issues.push({
+      kind: 'idempotency-drift', severity: 'manual', taskId, ownerSessionId: task.ownerSessionId,
+      detail: '定时规则保护时间无效，已暂停该规则的新建与清理，请核对原始记录。',
+    })
+  }
   for (const [key, s] of steps.entries()) {
     const r = runs.get(s.runId)
     if (!r) {
@@ -95,10 +117,9 @@ export function inspectOccurrences(domain: DomainLike) {
       r.taskOwnerSessionId !== task.ownerSessionId ||
       r.sessionId !== task.ownerSessionId ||
       (r.idempotencyKey?.startsWith(PREFIX) && id !== r.idempotencyKey) ||
-      (!parseInstant(r.occurrenceKey) &&
-        (looksLikeTime(r.occurrenceKey ?? '') || task.scheduleRef?.scheduleId === r.scheduleId)) ||
+      (!parseInstant(r.occurrenceKey) && looksLikeTime(r.occurrenceKey ?? '')) ||
       !parseInstant(r.finishedAt ?? r.updatedAt) ||
-      (r.pruneCutoff && !parseInstant(r.pruneCutoff)) ||
+      (r.pruneCutoff !== undefined && !validPrune(r, task)) ||
       badSteps.has(r.runId) ||
       (!r.pruneCutoff &&
         (counts.get(r.runId) !== r.templateSnapshot.steps.length ||

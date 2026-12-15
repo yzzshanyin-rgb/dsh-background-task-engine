@@ -174,7 +174,7 @@ export declare class TaskService {
             requiresExecutionToken?: boolean | undefined;
             executionGeneration?: number | undefined;
             staleDetectedAt?: string | undefined;
-            failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
+            failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
             needsUserConfirmation?: boolean | undefined;
             recoveryConfirmation?: {
                 sourceRunId: string;
@@ -377,7 +377,7 @@ export declare class TaskService {
             requiresExecutionToken?: boolean | undefined;
             executionGeneration?: number | undefined;
             staleDetectedAt?: string | undefined;
-            failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
+            failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
             needsUserConfirmation?: boolean | undefined;
             recoveryConfirmation?: {
                 sourceRunId: string;
@@ -466,7 +466,7 @@ export declare class TaskService {
                 requiresExecutionToken?: boolean | undefined;
                 executionGeneration?: number | undefined;
                 staleDetectedAt?: string | undefined;
-                failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
+                failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
                 needsUserConfirmation?: boolean | undefined;
                 recoveryConfirmation?: {
                     sourceRunId: string;
@@ -562,7 +562,7 @@ export declare class TaskService {
                 requiresExecutionToken?: boolean | undefined;
                 executionGeneration?: number | undefined;
                 staleDetectedAt?: string | undefined;
-                failureCategory?: "unknown" | "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | undefined;
+                failureCategory?: "agent_error" | "tool_error" | "timeout" | "permission" | "missing_input" | "external_side_effect" | "unknown" | undefined;
                 needsUserConfirmation?: boolean | undefined;
                 recoveryConfirmation?: {
                     sourceRunId: string;
@@ -576,6 +576,7 @@ export declare class TaskService {
             testId: string;
             requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
             requestedAt: string;
+            dismissedAt: string | null;
         } | null;
     } | null>;
     reviewScheduleTest(input: {
@@ -584,7 +585,11 @@ export declare class TaskService {
         scheduleId: string;
         expectedRevision: number;
         previousTestId: string;
+        dismiss?: boolean;
     }): Promise<{
+        testId: string;
+        dismissed: boolean;
+    } | {
         testId: string;
         requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
         reviewToken: `${string}-${string}-${string}-${string}-${string}` | null;
@@ -608,6 +613,7 @@ export declare class TaskService {
         requestId: string;
         requestedAt: string;
         requestStatus: "pending" | "requesting" | "accepted" | "rejected" | "uncertain";
+        dismissedAt?: string | undefined;
         reusesTestId?: string | undefined;
         occurrenceKey?: string | undefined;
         deliveredAt?: string | undefined;

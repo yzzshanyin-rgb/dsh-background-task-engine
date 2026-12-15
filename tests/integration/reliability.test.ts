@@ -1568,3 +1568,108 @@ it('E01 denies a direct queued claim when the reservation contradicts the origin
     expect(next.recheckIntegrity(SESSION_B)?.issues).toHaveLength(0)
   } finally { await next.dispose() }
 })
+
+describe('December audit: schedule evidence', () => {
+  it('rejects schedule-prefixed manual keys and retries only proven empty reservations', async () => {
+    const { engine } = buildEngine()
+    await engine.ready
+    try {
+      const { taskId } = await engine.taskService.create({ sessionId: SESSION_A, title: '检查占位', steps: threeSteps() })
+      const base = { sessionId: SESSION_A, taskId }
+      await expect(engine.runService.start({ ...base, idempotencyKey: 'schedule:manual' }))
+        .rejects.toMatchObject({ code: 'TASK_INVALID_ARGUMENTS' })
+      const input = { ...base, scheduleId: 'external', occurrenceKey: new Date().toISOString() }
+      vi.spyOn(engine.repository, 'reserveIdempotency').mockRejectedValueOnce(new Error('busy'))
+      await expect(engine.runService.start(input)).rejects.toThrow('busy')
+      expect((await engine.runService.start(input)).deduplicated).toBe(false)
+      expect((await engine.runService.start(input)).deduplicated).toBe(true)
+    } finally { await engine.dispose() }
+  })
+
+  it('recognizes an existing opaque legacy occurrence while rejecting unseen managed opaque keys', async () => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const { taskId } = await engine.taskService.create({ sessionId: SESSION_A, title: '旧版触发', steps: threeSteps() })
+    const base = { sessionId: SESSION_A, taskId }
+    const { scheduleId } = await engine.taskService.scheduleCreate({ ...base, timing: { kind: 'every', everySeconds: 60 } })
+    const { run } = await engine.runService.start({ ...base, scheduleId, occurrenceKey: new Date().toISOString(), defer: true })
+    await engine.runService.cancelQueued(SESSION_A, taskId, run.runId)
+    const repo = engine.repository
+    const occurrenceKey = 'occ_legacy_001'
+    const idempotencyKey = 'schedule:' + scheduleId + ':' + occurrenceKey
+    const row = repo.getIdempotency(taskId, run.idempotencyKey!)!
+    await repo.releaseIdempotency(taskId, run.idempotencyKey!)
+    await repo.runs.update(run.runId, old => ({ ...old, occurrenceKey, idempotencyKey }))
+    await repo.idempotency.put(idempotencyKeyOf(taskId, idempotencyKey), { ...row, idempotencyKey })
+    await engine.dispose()
+    const next = buildEngine({}, domain).engine
+    await next.ready
+    try {
+      expect(next.recheckIntegrity()?.ok).toBe(true)
+      expect(await next.runService.start({ ...base, scheduleId, occurrenceKey }))
+        .toMatchObject({ deduplicated: true, run: { runId: run.runId, executionToken: undefined } })
+      await expect(next.runService.start({ ...base, scheduleId, occurrenceKey: 'occ_other' }))
+        .rejects.toMatchObject({ code: 'TASK_PERMISSION_DENIED' })
+    } finally { await next.dispose() }
+  })
+
+  it.each(['replayFloorAt', 'acceptOccurrencesFrom'])('isolates a malformed %s during first upgrade', async field => {
+    const { engine, domain } = buildEngine()
+    await engine.ready
+    const { taskId } = await engine.taskService.create({ sessionId: SESSION_A, title: '损坏规则', steps: threeSteps() })
+    const { scheduleId } = await engine.taskService.scheduleCreate({ sessionId: SESSION_A, taskId, timing: { kind: 'every', everySeconds: 60 } })
+    const repo = engine.repository
+    const current = repo.requireTask(taskId)
+    const bad = { ...current, scheduleRef: { ...current.scheduleRef!, [field]: '2026-02-30T00:00:00.000Z' } }
+    domain.table(TABLES.tasks).seed(taskId, bad)
+    const meta = repo.readMetaState()!
+    const ledger = { ...meta.appliedMigrations }
+    delete ledger['floor-v1-complete']
+    await repo.writeMetaState({ ...meta, appliedMigrations: ledger })
+    await engine.dispose()
+    const next = buildEngine({}, domain).engine
+    await next.ready
+    try {
+      expect(next.recheckIntegrity(SESSION_A)?.ok).toBe(false)
+      expect(next.recheckIntegrity(SESSION_B)?.ok).toBe(true)
+      await expect(next.runService.start({ taskId, sessionId: SESSION_A, scheduleId, occurrenceKey: new Date().toISOString() })).rejects.toMatchObject({ retryable: false })
+      const other = await next.taskService.create({ sessionId: SESSION_B, title: '健康任务', steps: threeSteps() })
+      expect((await next.runService.start({ sessionId: SESSION_B, taskId: other.taskId })).deduplicated).toBe(false)
+    } finally { await next.dispose() }
+  })
+})
+
+it('prioritizes a pending cascade behind 205 ordinary expired rows within a single 200-row batch', async () => {
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+  try {
+    const {engine, domain} = buildEngine()
+    await engine.ready
+    const { taskId } = await engine.taskService.create({ sessionId: SESSION_A, title: '优先续删', steps: threeSteps() })
+    const base = {sessionId: SESSION_A, taskId}
+    const { scheduleId } = await engine.taskService.scheduleCreate({ ...base, timing: { kind: 'every', everySeconds: 60 } })
+    const repo = engine.repository
+    const first = (await engine.runService.start({...base, defer: true})).run
+    await engine.runService.cancelQueued(SESSION_A, taskId, first.runId)
+    const row = repo.requireRun(first.runId)
+    const steps = repo.listSteps(first.runId)
+    for (let i = 1; i < 205; i++) {
+      const runId = 'run_expired_' + i
+      await repo.insertRun({...row,runId})
+      await repo.putSteps(steps.map(step => ({...step,runId})))
+    }
+    const last = (await engine.runService.start({...base,scheduleId,occurrenceKey:new Date().toISOString(),defer:true})).run
+    await engine.runService.cancelQueued(SESSION_A,taskId,last.runId)
+    const pruneCutoff = '2026-01-02T00:00:00.000Z'
+    await repo.protectSchedule(taskId,scheduleId,pruneCutoff)
+    await repo.runs.update(last.runId, current => ({...current,pruneCutoff}))
+    await repo.deleteSteps(last.runId)
+    await engine.dispose()
+    vi.setSystemTime(new Date('2026-04-02T00:00:00Z'))
+    const next = buildEngine({},domain).engine
+    await next.ready
+    expect(next.repository.getRun(last.runId)).toBeUndefined()
+    expect(next.repository.listRuns()).toHaveLength(6)
+    expect(next.recheckIntegrity()?.ok).toBe(true)
+    await next.dispose()
+  } finally {vi.useRealTimers()}
+})

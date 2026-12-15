@@ -213,3 +213,14 @@ describe('E07 three-occurrence estimates',()=>{
     expect(()=>previewSchedule({kind:'daily',timeZone:'invalid',hour:1,minute:1},spring,3)).toThrow()
   })
 })
+
+it('does not warn about a gap earlier in the current day or week', () => {
+  for (const [rule, asOf] of [
+    ['DTSTART;TZID=America/Los_Angeles:20260301T023000\nRRULE:FREQ=DAILY', '2026-03-08T15:00:00Z'],
+    ['DTSTART;TZID=Asia/Jerusalem:20260301T023000\nRRULE:FREQ=WEEKLY;BYDAY=FR,SA', '2026-03-28T10:00:00Z'],
+  ] as const) {
+    const result = previewSchedule({ kind: 'rrule', rrule: rule }, new Date(asOf), 3)
+    expect(result.occurrences).toHaveLength(3)
+    expect(result.warnings).not.toContain('dst_gap_skipped')
+  }
+})

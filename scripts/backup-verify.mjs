@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { DOMAIN_NAME, SCHEMA_VERSION, TABLES, stepKey } from '../dist/domain/records.js'
+import { validPrune } from '../dist/storage/occurrences.js'
 import { createDomainSpec, verifyIntegrity, runMigrations, MIGRATIONS } from '../dist/storage/spec.js'
 
 const coreTables = [TABLES.tasks, TABLES.runs, TABLES.steps]
@@ -83,7 +84,13 @@ async function inspect(buffer, engine) {
     if (!step || key !== stepKey(step.runId, step.stepId) || runs.get(step.runId)?.taskId !== step.taskId
       || !stepIdsByRun.get(step.runId)?.delete(step.stepId)) throw new Error('步骤主键或运行引用无效')
   }
-  if ([...stepIdsByRun.values()].some(ids => ids.size)) throw new Error('运行快照缺少步骤记录')
+  for (const [runId, ids] of stepIdsByRun) {
+    if (!ids.size) continue
+    const run = runs.get(runId)
+    if (!validPrune(run, tasks.get(run.taskId)) || table(TABLES.activeRuns).has(runId)) {
+      throw new Error('运行快照缺少步骤记录')
+    }
+  }
   // Only migrate the in-memory copy. The original bytes remain immutable.
   const domain = { table(name) {
     if (!views.has(name)) views.set(name, new Map())
@@ -154,7 +161,7 @@ async function main() {
     options: {
       storage: { type: 'string' }, backup: { type: 'string' }, 'dsh-version': { type: 'string' },
       'plugin-version': { type: 'string' }, engine: { type: 'string' }, offline: { type: 'boolean' },
-      apply: { type: 'boolean' }, confirm: { type: 'string' }, 'confirm-target': { type: 'string' },
+      'allow-corrupted-target': { type: 'boolean' }, apply: { type: 'boolean' }, confirm: { type: 'string' }, 'confirm-target': { type: 'string' },
     },
   })
   const [action] = positionals
@@ -206,13 +213,33 @@ async function main() {
   if (storage === backup) throw new Error('备份路径和目标存储路径必须不同')
   const current = await readTarget(storage)
   const targetSha256 = current ? checksum(current) : 'missing'
-  const currentFacts = current ? await inspect(current, String(SCHEMA_VERSION)) : null
-  const preview = { sha256, ...facts, targetSha256, targetCounts: currentFacts?.counts ?? null,
-    blockedByActiveRuns: (currentFacts?.counts.activeRuns ?? 0) > 0 }
+  let currentFacts = null
+  let targetCorrupted = false
+  let visibleActiveRun = false
+  if (current) {
+    try {
+      currentFacts = await inspect(current, String(SCHEMA_VERSION))
+    } catch (error) {
+      // Explicit recovery can replace broken data, never an unrelated unit or
+      // newer schema. Preserve any readable active-run evidence.
+      let unit
+      try { unit = JSON.parse(current.toString('utf8')) } catch { /* truncated JSON */ }
+      if ((unit?.unit?.name && unit.unit.name !== DOMAIN_NAME)
+        || [unit?.unit?.version, unit?.tables?.meta?.global?.schemaVersion].some(v => v != null && ![1, SCHEMA_VERSION].includes(v))
+        || error.message.includes('重复 JSON 键')) throw error
+      visibleActiveRun = Object.values(unit?.tables?.[TABLES.runs] ?? {})
+        .some(row => row?.status === 'queued' || row?.status === 'running')
+        || Object.keys(unit?.tables?.[TABLES.activeRuns] ?? {}).length > 0
+      targetCorrupted = true
+    }
+  }
+  const preview = { sha256, ...facts, targetSha256, targetCorrupted, targetCounts: currentFacts?.counts ?? null,
+    blockedByActiveRuns: visibleActiveRun || (currentFacts?.counts.activeRuns ?? 0) > 0 }
   if (!values.apply) return { dryRun: true, ...preview }
   if (!values.offline || values.confirm !== sha256 || values['confirm-target'] !== targetSha256) {
     throw new Error('请先 dry-run，停止宿主，再确认源和目标的校验值')
   }
+  if (targetCorrupted && !values['allow-corrupted-target']) throw new Error('目标存储损坏，需显式确认 --allow-corrupted-target')
   if (facts.blockedByConflict) throw new Error('备份包含未解决的记录冲突，请先人工核对')
   if (preview.blockedByActiveRuns) throw new Error('目标存在排队或执行中的运行，禁止覆盖')
   const lockPath = storage + '.restore.lock'

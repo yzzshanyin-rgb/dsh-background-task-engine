@@ -1,4 +1,4 @@
-import { inspectOccurrences } from './occurrences.js'
+import { inspectOccurrences, validPrune } from './occurrences.js'
 /**
  * Domain declaration and schema migrations.
  *
@@ -29,6 +29,9 @@ import {
   scheduleTestSchema,
   stepKey,
   taskRecordSchema,
+  scheduleRefSchema,
+  timestampSchema,
+  type TaskRecord,
   type ActiveRunRecord,
   type RunIndexRecord,
   type GlobalState,
@@ -57,8 +60,15 @@ export function createDomainSpec(): Record<string, unknown> {
     // refuses to start once the schema version is bumped.
     compatibleVersions: [1],
     tables: {
-      [TABLES.tasks]: { valueSchema: taskRecordSchema },
-      [TABLES.runs]: { valueSchema: runRecordSchema },
+      // Keep schema-2 storage readable even when a legacy protection time is
+      // malformed. Repository writes use the stricter domain schemas.
+      [TABLES.tasks]: { valueSchema: taskRecordSchema.extend({
+        scheduleRef: scheduleRefSchema.extend({
+          replayFloorAt: timestampSchema.optional(),
+          acceptOccurrencesFrom: timestampSchema.optional(),
+        }).optional(),
+      }) },
+      [TABLES.runs]: { valueSchema: runRecordSchema.extend({ pruneCutoff: timestampSchema.optional() }) },
       [TABLES.steps]: { valueSchema: runStepRecordSchema },
       [TABLES.idempotency]: { valueSchema: idempotencyRecordSchema },
       [TABLES.activeRuns]: { valueSchema: activeRunRecordSchema },
@@ -345,7 +355,7 @@ export interface IntegrityReport {
  * (a step whose run no longer exists).
  */
 export function verifyIntegrity(domain: DomainLike): IntegrityReport {
-  const tasks = domain.table(TABLES.tasks);
+  const tasks = domain.table<TaskRecord>(TABLES.tasks);
   const runs = domain.table<RunRecord>(TABLES.runs);
   const steps = domain.table<import('../domain/records.js').RunStepRecord>(TABLES.steps);
   const active = domain.table<ActiveRunRecord>(TABLES.activeRuns);
@@ -388,7 +398,8 @@ export function verifyIntegrity(domain: DomainLike): IntegrityReport {
     if ((isTerminalRun(run.status) || !occupiesSlot(run.status)) && active.get(run.runId) !== undefined) {
       issues.push({ kind: 'active-slot-drift', severity: 'auto-fixable', runId: run.runId, detail: '已结束运行仍占用并发名额' });
     }
-    if (index.get(runIndexKey(run.taskId, run.startedAt, run.runId)) === undefined) {
+    const pruning = validPrune(run, tasks.get(run.taskId)) && !active.get(run.runId);
+    if (!pruning && index.get(runIndexKey(run.taskId, run.startedAt, run.runId)) === undefined) {
       issues.push({ kind: 'index-drift', severity: 'auto-fixable', runId: run.runId, detail: '缺少按任务的运行索引' });
     }
     if (run.idempotencyKey) {
@@ -401,11 +412,12 @@ export function verifyIntegrity(domain: DomainLike): IntegrityReport {
         firstRunByKey.set(key, run);
       }
       const row = idempotency.get(key) as IdempotencyRecord | undefined;
-      if (row?.state !== 'committed' || row.runId !== run.runId || row.ownerSessionId !== run.taskOwnerSessionId) {
+      if (!(pruning && !row) && (row?.state !== 'committed' || row.runId !== run.runId || row.ownerSessionId !== run.taskOwnerSessionId)) {
         issues.push({ kind: 'idempotency-drift', severity: row ? 'manual' : 'auto-fixable', taskId: run.taskId, runId: run.runId,
           detail: '运行与幂等记录不一致，需核对运行归属及触发记录' });
       }
     }
+    if (pruning) continue;
     const snapshot = inspectSnapshotSteps(run.templateSnapshot.steps,
       runSteps.filter(([key, step]) => key === stepKey(run.runId, step.stepId) && step.taskId === run.taskId).map(([, step]) => step));
     for (const step of snapshot.missing) {

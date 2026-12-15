@@ -236,3 +236,37 @@ it('E01 archives conflicting legacy reservations as evidence but refuses restora
   ).toBe(1)
   await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
 })
+
+it('previews a corrupt target but requires extra consent and preserves its original bytes', async () => {
+  await writeFile(storage, JSON.stringify(await hostFile(2, false)))
+  readResult(createBackup())
+  const damaged = '{"unit":'
+  await writeFile(storage, damaged)
+  const info = readResult(backupCli('restore', '--storage', storage))
+  expect(info.targetCorrupted).toBe(true)
+  const args = ['--storage', storage, '--apply', '--offline', '--confirm', info.sha256, '--confirm-target', info.targetSha256]
+  expect(backupCli('restore', ...args).status).toBe(1)
+  expect(await readFile(storage, 'utf8')).toBe(damaged)
+  const done = readResult(backupCli('restore', ...args, '--allow-corrupted-target'))
+  expect(await readFile(done.rollbackFile, 'utf8')).toBe(damaged)
+  expect(JSON.parse(await readFile(storage, 'utf8')).unit.name).toBe(DOMAIN_NAME)
+})
+
+it('accepts a pending cascade only with durable protection for the same rule', async () => {
+  const data = await hostFile(2, false)
+  const task = Object.values(data.tables[TABLES.tasks])[0] as any
+  const run = Object.values(data.tables[TABLES.runs])[0] as any
+  const scheduleId = 'sch_test_1'
+  Object.assign(run, { triggerType: 'schedule', scheduleId, occurrenceKey: time(1), finishedAt: time(2), pruneCutoff: time(3) })
+  task.scheduleRef = { scheduleId, state: 'active', title: '复核', timingKind: 'every',
+    timing: { kind: 'every', every_seconds: 60 }, createdAt: time(0), updatedAt: time(0), replayFloorAt: time(2) }
+  data.tables[TABLES.steps] = {}
+  data.tables[TABLES.runIndex] = {}
+  data.tables[TABLES.idempotency] = {}
+  await writeFile(storage, JSON.stringify(data))
+  expect(createBackup().status).toBe(1)
+  task.scheduleRef.replayFloorAt = time(3)
+  await writeFile(storage, JSON.stringify(data))
+  expect(readResult(createBackup())).toMatchObject({ blockedByConflict: false, issues: [] })
+  expect(readResult(backupCli('verify')).blockedByConflict).toBe(false)
+})

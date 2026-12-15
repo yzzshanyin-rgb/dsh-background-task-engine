@@ -1,4 +1,5 @@
 import { daysAgoIso } from '../utils/time.js';
+import { invalidProtection } from '../domain/records.js';
 import { parseInstant } from '../utils/occurrence.js';
 /**
  * TaskEngine: composition root for the plugin (PRD 8.2, 8.4, FR-012, 1.2.0 §5).
@@ -106,8 +107,11 @@ export class TaskEngine {
                 targets.length);
             await repo.writeMetaState({ ...meta, appliedMigrations: { ...ledger, 'floor-v1-anchor': stamp } });
         }
-        for (const task of targets)
+        for (const task of targets) {
+            if (invalidProtection(task.scheduleRef))
+                continue; // quarantined by integrity diagnostics
             await repo.protectSchedule(task.taskId, task.scheduleRef.scheduleId, stamp);
+        }
         await repo.writeMetaState({
             ...meta,
             appliedMigrations: { ...ledger, 'floor-v1-anchor': stamp, 'floor-v1-complete': this.now() },

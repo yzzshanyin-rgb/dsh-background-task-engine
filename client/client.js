@@ -1026,8 +1026,8 @@ window.__ModuleLoader__.load({
             run.requiredCompleted +
             '/' +
             run.requiredTotal +
-            ' 必需步骤 · 触发：' +
-            (run.triggerType === 'schedule' ? tr('定时', "Schedule") : '手动'),
+            tr(' 必需步骤 · 触发：',' required steps · Trigger ') +
+            (run.triggerType === 'schedule' ? tr('定时', "Schedule") : tr('手动','Manual')),
         ),
         data.templateSnapshot ? h('details', { className: 'dbte-form-block' },
           h('summary', null, tr('模板快照 · 版本 ','Template snapshot · revision ') + data.templateSnapshot.revision),
@@ -1105,7 +1105,7 @@ window.__ModuleLoader__.load({
           run.resumesRunId ? h('dd', null, h('button', {
             type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(run.resumesRunId) },
-          }, '查看原运行 ' + run.resumesRunId)) : null,
+          }, tr('查看原运行 ','View original run ') + run.resumesRunId)) : null,
         ),
         run.summary ? h('div', { className: 'dbte-note' }, '结果摘要：' + run.summary) : null,
         h(RunArtifacts, { items: data.artifacts }),
@@ -1137,7 +1137,7 @@ window.__ModuleLoader__.load({
       var busy = React.useState(false)
       var error = React.useState('')
       var test = schedule.latestTest
-      var tracking = test && Date.parse(test.trackUntil) > Date.now()
+      var tracking = test && ['tracking','in_flight'].includes(test.reviewState)
       var review = React.useState(null)
       var needsReview = test && !test.run && test.requestStatus !== 'rejected'
       var previousId = needsReview ? test.testId : undefined
@@ -1154,22 +1154,22 @@ window.__ModuleLoader__.load({
       }, [token])
       var canReview = needsReview && test.reviewState === 'review'
       var active = test && (activeRun(test.run) || test.run?.status === 'blocked' || test.correlation === 'conflict')
-      var canStart = Boolean(schedule.canTest && !props.scheduleDirty && !active && (!needsReview || (canReview && !tracking && token)))
+      var canStart = Boolean(schedule.canTest && !props.scheduleDirty && !active && (!needsReview || (canReview && token)))
       var labels = {
         requesting: tr('正在请求宿主','Requesting delivery'), accepted: tr('已请求宿主试触发','Test requested'),
         pending: tr('宿主已有投递等待处理','Delivery pending'), rejected: tr('宿主拒绝试触发，请核对规则','Test rejected. Check the rule.'),
         uncertain: tr('请求结果待核验','Request outcome unknown'),
       }
-      function verifyDelivery() {
+      function verifyDelivery(dismiss) {
         if (submitting.current || !canReview) return
         submitting.current = true
         busy[1](true)
         error[1]('')
         confirmation[1](false)
-        requestJson('/action', undefined, {action:'review-schedule-test', session:props.session, taskId:props.task.taskId,
+        requestJson('/action', undefined, {action:dismiss ? 'dismiss-schedule-test' : 'review-schedule-test', session:props.session, taskId:props.task.taskId,
           expectedRevision:props.task.revision, scheduleId:schedule.scheduleId, previousTestId:previousId, confirmed:true})
           .then(function (result) {
-            review[1]({key:confirmationKey, token:result.reviewToken, expires:Date.now()+300000})
+            review[1](result.reviewToken ? {key:confirmationKey, token:result.reviewToken, expires:Date.now()+300000} : null)
             props.refresh()
           }).catch(function () { error[1](tr('核对未完成，请刷新定时详情。','Review incomplete. Refresh the schedule.')) })
           .finally(function () { submitting.current=false; busy[1](false) })
@@ -1237,7 +1237,10 @@ window.__ModuleLoader__.load({
         test ? h('p', { role: 'status' }, test.run ? null : test.reviewState === 'still_processing'
           ? tr('仍在处理，请勿重发','Still processing. Do not resend.') : test.correlation === 'conflict'
             ? tr('证据冲突，请核对原会话','Conflicting records. Check the original session.') : labels[test.requestStatus],
-          canReview ? h('button',{type:'button',className:'dbte-btn',disabled:busy[0],onClick:verifyDelivery},tr('核对试触发','Review test')) : null,
+          canReview ? h('button',{type:'button',className:'dbte-btn',disabled:busy[0],onClick:function(){verifyDelivery(false)}},tr('核对试触发','Review test')) : null,
+          canReview && !test.dismissedAt && test.requestStatus !== 'requesting'
+            ? button(tr('已核对，关闭本次提醒','Reviewed, dismiss this alert'),function(){verifyDelivery(true)},{disabled:busy[0]}) : null,
+          canReview && test.dismissedAt ? tr(' · 已关闭提醒，原请求仍可能生效',' · Alert dismissed. The original request may still run.') : null,
           test.deliveredAt && !test.run ? tr(' · 宿主已投递',' · Delivered by host') : '',
           test.run ? h('button', { type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(test.run.runId) } }, tr('本次运行 · ','Run · ') + runLabel(test.run))
@@ -1299,7 +1302,7 @@ window.__ModuleLoader__.load({
         function (data) {
           var test = data.schedule?.latestTest
           return data.runs.some(activeRun) || Boolean(test && !test.run && test.requestStatus !== 'rejected'
-            && Date.parse(test.trackUntil) > Date.now())
+            && (test.reviewState ? ['tracking','in_flight'].includes(test.reviewState) : Date.parse(test.trackUntil) > Date.now()))
         },
         props.reloadToken,
       )
@@ -1565,7 +1568,9 @@ window.__ModuleLoader__.load({
                 warning = true
                 return
               }
-              if (old && old.updatedAt !== row.updatedAt) warning = true
+              if (old && (attention
+                ? ['enteredAt', 'status', 'reason', 'detail'].some(function (field) { return old[field] !== row[field] })
+                : old.updatedAt !== row.updatedAt)) warning = true
               records.set(id, row)
             }
             if (append) previous.items.forEach(merge)
@@ -1664,9 +1669,9 @@ window.__ModuleLoader__.load({
       var pages=data?.pageCount||1
       var reason = { schedule_test_review:tr('试触发待核对','Review test delivery'), queued: tr('等待认领','Awaiting claim'), dispatch_unknown: tr('投递待核验','Delivery unverified'),
         claim_expired: tr('认领期限已过','Claim expired'), schedule_review: tr('定时待对账','Schedule needs reconciliation'),
-        integrity: tr('存储完整性异常','Storage integrity issues'), blocked: '等待输入', confirmation: '需要人工确认', timeout: tr('已超时', "Timed out"),
+        integrity: tr('存储完整性异常','Storage integrity issues'), blocked: tr('等待输入','Waiting for input'), confirmation: tr('需要人工确认','Manual confirmation required'), timeout: tr('已超时', "Timed out"),
         suspected_stale: tr('疑似失联', "Possibly disconnected"), failed: tr('失败', "Failed"), interrupted: tr('已中断', "Interrupted") }
-      var action = { 'diagnostics': tr('查看诊断','View diagnostics'), 'view-task': tr('查看定时计划','View schedule'), 'view-recovery': '查看等待认领的恢复运行', 'review-recovery': '查看等待事项或恢复计划', 'view-run': '查看运行' }
+      var action = { 'diagnostics': tr('查看诊断','View diagnostics'), 'view-task': tr('查看定时计划','View schedule'), 'view-recovery': tr('查看等待认领的恢复运行','View queued recovery'), 'review-recovery': tr('查看等待事项或恢复计划','Review recovery plan'), 'view-run': tr('查看运行','View run') }
       return h('section', { ref: list, 'aria-label': tr('待处理运行','Needs attention') },
         h('p', {className:'dbte-meta'},tr('只汇总本机已记录的异常；自然投递请在定时详情核对。','Only local issues are listed. Check natural deliveries in schedule details.')),
         h('div', { className: 'dbte-head' }, h('h4', null, tr('待处理运行','Needs attention') + (data ? '（' + data.total + '）' : '')),
@@ -1683,7 +1688,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'dbte-btn', 'data-attention-id': item.itemId ?? item.runId,
               onClick: function () { loaded[4](item.itemId || item.runId); props.onOpenRun(item, item.recoveryRunId || item.runId) } }, action[item.primaryAction]),
             item.recoveryRunId ? h('button', { type: 'button', className: 'dbte-btn',
-              onClick: function () { props.onOpenRun(item, item.runId) } }, '查看原运行') : null))
+              onClick: function () { props.onOpenRun(item, item.runId) } }, tr('查看原运行','View original run')) : null))
         })) : h('p', { role: 'status' }, tr('当前会话没有待处理运行。', "There are no pending runs."))
           : snapshot.phase === 'loading' ? h('p', { role: 'status' }, tr('读取待处理运行…', "Loading pending runs\u2026")) : null,
         data?.nextCursor ? h('button', { type: 'button', className: 'dbte-btn', disabled: snapshot.phase === 'loading',
@@ -1978,11 +1983,11 @@ window.__ModuleLoader__.load({
         if (row.tags?.length) meta.push(row.tags.join('、'))
         if (row.schedule?.nextRunAt) meta.push(tr('预计 ', "Estimated ") + shortTime(row.schedule.nextRunAt))
         if (row.schedule?.latestScheduledRun) meta.push(tr('上次定时 ', "Last scheduled run ") + runLabel(row.schedule.latestScheduledRun))
-        if (row.latestSuccessfulRun?.finishedAt) meta.push('最近成功 ' + shortTime(row.latestSuccessfulRun.finishedAt)
-          + ' · ' + row.latestSuccessfulRun.artifactCount + ' 项产出')
+        if (row.latestSuccessfulRun?.finishedAt) meta.push(tr('最近成功 ','Last success ') + shortTime(row.latestSuccessfulRun.finishedAt)
+          + ' · ' + row.latestSuccessfulRun.artifactCount + tr(' 项产出',' outputs'))
         if (activeRun(run) && run.currentStepTitle) meta.push(run.currentStepTitle)
         if (activeRun(run) && typeof run.requiredTotal === 'number') {
-          meta.push(run.requiredCompleted + '/' + run.requiredTotal + ' 必需步骤')
+          meta.push(run.requiredCompleted + '/' + run.requiredTotal + tr(' 必需步骤',' required steps'))
         }
         var open = h('button', {
           type: 'button', className: 'dbte-task-row', key: row.taskId, 'data-clickable': 'true', 'data-task-id': row.taskId,
@@ -2072,7 +2077,7 @@ window.__ModuleLoader__.load({
           ], function(value){operation[1](value);batchConfirm[1](false)}),
           operation[0]==='set-tags'?inputField(tr('标签（用逗号分隔）','Tags (comma separated)'),bulkTags[0],function(v){bulkTags[1](v);batchConfirm[1](false)}):null,
           batchConfirm[0]?h('p',null,operation[0]==='archive'?tr('确认归档选中的任务？历史记录将保留。','Archive selected tasks and retain history?'):
-            tr('确认替换标签？将移除 ','Replace tags? Removing ')+Array.from(new Set(selected[0].flatMap(function(t){return t.tags.filter(function(v){return !tagsOf(bulkTags[0]).includes(v)})}))).join(', ')):null,
+            replacementPrompt(selected[0], tagsOf(bulkTags[0]))):null,
           button(batchConfirm[0]?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:locked || Boolean(batchFeedback[0]?.targets.length)}),
           button(tr('清除选择','Clear selection'),function(){selected[1]([]);batchConfirm[1](false)})):null,
         results(batchFeedback[0]),
@@ -2238,7 +2243,25 @@ window.__ModuleLoader__.load({
       return field(label, h('input', { className: 'dbte-input', value: value,
         onChange: function (event) { change(event.target.value) }, ...options }))
     }
-    function tagsOf(text) { return text.split(/[,，\n]/).map(function (tag) { return tag.trim() }).filter(Boolean) }
+    function tagsOf(text) {
+      var tags = new Map()
+      text.split(/[,，\n]/).forEach(function (value) {
+        var tag = value.trim()
+        var key = tag.toLowerCase()
+        if (tag && !tags.has(key)) tags.set(key, tag)
+      })
+      return Array.from(tags.values())
+    }
+
+    function replacementPrompt(selection, tags) {
+      var keys = new Set(tags.map(function (tag) { return tag.toLowerCase() }))
+      var removed = Array.from(new Set(selection.flatMap(function (row) { return row.tags })))
+        .filter(function (tag) { return !keys.has(tag.toLowerCase()) })
+      var prompt = tags.length
+        ? tr('确认替换标签为 ','Replace tags with ') + tags.join(', ') + tr('？','?')
+        : tr('确认清空标签？','Clear tags?')
+      return removed.length ? prompt + tr(' 将移除 ',' Removing ') + removed.join(', ') : prompt
+    }
 
     function Overview(props) {
       var zone = localZone()

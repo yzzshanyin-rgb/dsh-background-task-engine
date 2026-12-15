@@ -197,8 +197,9 @@ export function localOccurrences(timeZone, rrule, now, count, warnings) {
             const date = new Date(base + step * period + offset * DAY_MS);
             if (date < anchor)
                 continue;
-            const instant = occurrence(zone, calendarTime(date, hour, minute, second));
-            if (!instant)
+            const wall = calendarTime(date, hour, minute, second);
+            const instant = occurrence(zone, wall);
+            if (!instant && zonedWallClockToInstant(zone, wall) > now)
                 warnings.add('dst_gap_skipped');
             if (instant && instant > now && dates.at(-1) !== instant.toISOString()) {
                 if (isFirstFold(zone, instant))

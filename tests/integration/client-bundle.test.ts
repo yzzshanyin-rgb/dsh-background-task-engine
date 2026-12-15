@@ -952,6 +952,8 @@ describe('TOP3 task center client', () => {
           if (request.expectedRevision !== task.revision) {
             return jsonResponse({ error: { code: 'TASK_REVISION_CONFLICT', message: '版本冲突' } }, 400)
           }
+          if (request.action === 'review-schedule-test') return jsonResponse({ reviewToken: 'test-grant' })
+          if (request.action === 'dismiss-schedule-test') return jsonResponse({ dismissed: true })
           if (request.operation === 'preview') return jsonResponse({ nextRunAt: '2026-12-16T00:00:00Z' })
           if (server.rejected) return jsonResponse({ error: { code: 'TASK_INVALID_ARGUMENTS', message: '计划未保存' } }, 400)
           if (request.operation === 'update') schedule.timing.every_seconds = request.timing.everySeconds
@@ -967,6 +969,20 @@ describe('TOP3 task center client', () => {
     click(findAll(await render(), node => node.props['data-task-id'] === task.taskId)[0]!)
     return { harness, render, posts, task, schedule, server, confirm, clipboard }
   }
+
+  it('honors server review while the browser clock is behind and dismisses without resending', async () => {
+    const { harness, render, posts, schedule } = await editingFixture()
+    Object.assign(schedule, { latestTest: {
+      testId: 'test_id', requestStatus: 'accepted', reviewState: 'review', trackUntil: '2099-01-01T00:00:00Z',
+    } })
+    harness.focus()
+    click(button(await render(), '核对试触发'))
+    const checked = await render()
+    expect(button(checked, '另发一次试触发').props.disabled).toBe(false)
+    click(button(checked, '已核对，关闭本次提醒'))
+    await render()
+    expect(posts.map(p => p.action)).toEqual(['review-schedule-test','dismiss-schedule-test'])
+  })
 
   it('never posts a stale template with the revision from a focus refresh; merges independent edits only on request', async () => {
     const { harness, render, posts, task } = await editingFixture()
@@ -1506,6 +1522,32 @@ describe('E05/E06 board operations', () => {
     return { render, button, select }
   }
 
+  it('audit tags match server normalization after losing the response', async () => {
+    const writes: string[][] = []
+    const {render,select,button} = setup(async (url,init) => {
+      if (url.endsWith('/batch-action')) {
+        writes.push(JSON.parse(init.body).tags)
+        throw new Error('offline')
+      }
+      if (url.endsWith('/batch-status')) return jsonResponse({items:[{
+        taskId: JSON.parse(init.body).taskIds[0],current:{revision:2,status:'active',tags:['ops']},scheduleReviewRequired:false,
+      }]})
+      return jsonResponse({...BOARD_FIXTURE, items:[{...BOARD_FIXTURE.items[0],tags:[]}]})
+    })
+    toggleBoard(await render(),true)
+    await select(0)
+    const op = findAll(await render(),n => n.type==='select' && n.props.value==='pause')[0]!
+    ;(op.props.onChange as Function)({target:{value:'set-tags'}})
+    const input = findAll(await render(),n=>n.type==='fieldset').flatMap(node=>findAll(node,n=>n.type==='input'))[0]!
+    ;(input.props.onChange as Function)({target:{value:'ops, OPS'}})
+    button(await render(),'执行批量操作').onClick()
+    expect(textOf(await render())).not.toContain('将移除')
+    button(await render(),'确认操作').onClick()
+    button(await render(),'核对当前状态').onClick()
+    expect(textOf(await render())).toContain('当前已是目标状态')
+    expect(writes).toEqual([['ops']])
+  })
+
   it('isolates two unresolved rows and only sends newly confirmed revisions', async () => {
     const rows = Array.from({ length: 20 }, (_, i) => ({
       ...BOARD_FIXTURE.items[0],
@@ -1697,4 +1739,31 @@ it('E06 retries just the failed cursor, keeps newer revisions and stops a cursor
   expect(textOf(await render())).toContain('page 1')
   expect(await button('加载更多')).toBeUndefined()
   expect(reads).toEqual([1, 2, 3, 4, 4])
+})
+
+it('audit attention marks changed duplicate rows stale and presents English actions', async () => {
+  const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+    session: 'sess_alpha_0001', language: 'en-US',
+    fetchImpl: async url => {
+      if (!url.includes('/attention?')) return jsonResponse(BOARD_FIXTURE)
+      const next = url.includes('cursor=')
+      return jsonResponse({items:[{itemId:'item_1',title:'Review',runId:'run_alpha',primaryAction:'view-run',
+        reason:next?'confirmation':'blocked',enteredAt:'2026-12-15T00:00:00Z'}],total:1,nextCursor:next?null:'page2'})
+    },
+  })
+  const {Component} = registrationsFor(harness,'conversation.composer.dock')[0]!
+  const render = () => settle(harness,Component,{})
+  const click = async (name:string) => {
+    const node = findAll(await render(),n=>n.type==='button' && textOf(n)===name)[0]!
+    ;(node.props.onClick as Function)()
+  }
+  toggleBoard(await render(),true)
+  await click('Needs attention')
+  expect(textOf(await render())).toContain('Waiting for input')
+  await click('Load more')
+  const result = textOf(await render())
+  expect(result).toContain('List may be stale')
+  expect(result).toContain('Manual confirmation required')
+  expect(result).toContain('View run')
+  expect(result).not.toContain('查看运行')
 })

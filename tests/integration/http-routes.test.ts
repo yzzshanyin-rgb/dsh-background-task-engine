@@ -1010,7 +1010,8 @@ it('E03 reviews a lost acknowledgement without resending and binds a retry to on
     expect(test.requestStatus).toBe('requesting')
     const review = { action: 'review-schedule-test', previousTestId: test.testId }
     vi.setSystemTime(now + 119000)
-    expect((await post(review)).body).toMatchObject({ requestStatus: 'uncertain', reviewToken: null })
+    expect((await post(review)).body).toMatchObject({ requestStatus: 'accepted', reviewToken: null })
+    expect(engine.repository.scheduleTestRows(taskId, rule.scheduleId)[0]?.requestStatus).toBe('accepted')
     vi.setSystemTime(now + 120000)
     const result = await post(review)
     expect(result.body.reviewToken).toEqual(expect.any(String))
@@ -1186,4 +1187,59 @@ it.each(['missing', 'rpc', 'foreign'])('E03 disables tests when the host rule is
   } finally {
     await engine.dispose()
   }
+})
+
+it('keeps a 50-item batch check and one reviewed retry available during write throttling', async () => {
+  const { engine, routes, taskId } = await build()
+  const post = (path: string, body: object) => call(routes, path, { method: 'POST', body: { session: SESSION_A, ...body } })
+  try {
+    const taskIds = [taskId, ...Array.from({ length: 49 }, (_, i) => 'tsk_other_' + i)]
+    const items = taskIds.map(taskId => ({ taskId, expectedRevision: 10 }))
+    expect((await post('/batch-action', { action: 'set-tags', tags: ['ops'], items })).status).toBe(200)
+    expect((await post('/batch-status', { taskIds })).status).toBe(200)
+    const one = { action: 'set-tags', items: [{ taskId, expectedRevision: 1 }], tags: ['ops'] }
+    expect((await post('/batch-action', one)).status).toBe(200)
+    expect((await post('/batch-action', one)).status).toBe(429)
+  } finally { await engine.dispose() }
+})
+
+it('retains a confirmed rejection on review after receipt persistence failed', async () => {
+  const schedule = new FakeSchedule()
+  const { engine, taskId, routes } = await build(schedule)
+  try {
+    const rule = await engine.taskService.scheduleCreate({ sessionId: SESSION_A, taskId, timing: { kind: 'every', everySeconds: 60 } })
+    const base = { session: SESSION_A, taskId, scheduleId: rule.scheduleId, expectedRevision: rule.revision, confirmed: true }
+    vi.spyOn(schedule, 'run').mockResolvedValueOnce({ id: rule.scheduleId, code: 'schedule_not_found' })
+    vi.spyOn(engine.repository.scheduleTests, 'update').mockRejectedValueOnce(new Error('lost receipt'))
+    await call(routes, '/action', { method: 'POST', body: { ...base, action: 'schedule-test', requestId: 'audit_reject_1' } })
+    const [test] = engine.repository.scheduleTestRows(taskId, rule.scheduleId)
+    const response = await call(routes, '/action', { method: 'POST', body: {
+      ...base, action: 'review-schedule-test', previousTestId: test!.testId,
+    } })
+    expect(response.body).toMatchObject({ requestStatus: 'rejected', reviewToken: null })
+    expect(schedule.run).toHaveBeenCalledTimes(1)
+  } finally { await engine.dispose() }
+})
+
+it('scopes review dismissal to the latest test without reissuing or erasing its state', async () => {
+  const schedule = new FakeSchedule()
+  const { engine, taskId, routes } = await build(schedule)
+  try {
+    const rule = await engine.taskService.scheduleCreate({ sessionId: SESSION_A, taskId, timing: { kind: 'every', everySeconds: 60 } })
+    const base = { session: SESSION_A, taskId, scheduleId: rule.scheduleId, expectedRevision: rule.revision, confirmed: true }
+    const post = (extra: object) => call(routes, '/action', { method: 'POST', body: { ...base, ...extra } })
+    const first = await post({ action: 'schedule-test', requestId: 'audit_test_1' })
+    vi.setSystemTime(Date.now() + 130000)
+    const pending = async () => JSON.stringify((await call(routes, '/attention?session=' + SESSION_A + '&scope=all')).body)
+    expect(await pending()).toContain('schedule_test_review')
+    const dismiss = { action: 'dismiss-schedule-test', previousTestId: first.body.testId }
+    expect((await post({ ...dismiss, session: SESSION_B })).status).toBe(404)
+    expect((await post({ ...dismiss, expectedRevision: rule.revision - 1 })).status).toBe(409)
+    expect((await post(dismiss)).status).toBe(200)
+    expect(await pending()).not.toContain('schedule_test_review')
+    const [test] = engine.repository.scheduleTestRows(taskId, rule.scheduleId)
+    expect(test?.requestStatus).toBe('accepted')
+    expect(test?.dismissedAt).toBeTruthy()
+    expect(schedule.calls.filter(c => c.op === 'run')).toHaveLength(1)
+  } finally { vi.useRealTimers(); await engine.dispose() }
 })

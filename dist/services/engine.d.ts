@@ -267,13 +267,13 @@ export declare const domainSchemas: {
         executionGeneration: import("zod").ZodOptional<import("zod").ZodNumber>;
         staleDetectedAt: import("zod").ZodOptional<import("zod").ZodString>;
         failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<{
-            unknown: "unknown";
             agent_error: "agent_error";
             tool_error: "tool_error";
             timeout: "timeout";
             permission: "permission";
             missing_input: "missing_input";
             external_side_effect: "external_side_effect";
+            unknown: "unknown";
         }>>;
         needsUserConfirmation: import("zod").ZodOptional<import("zod").ZodBoolean>;
         recoveryConfirmation: import("zod").ZodOptional<import("zod").ZodObject<{
@@ -308,13 +308,13 @@ export declare const domainSchemas: {
         carryOverFromRunId: import("zod").ZodOptional<import("zod").ZodString>;
         updatedAt: import("zod").ZodString;
         failureCategory: import("zod").ZodOptional<import("zod").ZodEnum<{
-            unknown: "unknown";
             agent_error: "agent_error";
             tool_error: "tool_error";
             timeout: "timeout";
             permission: "permission";
             missing_input: "missing_input";
             external_side_effect: "external_side_effect";
+            unknown: "unknown";
         }>>;
         retryPolicy: import("zod").ZodOptional<import("zod").ZodEnum<{
             safe_retry: "safe_retry";

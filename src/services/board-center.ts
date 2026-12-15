@@ -285,6 +285,7 @@ export function boardAttention(engine: TaskEngine, sessionId: string, limit: num
     }
     for (const test of latest.values()) {
       const state = engine.taskService.testState(test, byTask.get(test.taskId) ?? [])
+      if (test.dismissedAt && state.reviewState === 'review') continue
       if (!['review', 'conflict'].includes(state.reviewState)) continue
       items.push({
         itemId: test.testId,

@@ -1,3 +1,4 @@
+import { invalidProtection } from '../domain/records.js';
 import { compareTimes, parseInstant } from '../utils/occurrence.js';
 /**
  * Storage access for tasks, runs, steps and the three 1.2.0 indexes.
@@ -197,6 +198,9 @@ export class Repository {
     // -------------------------------------------------------------------------
     async protectSchedule(taskId, scheduleId, cutoff) {
         const ref = this.requireTask(taskId).scheduleRef;
+        if (!parseInstant(cutoff) || invalidProtection(ref)) {
+            throw new TaskEngineError('TASK_STORAGE_ERROR', '规则保护时间异常，请核对原记录。', { retryable: false });
+        }
         if (ref?.scheduleId === scheduleId && ref.replayFloorAt && compareTimes(ref.replayFloorAt, cutoff) >= 0)
             return;
         await this.mutateTask(taskId, undefined, current => {
@@ -587,7 +591,10 @@ export class Repository {
         await this.deleteRunIndex(run);
         await this.removeActiveRun(run.runId);
         // Keep the terminal row and pruning checkpoint until all derived data is gone.
-        if (run.pruneCutoff && run.idempotencyKey && this.getIdempotency(run.taskId, run.idempotencyKey)?.runId === run.runId) {
+        // Remove proven legacy manual reservations before their identifying row
+        // disappears. Orphaned schedule-prefixed keys cannot be safely classified.
+        const legacyManual = run.triggerType === 'manual' && run.idempotencyKey?.startsWith('schedule:');
+        if ((run.pruneCutoff || legacyManual) && run.idempotencyKey && this.getIdempotency(run.taskId, run.idempotencyKey)?.runId === run.runId) {
             await this.releaseIdempotency(run.taskId, run.idempotencyKey);
         }
         const deleted = await this.runs.delete(run.runId);
