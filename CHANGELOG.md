@@ -4,7 +4,10 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.15] - 2026-12-15
+
+- 候选版。修复旧定时标识误报、损坏的保护时间影响其他会话、空写入失败导致无法重试等问题。中断清理优先续做，离线恢复支持预览受损目标文件。
+- 批量核对独立限流，标签按大小写无关的规则去重。试触发保留宿主已知结果，可单独关闭本次提醒。修正已过去的夏令时警告、待处理列表变更提示与英文文案。
 
 - E01–E02 统一定时投递的纳秒级身份，升级时记录保护下界，清理可从中断处继续。启动、诊断和离线还原共用冲突检查。升级前请先核对保留期并备份。
 - E03–E04 分开显示投递和运行结果，新增试触发核对与单次确认。整次运行收尾只接受 `succeeded`、`failed`、`blocked` 和 `interrupted`。
