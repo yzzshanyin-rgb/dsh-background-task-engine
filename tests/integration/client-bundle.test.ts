@@ -1827,6 +1827,47 @@ describe('task center usability', () => {
     expect(textOf(await render())).toContain('TASK_REVISION_CONFLICT')
     expect(textOf(await render())).toMatch(/changed/i)
   })
+  it.each([
+    ['TASK_INVALID_ARGUMENTS', 'check the submitted fields', '检查填写内容'],
+    ['TASK_PERMISSION_DENIED', 'check permissions', '核对权限'],
+    ['TASK_SCHEDULE_FAILED', 'schedule journal', '定时操作记录'],
+    ['', 'connection', '连接'],
+  ])('explains how to recover from %s in both languages', async (code, en, zh) => {
+    for (const [language, expected] of [['zh-CN', zh], ['en-US', en]] as const) {
+      const render = await board({ language, fetchImpl: async () => {
+        if (!code) throw new Error('offline')
+        return jsonResponse({ error: { code, message: '用户输入的说明' } }, code === 'TASK_PERMISSION_DENIED' ? 403 : 400)
+      } })
+      const text = textOf(await render())
+      expect(text.toLowerCase()).toContain(expected)
+      if (code) expect(text).toContain('用户输入的说明')
+    }
+  })
+
+  it('copies diagnostics and output references without asking anyone to send a command', async () => {
+    const copied: string[] = []
+    const run = { runId: 'run_1', taskId: 'tsk_alpha', title: '巡检', status: 'succeeded' }
+    const render = await board({ clipboard: async text => { copied.push(text) }, fetchImpl: async url => {
+      if (url.includes('/diagnostics?')) return jsonResponse({ taskCount: 1, storageAvailable: true })
+      if (url.endsWith('/action')) return jsonResponse(run)
+      if (url.includes('/run?')) return jsonResponse({ run, steps: [], artifacts: [{ kind: 'host_file', ref: 'report.md', label: '报告' }] })
+      return jsonResponse(BOARD_FIXTURE)
+    } })
+    click(named(await render(), '引擎诊断'))
+    click(named(await render(), '复制脱敏诊断'))
+    const report = await render()
+    expect(textOf(report)).toContain('已复制脱敏诊断')
+    expect(textOf(report)).not.toContain('发送')
+    expect(JSON.parse(copied[0]!)).toMatchObject({ taskCount: 1 })
+    click(named(report, '任务列表'))
+    click(named(await render(), '立即执行'))
+    click(named(await render(), '复制引用'))
+    const output = textOf(await render())
+    expect(output).toContain('已复制产出引用')
+    expect(output).not.toContain('发送')
+    expect(copied[1]).toBe('report.md')
+  })
+
   it('keeps a nonempty step on cancelled removal and identifies invalid fields', async () => {
     const confirm = vi.fn(()=>false)
     const render = await board({confirm,fetchImpl:async url=>jsonResponse(url.includes('/status?') ?

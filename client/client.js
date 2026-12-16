@@ -641,7 +641,17 @@ window.__ModuleLoader__.load({
       var hint = Object.hasOwn(english, error.code) ? english[error.code] + ' (' + error.code + ')' :
         error.status ? 'Request failed (HTTP ' + error.status + '). Check the current status.' :
         'Check the connection and refresh before retrying.'
-      return tr(error.message, hint + (error.status && error.message ? ' · ' + error.message : ''))
+      var chinese = {
+        TASK_REVISION_CONFLICT: '请刷新并核对改动，再决定是否重试。',
+        TASK_INVALID_ARGUMENTS: '请检查填写内容，尤其是日期、规则和时区。',
+        TASK_PERMISSION_DENIED: '请核对权限、限制和所选会话。',
+        TASK_SCHEDULE_UNAVAILABLE: '请确认 DSH 已启用定时服务。',
+        TASK_SCHEDULE_FAILED: '请先核对定时操作记录，再决定是否重试。'
+      }
+      var action = Object.hasOwn(chinese, error.code) ? chinese[error.code] :
+        !error.status && !error.code ? '请检查连接，刷新后核对操作结果。' : ''
+      return tr([error.message, action].filter(Boolean).join(' '),
+        hint + (error.status && error.message ? ' · ' + error.message : ''))
     }
 
     function requestJson(path, params, body, signal) {
@@ -1244,7 +1254,9 @@ window.__ModuleLoader__.load({
               link ? h('a', { href: item.ref, target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer' }, item.label)
                 : h('strong', null, item.label),
               h('span', { className: 'dbte-meta' }, link ? tr(' · 链接', " · Link") : tr(' · 宿主文件', " · Host file")),
-              h(CopyPrompt, { label: tr('复制引用', "Copy reference"), text: item.ref })))
+              h(CopyPrompt, { label: tr('复制引用', "Copy reference"), text: item.ref,
+                copied: tr('已复制产出引用。','Output reference copied.'),
+                manualLabel: tr('手动复制产出引用','Copy the output reference manually') })))
           })))
     }
 
@@ -1928,7 +1940,7 @@ window.__ModuleLoader__.load({
       var selected = props.store.selection
       var operation = React.useState('pause')
       var bulkTags = React.useState('')
-      var batchConfirm = React.useState(false)
+      var batchConfirm = React.useState(null)
       var batch = props.batch
       var batchFeedback = batch.feedback
       var batchBusy = batch.busy
@@ -1951,26 +1963,31 @@ window.__ModuleLoader__.load({
         if (composing[0] || search[0] === current.query) return
         var timer = setTimeout(function () {
           setFilter(function (prev) { return { ...prev, query: search[0], pages: 1 } })
-          batchConfirm[1](false)
+          batchConfirm[1](null)
         }, 250)
         return function () { clearTimeout(timer) }
       }, [search[0], composing[0], current.query])
 
       function setField(name, value) {
         setFilter({ ...current, [name]: value, pages: 1 })
-        batchConfirm[1](false)
+        batchConfirm[1](null)
       }
 
       function clearFilter() {
         search[1]('')
         setFilter({ status: '', query: '', pages: 1, schedule: props.schedulesOnly ? 'any' : '' })
-        batchConfirm[1](false)
+        batchConfirm[1](null)
       }
 
       var selectable = (data?.items || []).filter(function (row) { return row.status !== 'archived' })
       var visibleIds = new Set(selectable.map(function (row) { return row.taskId }))
       var selectedIds = new Set(selected[0].map(function (row) { return row.taskId }))
       var hidden = selected[0].filter(function (row) { return !visibleIds.has(row.taskId) })
+      // A refresh may hide another selection while the user is reviewing the batch.
+      var reviewKey = JSON.stringify([session, operation[0], bulkTags[0],
+        selected[0].map(function (row) { return [row.taskId, row.expectedRevision] }),
+        hidden.map(function (row) { return row.taskId })])
+      var reviewed = batchConfirm[0] === reviewKey
       var extra = selectable.filter(function (row) { return !selectedIds.has(row.taskId) })
       var room = 50 - selected[0].length
       var searchPending = composing[0] || search[0] !== current.query
@@ -1980,22 +1997,22 @@ window.__ModuleLoader__.load({
       }
       function selectLoaded() {
         selected[1](selected[0].concat(extra.slice(0, room).map(target)))
-        batchConfirm[1](false)
+        batchConfirm[1](null)
       }
 
       function toggle(row) {
         var next = selected[0].filter(function (item) { return item.taskId !== row.taskId })
         if (next.length === selected[0].length && next.length < 50) next.push(target(row))
         selected[1](next)
-        batchConfirm[1](false)
+        batchConfirm[1](null)
       }
 
       function submitBatch() {
         if (searchPending || !data || locked || batch.lock.current || batch.latest.current?.targets.length || !selected[0].length) return
         var action = operation[0]
         var tags = action === 'set-tags' ? tagsOf(bulkTags[0]) : undefined
-        if ((hidden.length || action === 'archive' || tags) && !batchConfirm[0]) {
-          batchConfirm[1](true)
+        if ((hidden.length || action === 'archive' || tags) && !reviewed) {
+          batchConfirm[1](reviewKey)
           return
         }
         sendBatch({ session: session, action: action, tags: tags, targets: selected[0].slice() }, false)
@@ -2091,7 +2108,7 @@ window.__ModuleLoader__.load({
         })
         if (!checking) {
           selected[1]([])
-          batchConfirm[1](false)
+          batchConfirm[1](null)
           loaded[5]()
         }
       }
@@ -2217,7 +2234,7 @@ window.__ModuleLoader__.load({
         h('span', { className:'dbte-task-content' },
           h('span', { className: 'dbte-task-name', title: row.title }, row.title),
           row.description ? h('span', { className: 'dbte-task-meta' }, row.description) : null,
-          h('span', { className:'dbte-task-meta', title:row.schedule?.timing },
+          h('span', { className:'dbte-task-meta', title:row.schedule?.rule?.rrule || row.schedule?.timing },
             meta.join(' · '), activity.length ? null : ' · ', activity.length ? null : timeView(time)),
           activity.length ? h('span', { className:'dbte-task-meta' }, activity.join(' · ')) : null,
           row.tags?.length ? h('span', { className:'dbte-tags', title:row.tags.join(', ') },
@@ -2265,7 +2282,7 @@ window.__ModuleLoader__.load({
             value: search[0],
             onCompositionStart: function () { composing[1](true) },
             onCompositionEnd: function (event) { search[1](event.currentTarget.value); composing[1](false) },
-            onChange: function (event) { search[1](event.target.value); batchConfirm[1](false) },
+            onChange: function (event) { search[1](event.target.value); batchConfirm[1](null) },
           }),
           h('select', {
             className: 'dbte-select', 'aria-label': tr('按任务状态筛选', "Filter by task status"), value: current.status,
@@ -2312,13 +2329,13 @@ window.__ModuleLoader__.load({
             })) : null,
           selectField(tr('批量操作','Bulk action'), operation[0], [
             ['pause', tr('暂停','Pause')], ['resume', tr('恢复','Resume')], ['archive', tr('归档','Archive')], ['set-tags', tr('替换标签','Replace tags')],
-          ], function(value){operation[1](value);batchConfirm[1](false)}),
-          operation[0]==='set-tags'?inputField(tr('标签（用逗号分隔）','Tags (comma separated)'),bulkTags[0],function(v){bulkTags[1](v);batchConfirm[1](false)}):null,
-          batchConfirm[0]?h('p',null,operation[0]==='archive'?tr('确认归档选中的任务？历史记录将保留。','Archive selected tasks and retain history?'):
+          ], function(value){operation[1](value);batchConfirm[1](null)}),
+          operation[0]==='set-tags'?inputField(tr('标签（用逗号分隔）','Tags (comma separated)'),bulkTags[0],function(v){bulkTags[1](v);batchConfirm[1](null)}):null,
+          reviewed?h('p',null,operation[0]==='archive'?tr('确认归档选中的任务？历史记录将保留。','Archive selected tasks and retain history?'):
             operation[0]==='set-tags' ? replacementPrompt(selected[0], tagsOf(bulkTags[0])) :
             tr('确认对全部已选任务执行此操作？','Apply to all selected tasks?')):null,
-          button(batchConfirm[0]?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:searchPending || !data || locked || Boolean(batchFeedback[0]?.targets.length)}),
-          button(tr('清除选择','Clear selection'),function(){selected[1]([]);batchConfirm[1](false)})):null,
+          button(reviewed?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:searchPending || !data || locked || Boolean(batchFeedback[0]?.targets.length)}),
+          button(tr('清除选择','Clear selection'),function(){selected[1]([]);batchConfirm[1](null)})):null,
         results(batchFeedback[0]),
         error,
         data?.stale ? h('p',{role:'status'},tr('列表可能过期，请刷新。','List may be stale. Refresh it.')):null,
@@ -3180,9 +3197,11 @@ window.__ModuleLoader__.load({
         data.integrity?.issues?.length ? h('ul', null, data.integrity.issues.map(function (issue, index) {
           return h('li', { key: index }, [issue.kind, issue.runId, issue.taskId, issue.detail].filter(Boolean).join(' · '))
         })) : null,
-        data.integrity?.totalIssues > data.integrity.issues.length ? h('p', null,
-          tr('已显示部分问题', 'Showing a subset of issues') + ' ' + data.integrity.issues.length + '/' + data.integrity.totalIssues) : null,
-        h(CopyPrompt, { label: tr('复制脱敏诊断','Copy redacted diagnostics'), text: JSON.stringify(data, null, 2) }))
+        data.integrity?.totalIssues > (data.integrity?.issues?.length ?? 0) ? h('p', null,
+          tr('已显示部分问题', 'Showing a subset of issues') + ' ' + (data.integrity.issues?.length ?? 0) + '/' + data.integrity.totalIssues) : null,
+        h(CopyPrompt, { label: tr('复制脱敏诊断','Copy redacted diagnostics'), text: JSON.stringify(data, null, 2),
+          copied: tr('已复制脱敏诊断。','Redacted diagnostics copied.'),
+          manualLabel: tr('手动复制脱敏诊断','Copy redacted diagnostics manually') }))
           : loaded[0].phase === 'loading' ? h('p', { role: 'status' }, tr('读取诊断…','Loading diagnostics…')) : null)
     }
 
