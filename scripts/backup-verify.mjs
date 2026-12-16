@@ -227,9 +227,14 @@ async function main() {
       if ((unit?.unit?.name && unit.unit.name !== DOMAIN_NAME)
         || [unit?.unit?.version, unit?.tables?.meta?.global?.schemaVersion].some(v => v != null && ![1, SCHEMA_VERSION].includes(v))
         || error.message.includes('重复 JSON 键')) throw error
-      visibleActiveRun = Object.values(unit?.tables?.[TABLES.runs] ?? {})
-        .some(row => row?.status === 'queued' || row?.status === 'running')
-        || Object.keys(unit?.tables?.[TABLES.activeRuns] ?? {}).length > 0
+      const runs = unit?.tables?.[TABLES.runs]
+      const active = unit?.tables?.[TABLES.activeRuns]
+      // Even a damaged table can contain recognizable queued or running rows.
+      const hasLiveRow = table => (object(table) || Array.isArray(table))
+        && Object.values(table).some(row => row?.status === 'queued' || row?.status === 'running')
+      const activeIndex = object(active) ? Object.keys(active).length > 0
+        : Array.isArray(active) && active.some(row => object(row) && typeof row.runId === 'string' && row.runId)
+      visibleActiveRun = hasLiveRow(runs) || hasLiveRow(active) || activeIndex
       targetCorrupted = true
     }
   }

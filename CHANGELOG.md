@@ -4,7 +4,12 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.16] - 2026-12-16
+
+- 分离定时预览和写入限流。大批量冲突可逐项核对重试，重复核对不会重新授予已用额度。
+- 修正定时预览的缺省值、暂停提示、空时区、精确间隔换算和未填时间校验。修复定时空态与排序重置。
+- 修复标签查询误用写入配额、中文标签输入重复查询、步骤重排丢失展开状态、设置分组缺失和英文错误括号。
+- 离线恢复区分损坏的活动索引和可识别的运行记录。仍需停机、确认双份摘要并明确允许恢复受损目标。
 
 - 看板显示目标会话和排队认领指引。取消排队、删除非空步骤和跨筛选批量操作增加确认。复制产出和诊断信息后显示各自的结果。
 - 支持展开面板、折叠步骤、窄屏历史换行、输入法友好的搜索、批量已读和分组设置。改进中英文错误提示与键盘定位。

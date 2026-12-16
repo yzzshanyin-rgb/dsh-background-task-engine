@@ -112,6 +112,7 @@ export function createScheduleTool(engine) {
         }),
         output: out({
             ...TASK_FIELDS,
+            scheduleState: { type: 'string' },
             asOf: { type: 'string' },
             occurrences: { type: 'array', items: { type: 'object', properties: {
                         atUtc: { type: 'string' }, ruleZone: { type: 'string' }, source: { type: 'string' },
@@ -137,6 +138,11 @@ export function createScheduleTool(engine) {
                 return renderGeneric(args, value);
             if (record.action === 'preview') {
                 const lines = ['预计触发时间（本地估算，以宿主为准）'];
+                const warnings = record.warnings;
+                if (warnings.includes('schedule_paused'))
+                    lines.unshift('当前定时规则已暂停，以下仅为启用后的估算时间。');
+                if (warnings.includes('schedule_unlinked'))
+                    lines.unshift('当前规则已解除关联，以下时间仅供参考。');
                 for (const t of record.occurrences) {
                     const local = new Intl.DateTimeFormat('zh-CN', {
                         timeZone: t.ruleZone, dateStyle: 'short', timeStyle: 'long',
@@ -149,8 +155,8 @@ export function createScheduleTool(engine) {
                     dst_gap_skipped: '已跳过不存在的本地时间。', dst_gap_shifted: '夏令时缺失时刻已顺延。',
                     dst_fold_first: '重复时刻采用第一次。', cron_host_may_differ: 'Cron 的实际触发时间可能不同。',
                 };
-                for (const w of [...record.warnings, record.unavailableReason]) {
-                    if (w)
+                for (const w of [...warnings, record.unavailableReason]) {
+                    if (w && w !== 'schedule_paused' && w !== 'schedule_unlinked')
                         lines.push(notes[w] ?? w);
                 }
                 return [{ type: 'text', text: lines.join('\n') }];
@@ -181,18 +187,37 @@ export function createScheduleTool(engine) {
             if (action === 'preview') {
                 // Never ask the host for a receipt or use an unrelated session's task.
                 const task = taskId ? await taskOf(active, sessionId, taskId) : undefined;
-                const stored = task?.scheduleRef?.timing;
-                let rule = timing;
-                if (!rule && args.scheduleRule)
-                    rule = { kind: 'rrule', rrule: args.scheduleRule };
-                if (!rule && stored) {
+                const ref = task?.scheduleRef;
+                const stored = ref?.timing;
+                let rule;
+                if (timing || args.scheduleRule) {
+                    // Keep the existing guard against previewing a completely blank clock.
+                    if ((timing?.kind === 'daily' || timing?.kind === 'weekly') &&
+                        timing.hour === undefined && timing.minute === undefined && timing.dayOfWeek === undefined) {
+                        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请提供定时的小时或分钟。');
+                    }
+                    rule = scheduleRuleOf(timing, args.scheduleRule);
+                }
+                else if (stored) {
                     const cron = stored.cron;
+                    const zone = typeof cron?.time_zone === 'string' ? cron.time_zone.trim() : '';
                     rule = stored.kind === 'every' ? { kind: 'every', everySeconds: stored.every_seconds ?? stored.everySeconds }
-                        : stored.kind === 'cron' ? { kind: 'cron', expression: cron?.expression, timeZone: cron?.time_zone }
+                        : stored.kind === 'cron' ? { kind: 'cron', expression: cron?.expression, timeZone: zone || undefined }
                             : stored;
                 }
-                return { action, ...(task ? { taskId, title: task.title, revision: task.revision } : {}),
-                    ...previewDraft(rule, args.count) };
+                else {
+                    if (task)
+                        throw new TaskEngineError('TASK_SCHEDULE_FAILED', '该任务未关联定时规则，请提供 timing 或 scheduleRule。');
+                    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请提供 timing、scheduleRule 或任务 ID。');
+                }
+                const preview = previewDraft(rule, args.count);
+                if (!timing && !args.scheduleRule && ref && ref.state !== 'active') {
+                    preview.warnings.push('schedule_' + ref.state);
+                }
+                return {
+                    action, ...(task ? { taskId, title: task.title, revision: task.revision } : {}),
+                    ...(ref ? { scheduleState: ref.state } : {}), ...preview,
+                };
             }
             if (!taskId)
                 throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请提供任务 ID。');

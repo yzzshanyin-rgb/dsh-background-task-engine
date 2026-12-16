@@ -193,7 +193,7 @@ interface FakeForm {
   rendered: () => void
 }
 
-function createForm(values: Record<string, number>): FakeForm {
+function createForm(values: Record<string, number | boolean>): FakeForm {
   const calls: Array<Record<string, unknown>> = []
   const listeners = new Set<() => void>()
   let snapshot: Record<string, unknown> = {
@@ -972,6 +972,31 @@ describe('TOP3 task center client', () => {
     return { harness, render, posts, task, schedule, server, confirm, clipboard }
   }
 
+  it('keeps expanded steps attached to saved IDs during reordering', async () => {
+    const { render, task } = await editingFixture()
+    for (let i = 2; i <= 4; i++) task.steps.push({ ...task.steps[0]!, stepId: 'step_' + i, title: '步骤' + i })
+    click(button(await render(), '编辑'))
+    const sections = async () => findAll(await render(), n => n.type === 'details' && textOf(n).includes('完成条件'))
+    const initial = await sections()
+    expect(initial.map(n => n.props.open)).toEqual([true, false, false, false])
+    ;(initial[1]!.props.onToggle as Function)({ currentTarget: { open: true } })
+    click(button((await sections())[0]!, '下移'))
+    const moved = await sections()
+    expect(byValue(moved[0]!, '步骤2')).toBeDefined()
+    expect(moved.map(n => n.props.open)).toEqual([true, true, false, false])
+  })
+
+  it('displays whole hours when editing an hourly rule', async () => {
+    const { render, schedule, harness } = await editingFixture()
+    schedule.timing.every_seconds = 3600
+    harness.focus()
+    const page = await render()
+    const control = (label: string) => findAll(findAll(page, n => n.type === 'label' && textOf(n).startsWith(label))[0]!,
+      n => n.type === 'input' || n.type === 'select')[0]!
+    expect(control('间隔单位').props.value).toBe('3600')
+    expect(control('间隔数值').props.value).toBe('1')
+  })
+
   it('honors server review while the browser clock is behind and dismisses without resending', async () => {
     const { harness, render, posts, schedule } = await editingFixture()
     Object.assign(schedule, { latestTest: {
@@ -1056,7 +1081,7 @@ describe('TOP3 task center client', () => {
 
   it('guards unsaved schedules on outside click, navigation, session change, preview, and host refresh', async () => {
     const { harness, render, task, posts, schedule, server, confirm } = await editingFixture()
-    change(byValue(await render(), '600'), '720')
+    change(byValue(await render(), '10'), '12')  // minutes
     expect(button(await render(), '试触发一次').props.disabled).toBe(true)
     click(button(await render(), '预览下次时间'))
     const previewed = await render()
@@ -1077,18 +1102,18 @@ describe('TOP3 task center client', () => {
     const stale = await render()
     expect(textOf(stale)).toContain('任务或定时已变更')
     expect(textOf(stale)).not.toContain('预计（本地时间）')
-    expect(byValue(stale, '720')).toBeDefined()
+    expect(byValue(stale, '12')).toBeDefined()
     expect(button(stale, '保存定时').props.disabled).toBe(true)
     await submit(stale)
     expect(posts).toHaveLength(1)
     server.available = false
     harness.focus()
-    expect(byValue(await render(), '720')).toBeDefined()
+    expect(byValue(await render(), '12')).toBeDefined()
     server.available = true
     harness.focus()
     confirm.mockReturnValue(true)
     click(button(await render(), '放弃定时修改'))
-    expect(byValue(await render(), '900')).toBeDefined()
+    expect(byValue(await render(), '15')).toBeDefined()
     harness.outsideClick()
     expect(button(await render(), '保存定时')).toBeUndefined()
   })
@@ -1105,18 +1130,18 @@ describe('TOP3 task center client', () => {
     expect(button(await render(), '确认删除')).toBeUndefined()
     schedule.scheduleId = 'sched_03'
     harness.focus()
-    change(byValue(await render(), '600'), '840')
+    change(byValue(await render(), '10'), '14')  // minutes
     server.rejected = true
     await submit(await render())
     const failed = await render()
     expect(textOf(failed)).toContain('计划未保存')
-    expect(byValue(failed, '840')).toBeDefined()
+    expect(byValue(failed, '14')).toBeDefined()
     harness.outsideClick()
     server.rejected = false
     await submit(await render())
     const saved = await render()
     expect(button(saved, '放弃定时修改')).toBeUndefined()
-    expect(byValue(saved, '840')).toBeDefined()
+    expect(byValue(saved, '14')).toBeDefined()
     expect(posts).toHaveLength(2)
     expect(posts[1]).toMatchObject({ operation: 'update', expectedRevision: 2, timing: { everySeconds: 840 } })
     harness.outsideClick()
@@ -1478,8 +1503,8 @@ describe('audit UI and session priority regressions', () => {
     // Open task detail, make schedule dirty & stale, then copy schedule draft.
     ;(findAll(multiPage, node => node.props['data-task-id'] === 'tsk_alpha')[0]!.props.onClick as () => void)()
     const detail = await render()
-    const everyInput = findAll(detail, node => node.props.value === '600')[0]!
-    ;(everyInput.props.onChange as (event: unknown) => void)({ target: { value: '780' } })
+    const everyInput = findAll(detail, node => node.type === 'input' && node.props.value === '10')[0]!
+    ;(everyInput.props.onChange as (event: unknown) => void)({ target: { value: '13' } })
     await render()
     schedule.timing.every_seconds = 900
     task.revision += 1
@@ -1487,7 +1512,7 @@ describe('audit UI and session priority regressions', () => {
     const stale = await render()
     ;(buttonNamed(stale, '复制定时草稿').props.onClick as () => void)()
     await render()
-    expect(clipboard.at(-1)).toContain('780')
+    expect(clipboard.at(-1)).toContain('780')  // 13 minutes in seconds
 
     // Open task edit form and change step retryPolicy from manual_only to safe_retry.
     ;(buttonNamed(stale, '放弃定时修改').props.onClick as () => void)()
@@ -1944,6 +1969,122 @@ describe('task center usability', () => {
     change(findAll(await field('间隔数值'),n=>n.type==='input')[0]!, '3')
     expect(textOf(await render())).not.toContain('间隔从预览时刻')
   })
+  it('computes exact decimal intervals and rejects incomplete schedule fields before preview', async () => {
+    const requests: Array<{ everySeconds: number }> = []
+    const render = await board({ fetchImpl: async (url, init) => {
+      if (init?.method === 'POST') {
+        requests.push(JSON.parse(init.body as string).timing)
+        return jsonResponse({ occurrences: [] })
+      }
+      return jsonResponse(url.includes('/status?') ? { storageAvailable: true, scheduleAvailable: true } : BOARD_FIXTURE)
+    } })
+    click(named(await render(), '新建任务'))
+    async function fill(label: string, value: string) {
+      const field = findAll(await render(), n => n.type === 'label' && textOf(n).startsWith(label))[0]!
+      change(findAll(field, n => ['textarea','select','input'].includes(String(n.type)))[0]!, value)
+    }
+    async function preview() {
+      click(named(await render(), '预览下次时间'))
+      return textOf(await render())
+    }
+    await fill('规则类型','every')
+    await fill('间隔单位','3600')
+    for (const hours of ['1.1','0.14']) {
+      await fill('间隔数值', hours)
+      await preview()
+    }
+    expect(requests.map(r => r.everySeconds)).toEqual([3960, 504])
+    await fill('间隔单位','60')
+    for (const minutes of ['0.01','1.000000000000000001']) {
+      await fill('间隔数值',minutes)
+      expect(await preview()).toContain('精确到整秒')
+    }
+    for (const kind of ['daily','weekly','weekdays']) {
+      await fill('规则类型',kind)
+      await fill('小时','')
+      expect(await preview()).toContain('小时')
+      await fill('小时','0')
+      await fill('分钟','1.5')
+      expect(await preview()).toContain('分钟')
+      await fill('分钟','0')
+    }
+    await fill('规则类型','weekly')
+    await fill('时区','  ')
+    expect(await preview()).toContain('请填写时区')
+    await fill('时区','Asia/Shanghai')
+    for (const kind of ['cron','rrule']) {
+      await fill('规则类型',kind)
+      expect(await preview()).toContain(kind === 'cron' ? '请填写 Cron' : '请填写 RRULE')
+    }
+    expect(requests).toHaveLength(2)
+  })
+
+  it('distinguishes empty schedules from a filtered view and restores next-run sorting', async () => {
+    const queries: URLSearchParams[] = []
+    const render = await board({ fetchImpl: async url => {
+      queries.push(new URL(url, 'http://localhost').searchParams)
+      return jsonResponse({ items: [] })
+    } })
+    click(named(await render(), '定时计划'))
+    const page = await render()
+    expect(textOf(page)).toContain('还没有定时计划')
+    expect(named(page, '清除筛选')).toBeUndefined()
+    change(findAll(page, n => n.props['aria-label'] === '按任务状态筛选')[0]!, 'paused')
+    click(named(await render(), '清除筛选'))
+    expect(textOf(await render())).toContain('还没有定时计划')
+    expect(queries.at(-1)?.get('schedule')).toBe('any')
+    expect(queries.at(-1)?.get('sort')).toBe('next')
+  })
+
+  it('preserves the collapsed state of a new unsaved step after moving it', async () => {
+    const render = await board({ fetchImpl: async url => jsonResponse(url.includes('/status?') ? { storageAvailable: true } : BOARD_FIXTURE) })
+    click(named(await render(), '新建任务'))
+    click(named(await render(), '添加步骤'))
+    const sections = async () => findAll(await render(), n => n.type === 'details' && textOf(n).includes('完成条件'))
+    const first = (await sections())[0]!
+    change(findAll(first, n => n.props['data-input'] === 'title-0')[0]!, '第一条')
+    ;((await sections())[0]!.props.onToggle as Function)({ currentTarget: { open: false } })
+    click(named((await sections())[1]!, '上移'))
+    const moved = await sections()
+    expect(textOf(moved[1]!)).toContain('第一条')
+    expect(moved.map(n => n.props.open)).toEqual([true, false])
+  })
+
+  it('waits for composed tag input and blocks a pending bulk action', async () => {
+    const tags: string[] = []
+    const render = await board({ fetchImpl: async url => {
+      const tag = new URL(url, 'http://localhost').searchParams.get('tag')
+      if (tag) tags.push(tag)
+      return jsonResponse(BOARD_FIXTURE)
+    } })
+    click(named(await render(), '选择已加载任务（1）'))
+    const label = findAll(await render(), n => n.type === 'label' && textOf(n).trim() === '标签')[0]!
+    const tag = findAll(label, n => n.type === 'input')[0]!
+    ;(tag.props.onCompositionStart as Function)()
+    change(tag,'ri')
+    await render()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(named(await render(),'执行批量操作')?.props.disabled).toBe(true)
+    expect(tags).toEqual([])
+    ;(tag.props.onCompositionEnd as Function)({currentTarget:{value:'日报'}})
+    await render()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await render()
+    expect(tags).toEqual(['日报'])
+  })
+
+  it('shows the settings group without its first option and uses balanced English fallback text', async () => {
+    const form = createForm({ ...DEFAULTS, enableBoardNotifications: true })
+    const en = mountClient(form, [ROW_ID], { language: 'en-US' })
+    const { Component, options } = en.registrations[0]!
+    const card = en.render(Component, { view: 'page', ...(options.inject as () => object)() })
+    expect(textOf(card)).toContain('Board and notifications')
+    const render = await board({language:'en-US', fetchImpl: async () => jsonResponse({ error: {} }, 500)})
+    const text = textOf(await render())
+    expect(text).toContain('Request failed (500)')
+    expect(text).not.toContain('500）')
+  })
+
   it('rejects missing or ambiguous wall clocks and accepts an explicit offset or valid date',async()=>{
     const posts: Array<{timing:{at:string}}> = []
     const render = await board({fetchImpl: async(url,init)=>{

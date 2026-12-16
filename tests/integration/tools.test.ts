@@ -892,3 +892,50 @@ describe('organizing templates and previewing schedules from chat', () => {
     } finally { await h.dispose() }
   })
 })
+
+it('allows eleven combined tag filters without applying the write quota', async () => {
+  const h = createHarness()
+  try {
+    await createTask(h)
+    expect(expectOk(await h.call('task_list', SESSION_A, {
+      tag: 't0', tags: Array.from({ length: 10 }, (_, i) => 't' + (i + 1)),
+    })).items).toEqual([])
+  } finally { await h.dispose() }
+})
+
+it('uses schedule defaults for partial rules and explains a missing link', async () => {
+  const h = createHarness()
+  try {
+    const { taskId } = await createTask(h)
+    const preview = (input: object) => h.call('task_schedule', SESSION_A, { action: 'preview', ...input })
+    expect(expectOk(await preview({ count: 1, timing: { kind: 'daily', hour: 9, timeZone: 'UTC' } })).occurrences)
+      .toMatchObject([{ atUtc: expect.stringContaining('T09:00:00') }])
+    expect(await preview({ taskId })).toMatchObject({
+      error: { code: 'TASK_SCHEDULE_FAILED', message: expect.stringContaining('未关联') },
+    })
+  } finally { await h.dispose() }
+})
+
+it('warns on paused schedules and supports a legacy blank cron zone', async () => {
+  const h = createHarness()
+  try {
+    const { taskId } = await createTask(h)
+    const schedule = (action: string, args = {}) => h.call('task_schedule', SESSION_A, { action, taskId, ...args })
+    expectOk(await schedule('create', { timing: { kind: 'cron', expression: '0 9 * * *' } }))
+    expectOk(await schedule('pause'))
+    const paused = expectOk(await schedule('preview'))
+    expect(paused).toMatchObject({ scheduleState: 'paused', warnings: expect.arrayContaining(['schedule_paused']) })
+    expect(h.tools.get('task_schedule')!.output.render({}, paused)[0]!.text).toContain('已暂停')
+    const engine = (await import('../../src/index.js')).engineOf(h.ctx)!
+    const ref = engine.repository.requireTask(String(taskId)).scheduleRef!
+    const old = { ...ref, timing: { kind: 'cron', cron: { expression: '0 9 * * *', time_zone: ' ' } } }
+    const original = engine.taskService.get.bind(engine.taskService)
+    vi.spyOn(engine.taskService, 'get').mockImplementation((...args) => {
+      const result = original(...args)
+      return { ...result, task: { ...result.task, scheduleRef: old } }
+    })
+    expect(expectOk(await schedule('preview')).occurrences).toHaveLength(3)
+    expect(expectOk(await schedule('preview', { timing: { kind: 'every', everySeconds: 90 } })).warnings)
+      .not.toContain('schedule_paused')
+  } finally { await h.dispose() }
+})

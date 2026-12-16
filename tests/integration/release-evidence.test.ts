@@ -270,3 +270,23 @@ it('accepts a pending cascade only with durable protection for the same rule', a
   expect(readResult(createBackup())).toMatchObject({ blockedByConflict: false, issues: [] })
   expect(readResult(backupCli('verify')).blockedByConflict).toBe(false)
 })
+
+it('recovers a malformed active index but still protects readable running records', async () => {
+  const data = await hostFile(2, false)
+  await writeFile(storage, JSON.stringify(data))
+  readResult(createBackup())
+  const damaged = async (source: typeof data, index: unknown) => {
+    const bytes = JSON.stringify({ ...source, tables: { ...source.tables, [TABLES.activeRuns]: index } })
+    await writeFile(storage, bytes)
+    return readResult(backupCli('restore', '--storage', storage))
+  }
+  expect((await damaged(await hostFile(2, true), 'broken')).blockedByActiveRuns).toBe(true)
+  const live = await hostFile(2, true)
+  expect((await damaged(data, Object.values(live.tables[TABLES.activeRuns]))).blockedByActiveRuns).toBe(true)
+  expect((await damaged(data, ['broken'])).blockedByActiveRuns).toBe(false)
+  const info = await damaged(data, 'corrupted')
+  expect(info).toMatchObject({ targetCorrupted: true, blockedByActiveRuns: false })
+  const done = readResult(backupCli('restore', '--storage', storage, '--apply', '--offline',
+    '--confirm', info.sha256, '--confirm-target', info.targetSha256, '--allow-corrupted-target'))
+  expect(JSON.parse(await readFile(done.rollbackFile, 'utf8')).tables[TABLES.activeRuns]).toBe('corrupted')
+})

@@ -174,15 +174,16 @@ export function registerUiRoutes(
     const disposers: Array<() => void> = []
     const admitWrite = createWriteAdmission()
     const admitCheck = createWriteAdmission('批量核对过于频繁，请稍后重试。')
-    // One reviewed retry may borrow a single token after a large batch. Keep
-    // charging both write buckets and never exempt ordinary writes or reads.
-    const batches = new Map<string, { ids: Set<string>; action: string; reviewed: Map<string, number>; expires: number }>()
+    const admitPreview = createWriteAdmission('定时预览过于频繁，请稍后重试。')
+    // Charge both buckets. Only a reviewed item may borrow from its session,
+    // at most once per original ID and ten times per large batch.
+    const batches = new Map<string, { ids: Set<string>; action: string; reviewed: Map<string, number>; remaining: number; expires: number }>()
     const checkBatch = async (active: TaskEngine, session: string, body: Record<string, unknown>) => {
       const result = await batchStatus(active, session, body)
       const recent = batches.get(session)
       if (recent) {
-        recent.reviewed.clear()
         for (const row of result.items) {
+          recent.reviewed.delete(row.taskId)
           if (recent.ids.has(row.taskId) && row.current && !row.scheduleReviewRequired) recent.reviewed.set(row.taskId, row.current.revision)
         }
       }
@@ -195,11 +196,18 @@ export function registerUiRoutes(
         && recent.action === body.action && recent.reviewed.has(items[0]?.taskId)
         && recent.reviewed.get(items[0].taskId) === items[0].expectedRevision
       admitWrite(session, Math.max(1, Math.min(50, items.length)), retry)
+      if (retry && recent) {
+        const id = items[0].taskId
+        recent.ids.delete(id)
+        recent.reviewed.delete(id)
+        if (--recent.remaining === 0 || recent.ids.size === 0) batches.delete(session)
+        return
+      }
       batches.delete(session)
       if (items.length >= 30 && items.length <= 50 && typeof body.action === 'string' && body.action.length <= 16) {
         if (batches.size >= 512) batches.delete(batches.keys().next().value!)
         const ids = new Set<string>(items.map(item => item?.taskId).filter(id => typeof id === 'string' && id.length <= 64))
-        batches.set(session, { ids, action: body.action, reviewed: new Map(), expires: performance.now() + 5000 })
+        batches.set(session, { ids, action: body.action, reviewed: new Map(), remaining: 10, expires: performance.now() + 5000 })
       }
     }
     const binding = () => (server as WebServerLike & { host?: string }).host
@@ -239,7 +247,7 @@ export function registerUiRoutes(
       { path: `${ROUTE_PREFIX}/tasks`, handler: tasksRoute(engine) },
       { path: `${ROUTE_PREFIX}/task`, handler: taskRoute(engine) },
       { path: `${ROUTE_PREFIX}/run`, handler: runRoute(engine) },
-      { path: `${ROUTE_PREFIX}/action`, handler: actionRoute(engine, admitWrite) },
+      { path: `${ROUTE_PREFIX}/action`, handler: actionRoute(engine, admitWrite, admitPreview) },
       { path: `${ROUTE_PREFIX}/attention`, handler: attentionRoute(engine) },
       { path: `${ROUTE_PREFIX}/health-check`, handler: healthCheckRoute(engine, admitWrite) },
       { path: `${ROUTE_PREFIX}/notifications`, handler: notificationsRoute(engine) },
@@ -584,18 +592,19 @@ function notificationsRoute(engine: () => TaskEngine) {
   }
 }
 
-function actionRoute(engine: () => TaskEngine, admitWrite: WriteAdmission) {
+function actionRoute(engine: () => TaskEngine, admitWrite: WriteAdmission, admitPreview: WriteAdmission) {
   return async (req: any, res: any): Promise<void> => {
     await handle(res, async () => {
       if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
       const body = await readBody(req, 640 * 1024, operationBodyLimit)
       const session = requireSession(typeof body.session === 'string' ? body.session : undefined)
       if (body.action === 'preview-draft') {
-        admitWrite(session)
+        admitPreview(session)
         return previewDraft(body.timing, body.count)
       }
       const taskId = requireParam(typeof body.taskId === 'string' ? body.taskId : undefined, 'taskId')
-      admitWrite(session)
+      if (body.action === 'configure-schedule' && body.operation === 'preview') admitPreview(session)
+      else admitWrite(session)
       const action = requireParam(typeof body.action === 'string' ? body.action : undefined, 'action')
       const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined
       const active = engine()

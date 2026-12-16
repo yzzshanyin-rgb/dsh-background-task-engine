@@ -1260,3 +1260,57 @@ it('previews an unsaved schedule with the same validation and no task, host call
     expect(engine.taskService.list({sessionId:SESSION_A})).toEqual(before)
   } finally { await engine.dispose() }
 })
+
+it('isolates both schedule previews from a full write bucket and limits previews separately', async () => {
+  const { routes, taskId, engine } = await build()
+  const post = (path: string, body: object) => call(routes, path, { method: 'POST', body: { session: SESSION_A, ...body } })
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1)
+  try {
+    const items = Array.from({ length: 50 }, (_, i) => ({ taskId: 'tsk_other_' + i, expectedRevision: 1 }))
+    expect((await post('/batch-action', { action: 'pause', items })).status).toBe(200)
+    const preview = { timing: { kind: 'every', everySeconds: 90 }, count: 3, action: 'preview-draft' }
+    expect((await post('/action', preview)).body.occurrences).toHaveLength(3)
+    const saved = { ...preview, action: 'configure-schedule', operation: 'preview', taskId, expectedRevision: 1 }
+    expect((await post('/action', saved)).body.occurrences).toHaveLength(3)
+    expect((await post('/action', { ...saved, operation: 'create' })).status).toBe(429)
+    for (let i = 2; i < 30; i++) expect((await post('/action', preview)).status).toBe(200)
+    expect(await post('/action', preview)).toMatchObject({ status: 429, body: { error: { message: expect.stringContaining('预览') } } })
+  } finally { clock.mockRestore(); await engine.dispose() }
+})
+
+it('allows one reviewed retry per original item even after repeated status checks', async () => {
+  const { routes, engine } = await build()
+  const post = (path: string, body: object) => call(routes, path, { method: 'POST', body: { session: SESSION_A, ...body } })
+  const ids: string[] = []
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(2)
+  try {
+    for (let i = 0; i < 50; i++) {
+      const { taskId } = await engine.taskService.create({ sessionId: SESSION_A, title: '批量测试' + i, steps: THREE_STEPS })
+      ids.push(taskId)
+      if (i < 2) await engine.taskService.update({ taskId, sessionId: SESSION_A, expectedRevision: 1, favorite: true })
+    }
+    const batch = { action: 'set-tags', tags: ['ops'], items: ids.map(taskId => ({ taskId, expectedRevision: 1 })) }
+    const result = await post('/batch-action', batch)
+    expect(result.body.items.filter((i: any) => i.error?.code === 'TASK_REVISION_CONFLICT')).toHaveLength(2)
+    const check = () => post('/batch-status', { taskIds: ids.slice(0, 2) })
+    expect((await check()).status).toBe(200)
+    const retry = (n: number, expectedRevision: number) =>
+      post('/batch-action', { ...batch, items: [{ taskId: ids[n], expectedRevision }] })
+    expect((await retry(0, 1)).status).toBe(429)
+    expect((await retry(0, 2)).status).toBe(200)
+    expect((await check()).status).toBe(200)
+    expect((await retry(0, 3)).status).toBe(429)
+    expect((await retry(1, 2)).status).toBe(200)
+    expect((await check()).status).toBe(200)
+    expect((await retry(0, 3)).status).toBe(429)
+    expect((await retry(2, 2)).status).toBe(429)
+  } finally { clock.mockRestore(); await engine.dispose() }
+})
+
+it('returns an empty page when the tag query exceeds the write limit', async () => {
+  const { routes, engine } = await build()
+  try {
+    expect(await call(routes, '/tasks?session=' + SESSION_A + '&tag=' + 'x'.repeat(21)))
+      .toMatchObject({ status: 200, body: { items: [] } })
+  } finally { await engine.dispose() }
+})

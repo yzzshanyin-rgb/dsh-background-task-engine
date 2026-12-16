@@ -244,8 +244,8 @@ export class TaskService {
     list(input, board = false) {
         const owner = input.sessionId;
         const query = input.query?.trim().toLowerCase();
-        const requiredTags = normalizeTaskTags([...(input.tags ?? []), ...(input.tag ? [input.tag] : [])])
-            .map(tag => tag.toLowerCase());
+        const requiredTags = [...new Set([...(input.tags ?? []), input.tag ?? '']
+                .map(tag => tag.trim().toLowerCase()).filter(Boolean))];
         const filtered = this.repo
             .listTasksByOwner(owner)
             .filter((task) => (input.status ? task.status === input.status : true))

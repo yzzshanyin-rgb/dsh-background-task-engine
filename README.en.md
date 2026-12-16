@@ -91,11 +91,11 @@ Fourteen model-facing tools, all returning
 | `task_run_heartbeat` | Renew an active run's lease | `runId`, `executionToken?`, `note?` |
 | `task_engine_status` | Inspect engine health | `includeIntegrity?` |
 
-**Unreleased changes on the main branch**
+**Template management and schedule previews**
 
 - Reuse a `task_create` request ID only for retries of the same request in the same Session.
 - Set `favorite` and `tags` on create or update. Tags are case-insensitive with up to 10 unique values of at most 20 characters each. Omit tags to keep them or pass `[]` to clear them. Filter by one exact `tag` or require every entry in `tags`. Use `favorite: false` to list only unstarred tasks.
-- Use `task_schedule(action:"preview", timing:{kind:"daily",hour:9,minute:0,timeZone:"Asia/Shanghai"}, count:3)` to estimate 1–3 occurrences. Supply just `action:"preview"` and a `taskId` to preview a saved rule in this Session. This local estimate neither writes data nor triggers a run. Intervals start at preview time. DSH determines actual delivery. All other actions require a task ID.
+- Use `task_schedule(action:"preview", timing:{kind:"daily",hour:9,minute:0,timeZone:"Asia/Shanghai"}, count:3)` to estimate 1–3 occurrences. Supply just `action:"preview"` and a `taskId` to preview a saved rule in this Session. This local estimate neither writes data nor triggers a run. Intervals start at preview time. DSH determines actual delivery. Previewing a paused rule returns its state and a warning and leaves the rule paused. All other actions require a task ID.
 
 The available `task_schedule` actions are `preview`, `create`, `update`, `pause`, `resume`, `delete`,
 `run_now`, `status`, `reconcile`. Timing input accepts `at`, `every`, `rrule`, `cron`,
@@ -109,9 +109,9 @@ Board reads show whether a queued run's claim deadline has passed. Board start, 
 
 ## Task board
 
-In the unreleased board, expand the panel and check the Session source and ID before starting a run, especially after choosing or reusing a manually entered Session. Check the task and run ID before confirming cancellation.
+Expand the panel and check the Session source and ID before starting a run, especially after choosing or reusing a manually entered Session. Check the task and run ID before confirming cancellation.
 
-- Select up to 50 loaded tasks. Search preserves selections. Remove hidden tasks or confirm that the operation should include them.
+- Select up to 50 loaded tasks. Search preserves selections. Remove hidden tasks or confirm that the operation should include them. After a large batch, previews use a separate quota and reviewed conflicts can be retried individually.
 - Collapse steps and preview schedules before saving. Monday–Friday ignores holiday adjustments. For ambiguous local times, supply an explicit offset.
 - The entry badge briefly shows a recent pending count for this Session. Marking displayed notifications read affects only the browser session and leaves pending work open.
 

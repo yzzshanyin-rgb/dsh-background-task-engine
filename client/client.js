@@ -331,18 +331,20 @@ window.__ModuleLoader__.load({
         var cells = []
         var original = draftOf(snapshot.value)
         var changed = Object.keys(draft).some(function (key) { return draft[key] !== original[key] })
+        var pendingGroup
         for (var i = 0; i < FIELDS.length; i++) {
           var field = FIELDS[i]
           var value = draft[field.key]
+          if (field.key === 'maxTasksPerOwner') pendingGroup = tr('任务与并发','Tasks and concurrency')
+          if (field.key === 'defaultTimeoutMinutes') pendingGroup = tr('超时与记录','Timeouts and history')
+          if (field.key === 'boardRefreshSeconds') pendingGroup = tr('看板与提醒','Board and notifications')
           if (field.optional && value === undefined) continue
           var fixed = !field.boolean && field.min === field.max
           var disabled = !writable || busy || fixed
-          var group = {
-            maxTasksPerOwner: tr('任务与并发','Tasks and concurrency'),
-            defaultTimeoutMinutes: tr('超时与记录','Timeouts and history'),
-            boardRefreshSeconds: tr('看板与提醒','Board and notifications')
-          }[field.key]
-          if (group) cells.push(h('strong', { key:field.key + '-heading', style:{gridColumn:'1 / -1'} }, group))
+          if (pendingGroup) {
+            cells.push(h('strong', { key:field.key + '-heading', style:{gridColumn:'1 / -1'} }, pendingGroup))
+            pendingGroup = undefined
+          }
           cells.push(
             h(
               'label',
@@ -672,7 +674,7 @@ window.__ModuleLoader__.load({
               {status:response.status,retryAfter:retrySeconds(response)})
           }
           if (!response.ok || (payload && payload.error)) {
-            var message = payload && payload.error && payload.error.message ? payload.error.message : tr('请求失败（', "Request failed (") + response.status + '）'
+            var message = payload && payload.error && payload.error.message ? payload.error.message : tr('请求失败（' + response.status + '）', 'Request failed (' + response.status + ')')
             var failure = new Error(message)
             failure.code = payload && payload.error ? payload.error.code : undefined
             failure.status=response.status
@@ -1957,16 +1959,19 @@ window.__ModuleLoader__.load({
         return { ...row.lastRun, title: row.title }
       }), session + '/' + current.status + '/' + current.query.trim())
 
+      var tagSearch = React.useState(current.tag ?? '')
+      var tagComposing = React.useState(false)
       var search = React.useState(current.query)
       var composing = React.useState(false)
       React.useEffect(function () {
-        if (composing[0] || search[0] === current.query) return
+        if (composing[0] || tagComposing[0]) return
+        if (search[0] === current.query && tagSearch[0] === (current.tag ?? '')) return
         var timer = setTimeout(function () {
-          setFilter(function (prev) { return { ...prev, query: search[0], pages: 1 } })
+          setFilter(function (prev) { return { ...prev, query: search[0], tag: tagSearch[0], pages: 1 } })
           batchConfirm[1](null)
         }, 250)
         return function () { clearTimeout(timer) }
-      }, [search[0], composing[0], current.query])
+      }, [search[0], composing[0], tagSearch[0], tagComposing[0], current.query, current.tag])
 
       function setField(name, value) {
         setFilter({ ...current, [name]: value, pages: 1 })
@@ -1975,7 +1980,8 @@ window.__ModuleLoader__.load({
 
       function clearFilter() {
         search[1]('')
-        setFilter({ status: '', query: '', pages: 1, schedule: props.schedulesOnly ? 'any' : '' })
+        tagSearch[1]('')
+        setFilter({ status: '', query: '', pages: 1, ...(props.schedulesOnly ? { schedule: 'any', sort: 'next' } : {}) })
         batchConfirm[1](null)
       }
 
@@ -1990,7 +1996,8 @@ window.__ModuleLoader__.load({
       var reviewed = batchConfirm[0] === reviewKey
       var extra = selectable.filter(function (row) { return !selectedIds.has(row.taskId) })
       var room = 50 - selected[0].length
-      var searchPending = composing[0] || search[0] !== current.query
+      var searchPending = composing[0] || search[0] !== current.query ||
+        tagComposing[0] || tagSearch[0] !== (current.tag ?? '')
       function target(row) {
         return { taskId: row.taskId, expectedRevision: row.revision, title: row.title,
           status: row.status, tags: row.tags || [] }
@@ -2264,11 +2271,14 @@ window.__ModuleLoader__.load({
       if (!data) {
         rows = error ? null : h('div', { className: 'dbte-list-message', role: 'status' }, tr('读取任务列表…', "Loading tasks\u2026"))
       } else if (data.items.length === 0 && !error) {
-        var filtered = Boolean(current.status || current.query.trim() || current.favorite || current.tag || current.schedule || current.runStatus)
+        var scheduleFiltered = current.schedule && !(props.schedulesOnly && current.schedule === 'any')
+        var filtered = Boolean(current.status || current.query.trim() || current.favorite || current.tag || scheduleFiltered || current.runStatus)
         rows = h('div', { className: 'dbte-list-message' },
-          h('strong', null, filtered ? tr('没有匹配的任务', "No matching tasks") : tr('还没有任务', "No tasks yet")),
+          h('strong', null, filtered ? tr('没有匹配的任务', "No matching tasks") : props.schedulesOnly
+            ? tr('还没有定时计划', 'No schedules yet') : tr('还没有任务', "No tasks yet")),
           filtered
             ? h('div', null, h('button', { type: 'button', className: 'dbte-btn', onClick: clearFilter }, tr('清除筛选', "Clear filters")))
+            : props.schedulesOnly ? h('p', null, tr('在任务详情中添加定时计划。','Add a schedule in task details.'))
             : h(CopyPrompt, { label: tr('复制示例指令', "Copy example prompt"), text: exampleTask() }))
       } else {
         rows = h('div', { className: 'dbte-task-list', ref: listRef }, data.items.map(taskRow))
@@ -2310,7 +2320,14 @@ window.__ModuleLoader__.load({
             selectField(tr('收藏','Favorites'), current.favorite ?? '',
               [['', tr('全部','All')], ['true', tr('已收藏','Favorites only')], ['false', tr('未收藏','Not favorited')]],
               function (value) { setField('favorite', value) }),
-            inputField(tr('标签','Tag'), current.tag ?? '', function (value) { setField('tag', value) }, { maxLength: 20 }),
+            inputField(tr('标签','Tag'), tagSearch[0], function (value) {
+              tagSearch[1](value)
+              batchConfirm[1](null)
+            }, {
+              maxLength: 20,
+              onCompositionStart: function () { tagComposing[1](true) },
+              onCompositionEnd: function (event) { tagSearch[1](event.currentTarget.value); tagComposing[1](false) }
+            }),
             selectField(tr('排序','Sort'), current.sort ?? 'updated', [
               ['updated', tr('收藏优先、最近更新','Favorites, then updated')], ['created', tr('创建时间','Created')],
               ['last-run', tr('最近运行','Last run')], ['name', tr('名称','Name')], ['next', tr('下次定时','Next occurrence')],
@@ -2587,10 +2604,15 @@ window.__ModuleLoader__.load({
         }
       }
       if (timing.kind === 'at') { result.explicit = true; result.at = timing.at ?? '' }
-      if (timing.kind === 'every') result.everySeconds = String(timing.every_seconds ?? 3600)
+      if (timing.kind === 'every') {
+        result.everySeconds = String(timing.every_seconds ?? timing.everySeconds ?? 3600)
+        result.unit = String([86400, 3600, 60, 1].find(function (unit) {
+          return Number(result.everySeconds) % unit === 0
+        }) || 1)
+      }
       if (timing.kind === 'cron') {
         result.expression = timing.cron?.expression ?? ''
-        result.timeZone = timing.cron?.time_zone ?? result.timeZone
+        result.timeZone = timing.cron?.time_zone?.trim() || 'Asia/Shanghai'
       }
       return result
     }
@@ -2616,7 +2638,35 @@ window.__ModuleLoader__.load({
       } catch (error) { return '' }
     }
 
+    // Parse the decimal text exactly. Keep fractional seconds invalid even
+    // when converting them to a binary float would silently round them.
+    function intervalSeconds(input, units) {
+      if (input.length > 80) return ''
+      var match = /^(\d*\.?\d+)(?:e([+-]?\d+))?$/i.exec(input.trim())
+      if (!match) return ''
+      var parts = match[1].split('.')
+      var scale = (parts[1] || '').length - Number(match[2] || 0)
+      if (Math.abs(scale) > 90) return ''
+      var seconds = BigInt(parts.join('')) * BigInt(units)
+      var factor = 10n ** BigInt(Math.abs(scale))
+      if (scale <= 0) return String(seconds * factor)
+      return seconds % factor === 0n ? String(seconds / factor) : ''
+    }
+
     function timingProblem(value) {
+      function inRange(text, max) {
+        return String(text ?? '').trim() && Number.isInteger(Number(text)) && Number(text) >= 0 && Number(text) <= max
+      }
+      if (['daily', 'weekly', 'weekdays'].includes(value.kind)) {
+        if (!inRange(value.hour, 23)) return tr('小时应为 0 到 23 的整数。','Enter an hour from 0 to 23.')
+        if (!inRange(value.minute, 59)) return tr('分钟应为 0 到 59 的整数。','Enter a minute from 0 to 59.')
+        if (value.kind === 'weekly' && !inRange(value.dayOfWeek, 6)) return tr('请选择星期。','Select a weekday.')
+      }
+      if (['daily', 'weekly', 'weekdays', 'cron'].includes(value.kind) && !value.timeZone.trim())
+        return tr('请填写时区。','Enter a time zone.')
+      if (value.kind === 'cron' && !value.expression.trim()) return tr('请填写 Cron 表达式。','Enter a Cron expression.')
+      if (value.kind === 'rrule' && !value.rrule.trim()) return tr('请填写 RRULE 规则。','Enter an RRULE.')
+
       if (value.kind === 'at' && !value.explicit && !localInstant(value))
         return tr('请检查时间和时区。遇到夏令时跳过或重复的钟点，请换时间或手填带偏移量的时间。',
           'Check the time and zone. For missing or repeated local times, choose another time or specify an offset.')
@@ -2663,11 +2713,17 @@ window.__ModuleLoader__.load({
           button(value.explicit ? tr('使用日期选择器','Use date picker') : tr('手填带偏移的时间','Specify an offset'),
             function () { change('explicit')(!value.explicit) }, { 'data-variant':'ghost' })) : null,
         value.kind === 'every' ? h('div', { className:'dbte-field-row' },
-          inputField(tr('间隔数值','Interval'), value.everySeconds === '' ? '' : String(Number(value.everySeconds) / units),
-            function (input) { change('everySeconds')(input === '' ? '' : String(Number(input) * units)) },
+          inputField(tr('间隔数值','Interval'), value.intervalInput ?? String(Number(value.everySeconds) / units),
+            function (input) {
+              props.onChange({ ...value, intervalInput: input, everySeconds: intervalSeconds(input, units) })
+            },
             { type:'number', step:'any', min:60 / units, max:2592000 / units, required:true }),
           selectField(tr('间隔单位','Interval unit'), String(units),
-            [['1',tr('秒','Seconds')],['60',tr('分钟','Minutes')],['3600',tr('小时','Hours')],['86400',tr('天','Days')]], change('unit'))) : null,
+            [['1',tr('秒','Seconds')],['60',tr('分钟','Minutes')],['3600',tr('小时','Hours')],['86400',tr('天','Days')]], function (unit) {
+              if (value.everySeconds === '') {
+                props.onChange({ ...value, unit: unit, everySeconds: intervalSeconds(value.intervalInput ?? '', Number(unit)) })
+              } else props.onChange({ ...value, unit: unit, intervalInput: undefined })
+            })) : null,
         ['daily', 'weekly', 'weekdays', 'cron'].includes(value.kind) || (value.kind === 'at' && !value.explicit)
           ? h('div', null, inputField(tr('时区','Time zone'), value.timeZone, change('timeZone'),
               { required:true, list:zoneList, maxLength:64, placeholder:'Asia/Shanghai' }),
@@ -2687,7 +2743,9 @@ window.__ModuleLoader__.load({
           maxLength: 1000, rows: 3, onChange: function (event) { change('rrule')(event.target.value) } })) : null)
     }
 
-    function blankStep() { return { title: '', instruction: '', completionCriteria: '', required: true } }
+    // A symbol survives local object spreads but stays out of copied JSON and requests.
+    var draftStepKey = Symbol('draftStep')
+    function blankStep() { return { [draftStepKey]: 'draft-' + newRecoveryRequestId(), title: '', instruction: '', completionCriteria: '', required: true } }
 
     function taskDraft(task) {
       return { title: task?.title ?? '', description: task?.description ?? '', tags: (task?.tags ?? []).join(', '),
@@ -2720,7 +2778,19 @@ window.__ModuleLoader__.load({
       // and its expectedRevision must travel together until an explicit rebase.
       var draft = React.useState(null)
       var task = draft[0]?.base ?? props.task
-      var value = draft[0]?.value ?? taskDraft(task)
+      var initialDraft = React.useState(function () { return taskDraft(null) })
+      var value = draft[0]?.value ?? (task ? taskDraft(task) : initialDraft[0])
+      var openSteps = React.useState(function () { return new Map() })
+      function rememberOpen(key, open) {
+        openSteps[1](function (prev) {
+          return prev.get(key) === open ? prev : new Map(prev).set(key, open)
+        })
+      }
+      function revealStep(section) {
+        if (!section) return
+        section.open = true
+        if (section.dataset?.stepKey) rememberOpen(section.dataset.stepKey, true)
+      }
       var archived = props.task?.status === 'archived'
       var diff = task && task.revision !== props.task.revision ? compareTaskDraft(task, value, props.task) : null
       var timing = React.useState(blankTiming)
@@ -2756,7 +2826,7 @@ window.__ModuleLoader__.load({
         var input = formRef.current?.querySelector('[data-input="' + name + '"]')
         if (input) {
           var section = input.closest('details')
-          if (section) section.open = true
+          revealStep(section)
           input.focus()
           input.scrollIntoView?.({ block: 'center' })
         }
@@ -2860,7 +2930,7 @@ window.__ModuleLoader__.load({
       return h('form', { className: 'dbte-form', ref: formRef, onSubmit: submit,
         onInvalidCapture: function (event) {
           var step = event.target.closest('details')
-          if (step) step.open = true
+          revealStep(step)
         }, 'aria-label': task ? tr('编辑任务','Edit task') : tr('新建任务','New task') },
         h('div', { className: 'dbte-head' }, h('h3', null, task ? tr('编辑任务','Edit task') : tr('新建任务','New task')),
           button(tr('返回','Back'), leave, { disabled: busy[0] })),
@@ -2887,8 +2957,11 @@ window.__ModuleLoader__.load({
           h('legend', null, tr('步骤','Steps')),
           value.steps.map(function (step, index) {
             var prefix = tr('步骤 ','Step ') + (index + 1)
-            return h('details', { className:'dbte-form-block', key:step.stepId ?? index,
-              open: !step.stepId || task?.steps.length <= 3 || index === 0 },
+            var key = step.stepId ?? step[draftStepKey]
+            var initiallyOpen = !step.stepId || task?.steps.length <= 3 || task?.steps[0]?.stepId === step.stepId
+            return h('details', { className:'dbte-form-block', key: key, 'data-step-key': key,
+              open: openSteps[0].get(key) ?? initiallyOpen,
+              onToggle: function (event) { rememberOpen(key, event.currentTarget.open) } },
               h('summary', null, prefix, ' · ', step.title || tr('未命名','Untitled'),
                 step.required === false ? tr(' · 可选',' · Optional') : tr(' · 必需',' · Required')),
               inputField(tr('标题','Title'), step.title, function (next) { changeStep(index, 'title', next) }, { ...fieldState('title-' + index), required: true, maxLength: 120 }),
