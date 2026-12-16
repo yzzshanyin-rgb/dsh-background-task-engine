@@ -241,7 +241,7 @@ window.__ModuleLoader__.load({
         var ops = []
         for (var i = 0; i < FIELDS.length; i++) {
           var field = FIELDS[i]
-          if (field.optional && draft[field.key] === undefined) continue
+          if (field.key === 'maxParallelRunsPerTask' || (field.optional && draft[field.key] === undefined)) continue
           var problem = checkField(field, draft[field.key])
           if (problem !== null) {
             setNotice({ kind: 'error', text: problem })
@@ -329,11 +329,20 @@ window.__ModuleLoader__.load({
 
       if (ready && draft !== null) {
         var cells = []
+        var original = draftOf(snapshot.value)
+        var changed = Object.keys(draft).some(function (key) { return draft[key] !== original[key] })
         for (var i = 0; i < FIELDS.length; i++) {
           var field = FIELDS[i]
           var value = draft[field.key]
           if (field.optional && value === undefined) continue
-          var disabled = !writable || busy
+          var fixed = !field.boolean && field.min === field.max
+          var disabled = !writable || busy || fixed
+          var group = {
+            maxTasksPerOwner: tr('任务与并发','Tasks and concurrency'),
+            defaultTimeoutMinutes: tr('超时与记录','Timeouts and history'),
+            boardRefreshSeconds: tr('看板与提醒','Board and notifications')
+          }[field.key]
+          if (group) cells.push(h('strong', { key:field.key + '-heading', style:{gridColumn:'1 / -1'} }, group))
           cells.push(
             h(
               'label',
@@ -343,12 +352,12 @@ window.__ModuleLoader__.load({
               h(
                 'span',
                 { className: 'dbte-row' },
-                field.boolean ? h('select', { className: 'dbte-select', value: value, disabled: disabled,
-                  onChange: function (currentField) { return function (event) { onChange(currentField.key, event.target.value) } }(field),
-                }, h('option', { value: 'true' }, tr('开启', "On")), h('option', { value: 'false' }, tr('关闭', "Off"))) : h('input', {
+                field.boolean ? h('input', { type:'checkbox', checked:value === 'true', disabled:disabled,
+                  onChange: function (currentField) { return function (event) { onChange(currentField.key, String(event.target.checked)) } }(field),
+                }) : h('input', {
                   className: 'dbte-input',
                   type: 'number',
-                  inputMode: 'numeric',
+                  inputMode: 'numeric', readOnly: fixed,
                   min: field.min,
                   max: field.max,
                   step: 1,
@@ -363,7 +372,7 @@ window.__ModuleLoader__.load({
                 h(
                   'button',
                   {
-                    className: 'dbte-reset',
+                    className: 'dbte-reset', hidden: fixed,
                     type: 'button',
                     disabled: disabled,
                     title: tr('恢复默认值', "Restore default"),
@@ -388,6 +397,7 @@ window.__ModuleLoader__.load({
             busy ? tr('保存中…', "Saving…") : tr('保存', "Save"),
           ),
         ]
+        if (changed) foot.push(h('span', { key:'dirty', role:'status' }, tr('有未保存的修改','Unsaved changes')))
         if (notice !== null) {
           foot.push(
             h('span', { className: 'dbte-note', key: 'note', 'data-kind': notice.kind, role: 'status' }, notice.text),
@@ -424,7 +434,7 @@ window.__ModuleLoader__.load({
       'border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit;cursor:pointer}',
       '.dbte-chip:hover,.dbte-chip[data-active="true"]{background:rgba(127,127,127,.12)}',
       '.dbte-panel[popover]{display:none;position:fixed;inset:auto 12px 12px 12px;margin:0 auto;box-sizing:border-box;',
-      'width:min(38rem,calc(100vw - 24px));max-height:56dvh;overflow:hidden;padding:0;',
+      'width:min(42rem,calc(100vw - 24px));max-height:min(72dvh,680px);overflow:hidden;padding:0;',
       '--dbte-line:color-mix(in srgb,CanvasText 13%,Canvas);--dbte-soft:color-mix(in srgb,CanvasText 4%,Canvas);',
       '--dbte-muted:color-mix(in srgb,CanvasText 65%,Canvas);--dbte-accent:light-dark(#2e51a2,#b6c7ff);',
       'border:1px solid var(--dbte-line);border-radius:16px;',
@@ -432,8 +442,50 @@ window.__ModuleLoader__.load({
       '.dbte-panel:popover-open{display:flex;flex-direction:column}',
       '@supports (position-area:top span-all) and (left:anchor(left)){',
       '.dbte-panel[popover]{position-area:top span-all;inset:auto;',
-      'left:clamp(12px,anchor(left),max(12px,calc(100% - 38rem - 12px)));',
-      'margin:0 0 8px;align-self:end;max-height:min(56dvh,calc(100% - 20px))}}',
+      'left:clamp(12px,anchor(left),max(12px,calc(100% - 42rem - 12px)));',
+      'margin:0 0 8px;align-self:end;max-height:min(72dvh,680px,calc(100% - 20px))}}',
+      '.dbte-panel[popover][data-wide=true]{position-area:none;inset:0;margin:auto;width:min(62rem,calc(100vw - 24px));height:86dvh;max-height:86dvh}',
+      '.dbte-panel .dbte-filters{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:0 0 8px}',
+      '.dbte-panel .dbte-filters details.dbte-form-block{border:0;padding:4px 0;gap:0;color:var(--dbte-muted)}',
+      '.dbte-panel .dbte-filters details[open]{width:100%}.dbte-filters summary{font-weight:550}',
+      '.dbte-filters .dbte-field-row{padding-block:8px}',
+      '.dbte-panel .dbte-board-body .dbte-toolbar{margin-bottom:5px}',
+      '.dbte-panel .dbte-management-row{border:1px solid var(--dbte-line);border-radius:12px;padding:7px 10px;box-sizing:border-box}',
+      '.dbte-panel .dbte-management-row:focus-within,.dbte-panel .dbte-management-row:hover{border-color:var(--dbte-accent)}',
+      '.dbte-panel .dbte-management-row .dbte-task-row{border:none;padding:2px 0;background:transparent}',
+      '.dbte-panel .dbte-management-row .dbte-btn[data-variant=primary]{background:var(--dbte-soft);color:var(--dbte-accent);border-color:transparent}',
+      '.dbte-panel .dbte-management-row .dbte-btn[data-variant=primary]:hover:not(:disabled){background:var(--dbte-accent);color:Canvas}',
+      '.dbte-panel .dbte-board-body{overflow-wrap:anywhere;scroll-padding-top:58px}',
+      '.dbte-panel .dbte-board-header{max-height:35dvh;overflow:auto}',
+      '.dbte-panel .dbte-board-header .dbte-btn:not(.dbte-close),.dbte-panel .dbte-center-nav .dbte-btn{border:0;background:transparent;padding:5px 8px}',
+      '.dbte-panel .dbte-center-nav .dbte-btn[aria-pressed=true]{background:var(--dbte-soft);color:var(--dbte-accent);box-shadow:none}',
+      '.dbte-panel .dbte-center-nav{gap:3px}',
+      '.dbte-board [data-count]::after{content:attr(data-count);margin-inline-start:4px;padding:1px 5px;border-radius:10px;font-size:11px;background:light-dark(#fbe3da,#662d21);color:light-dark(#932700,#ffddce)}',
+      '.dbte-panel .dbte-btn:is([data-variant=primary],[type=submit]){background:var(--dbte-accent);color:Canvas;border-color:transparent;font-weight:600}',
+      '.dbte-panel .dbte-btn:is([data-variant=primary],[type=submit]):hover:not(:disabled){background:var(--dbte-accent);filter:brightness(1.1)}',
+      '.dbte-panel .dbte-btn:is([data-variant=ghost],[data-variant=star]){background:transparent;border-color:transparent;color:var(--dbte-accent);padding-inline:4px}',
+      '.dbte-panel .dbte-btn[data-variant=star]{font-size:18px;line-height:1}',
+      '.dbte-panel .dbte-btn[data-variant=star][aria-pressed=true]{color:light-dark(#945900,#ffcc65)}',
+      '.dbte-panel summary{cursor:pointer}',
+      '.dbte-panel .dbte-schedule{border-block:1px solid var(--dbte-line);padding-block:12px;margin-block:12px}',
+      '.dbte-flow,.dbte-tags{display:flex;gap:5px;flex-wrap:wrap;font-size:12px}',
+      '.dbte-flow span,.dbte-tags span{border-radius:6px;padding:2px 6px;background:var(--dbte-soft);overflow-wrap:anywhere}',
+      '.dbte-panel .dbte-task-content{display:grid;min-width:0;gap:4px}',
+      '.dbte-panel .dbte-task-content .dbte-task-meta{font-size:12px;line-height:1.4}',
+      '.dbte-panel .dbte-task-content .dbte-task-name{font-size:14px}',
+      '.dbte-panel .dbte-btn{max-width:100%;white-space:normal;overflow-wrap:anywhere}',
+      '.dbte-panel .dbte-row,.dbte-panel .dbte-head{flex-wrap:wrap}',
+      '.dbte-panel .dbte-kv{grid-template-columns:minmax(0,auto) minmax(0,1fr)}',
+      '.dbte-panel .dbte-board-header .dbte-session{max-width:100%}',
+      '.dbte-panel .dbte-board-body .dbte-notice{margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;opacity:1}',
+      '@media(max-width:640px){.dbte-panel .dbte-board-header{gap:3px;padding:7px 10px}.dbte-board-body{padding:9px 10px}',
+      '.dbte-panel .dbte-board-body .dbte-toolbar{grid-template-columns:minmax(0,1fr) auto auto;gap:5px}',
+      '.dbte-panel .dbte-board-body .dbte-task-row{grid-template-columns:minmax(0,1fr)}.dbte-panel .dbte-task-status{justify-content:start}',
+      '.dbte-panel .dbte-board-body .dbte-management-row{grid-template-columns:minmax(0,1fr) auto;gap:6px}',
+      '.dbte-panel .dbte-board-body .dbte-task-actions{display:grid;grid-template-columns:auto auto;justify-items:center;gap:2px 4px}',
+      '.dbte-panel .dbte-task-actions [data-variant=primary]{grid-column:1 / -1}',
+      '.dbte-panel .dbte-board-body .dbte-center-nav{gap:2px;margin:0 0 6px;padding-bottom:5px}',
+      '.dbte-panel .dbte-board-body .dbte-center-nav .dbte-btn{font-size:12px;padding:3px 6px;min-height:28px}}',
       '.dbte-panel .dbte-session{font-size:12px;min-width:0;overflow-wrap:anywhere;cursor:pointer}',
       '.dbte-session[data-manual]{background:light-dark(#fff2cd,#543a12);color:light-dark(#71490b,#ffdf94);padding:4px 8px;border-radius:8px}',
       '.dbte-panel .dbte-callout{padding:10px 12px;margin:8px 0;background:var(--dbte-soft);border-inline-start:3px solid var(--dbte-accent);overflow-wrap:anywhere}',
@@ -452,7 +504,7 @@ window.__ModuleLoader__.load({
       '.dbte-panel .dbte-head h4{margin:0;font-size:13px;font-weight:650;overflow-wrap:anywhere}',
       '.dbte-panel .dbte-spacer{flex:1 1 auto}',
       '.dbte-panel .dbte-btn{border:1px solid var(--dbte-line);background:Canvas;color:inherit;font:inherit;',
-      'cursor:pointer;padding:5px 10px;min-height:30px;border-radius:8px;white-space:nowrap}',
+      'cursor:pointer;padding:5px 10px;min-height:30px;border-radius:8px;white-space:normal}',
       '.dbte-panel .dbte-btn:hover:not(:disabled){background:var(--dbte-soft)}',
       '.dbte-panel .dbte-btn:disabled{opacity:.45;cursor:not-allowed}',
       '.dbte-panel .dbte-close{display:grid;place-items:center;width:30px;padding:0;border-color:transparent;',
@@ -1196,6 +1248,27 @@ window.__ModuleLoader__.load({
           })))
     }
 
+    function Observation(props) {
+      var now = React.useState(Date.now)
+      var deadline = Date.parse(props.until)
+      React.useEffect(function () {
+        if (!Number.isFinite(deadline)) return
+        var timer
+        function tick() {
+          var current = Date.now()
+          now[1](current)
+          if (current < deadline) timer = setTimeout(tick, Math.min(1000, deadline - current))
+          else props.refresh()
+        }
+        tick()
+        return function () { clearTimeout(timer) }
+      }, [deadline])
+      var left = Math.ceil((deadline - now[0]) / 1000)
+      return h('p', { className:'dbte-meta', role:'timer' }, left > 0 ?
+        tr('正在观察投递与认领，约剩 ', 'Watching delivery and claim for about ') + left + tr(' 秒','s') :
+        tr('等待服务端核对，请勿重发。','Awaiting server verification. Do not resend.'))
+    }
+
     function ScheduleDetails(props) {
       var schedule = props.schedule
       var confirmation = React.useState(false)
@@ -1281,12 +1354,18 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbte-head' }, h('h4', null, tr('定时', "Schedule")), h('span', { className: 'dbte-spacer' }),
           h('button', { type: 'button', className: 'dbte-btn', disabled: !canStart || busy[0],
             onClick: function () { confirmation[1](confirmationKey) } }, needsReview && token ? tr('另发一次试触发','Send another test') : tr('试触发一次', "Test schedule once"))),
+        schedule.timing ? h('strong', null, ruleText(schedule)) : null,
         h('p', null, tr('规则','Rule ') + labelOf({ active: tr('已启用','Active'), paused: tr('已暂停', "Paused"), unlinked: tr('已解除','Unlinked') }, schedule.state) + ' · ' + nextLabel),
         !schedule.canTest ? h('p', { className: 'dbte-meta' }, schedule.hostStatus === 'unavailable'
           ? tr('宿主未提供 Schedule 服务','Schedule service unavailable') : schedule.hostStatus === 'unverified'
             ? tr('无法核验宿主规则','Could not verify the host rule') : schedule.hostStatus === 'missing'
             ? tr('宿主中没有该规则，请核对定时计划。','Rule missing on the host. Check the schedule.')
             : tr('请在 DSH 原生定时中核对启用状态和目标会话。','Check the status and target session in DSH Schedule.')) : null,
+        h('div', { className:'dbte-flow' },
+          h('span', null, tr('宿主投递','Host delivery'), ' · ', schedule.latestDelivery?.deliveredAt
+            ? shortTime(schedule.latestDelivery.deliveredAt) : tr('待核验','Unverified')),
+          h('span', null, tr('匹配运行','Matching run'), ' · ', schedule.latestDelivery?.run
+            ? runLabel(schedule.latestDelivery.run) : tr('未匹配','Not matched'))),
         schedule.latestDelivery ? h('p', null,
           tr('最近投递 · ', "Latest delivery \u00b7 ") + shortTime(schedule.latestDelivery.deliveredAt) + ' · ',
           schedule.latestDelivery.run ? h('button', { type: 'button', className: 'dbte-btn',
@@ -1301,6 +1380,7 @@ window.__ModuleLoader__.load({
           schedule.latestScheduledRun.occurrenceVerified ? tr(' · 已有触发标识',' · Trigger ID recorded') : tr(' · 触发未核验',' · Unverified trigger'),
           h('button', { type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(schedule.latestScheduledRun.runId) } }, tr('查看定时运行', "View scheduled run"))) : tr('尚无定时运行记录', "No scheduled runs yet"),
+        tracking && !test.run ? h(Observation, { key:test.testId, until:test.reviewAfter || test.trackUntil, refresh:props.refresh }) : null,
         test ? h('p', { role: 'status' }, test.run ? null : test.reviewState === 'still_processing'
           ? tr('仍在处理，请勿重发','Still processing. Do not resend.') : test.correlation === 'conflict'
             ? tr('证据冲突，请核对原会话','Conflicting records. Check the original session.') : labels[test.requestStatus],
@@ -1392,7 +1472,7 @@ window.__ModuleLoader__.load({
       }
       if (task.status === 'active') {
         actions.push(h('button', { type: 'button', key: 'execute', className: 'dbte-btn',
-          disabled: props.busy, onClick: function () { props.onStartRun(task) } }, tr('立即执行', "Run now")))
+          'data-variant':'primary', disabled: props.busy, onClick: function () { props.onStartRun(task) } }, tr('立即执行', "Run now")))
       }
       if (task.status !== 'archived') {
         actions.push(
@@ -1413,7 +1493,7 @@ window.__ModuleLoader__.load({
           h(
             'button',
             {
-              key: 'archive',
+              key: 'archive', 'data-variant':'danger',
               className: 'dbte-btn',
               disabled: props.busy,
               onClick: function () {
@@ -1441,7 +1521,11 @@ window.__ModuleLoader__.load({
           ),
           h('span', { className: 'dbte-spacer' }),
           h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, tr('刷新', "Refresh")),
-          actions,
+          actions.filter(function (a) { return ['execute','edit','favorite'].includes(a.key ?? a.props.key) }),
+          h('details', null, h('summary', null, tr('更多操作','More actions')),
+            h('div', { className:'dbte-head' }, actions.filter(function (a) {
+              return !['execute','edit','favorite'].includes(a.key ?? a.props.key)
+            }))),
         ),
         task.status === 'active' ? runHint() : null,
         h('div', { className: 'dbte-id' }, task.taskId + ' · revision ' + task.revision),
@@ -1461,11 +1545,11 @@ window.__ModuleLoader__.load({
           data.latestSuccessfulRun.summary ? h('p', null, data.latestSuccessfulRun.summary) : null,
           h(RunArtifacts, { items: data.latestSuccessfulRun.artifacts })) : null,
         task.tags?.length ? h('p', { className: 'dbte-meta' }, tr('标签 ','Tags ') + task.tags.join('、')) : null,
-        h(ScheduleEditor, { key: task.taskId, setDirty: props.setScheduleDirty,
-          session: session, task: task, schedule: data.schedule,
-          available: data.scheduleAvailable, refresh: props.onChanged }),
-        data.schedule ? h(ScheduleDetails, { key: data.schedule.scheduleId, schedule: data.schedule,
-          task: task, session: session, scheduleDirty: props.scheduleDirty, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : h('p', null, tr('未关联定时', "No schedule")),
+        h('section', { className:'dbte-schedule' },
+          data.schedule ? h(ScheduleDetails, { key: data.schedule.scheduleId, schedule: data.schedule,
+          task: task, session: session, scheduleDirty: props.scheduleDirty, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : null,
+          h(ScheduleEditor, { key:task.taskId, setDirty:props.setScheduleDirty, session:session, task:task,
+            schedule:data.schedule, available:data.scheduleAvailable, refresh:props.onChanged })),
         h(
           'ul',
           { className: 'dbte-steps' },
@@ -1479,7 +1563,9 @@ window.__ModuleLoader__.load({
                 null,
                 step.order + '. ' + step.title,
                 step.required === false ? h('span', { className: 'dbte-meta' }, tr(' · 可选', " · Optional")) : null,
-                step.retryPolicy ? h('span', { className: 'dbte-meta' }, tr(' · 恢复策略 ', " · Retry policy · ") + step.retryPolicy) : null,
+                step.retryPolicy ? h('details', { className:'dbte-meta' },
+                  h('summary', null, operationLabel(step.retryPolicy)),
+                  h('code', null, tr('恢复策略 ', 'Retry policy · ') + step.retryPolicy)) : null,
               ),
             )
           }),
@@ -1493,8 +1579,8 @@ window.__ModuleLoader__.load({
                 return h(
                   'div',
                   { className: 'dbte-row', key: op.operationId },
-                  h('span', { className: 'dbte-tag', 'data-tone': op.status === 'succeeded' ? 'ok' : op.status === 'failed' ? 'bad' : 'warn' }, op.status),
-                  h('span', null, op.action),
+                  h('span', { className: 'dbte-tag', 'data-tone': op.status === 'succeeded' ? 'ok' : op.status === 'failed' ? 'bad' : 'warn' }, operationLabel(op.status)),
+                  h('span', null, operationLabel(op.action)),
                   op.lastError
                     ? h('span', { className: 'dbte-meta', title: [op.operationId, op.scheduleId].filter(Boolean).join(' · ') }, op.lastError)
                     : null,
@@ -1524,8 +1610,8 @@ window.__ModuleLoader__.load({
                   },
                 },
                 h('span', { className: 'dbte-tag', 'data-tone': statusTone(run.status) }, labelOf(RUN_STATUS_LABELS, run.status)),
-                h('span', { className: 'dbte-title' }, run.runId),
-                h('span', { className: 'dbte-meta' }, shortTime(run.startedAt)),
+                h('span', { className:'dbte-title' }, shortTime(run.startedAt)),
+                h('code', { className:'dbte-id' }, run.runId),
                 h('span', { className: 'dbte-meta' }, run.requiredCompleted + '/' + run.requiredTotal),
               )
             }),
@@ -1587,7 +1673,7 @@ window.__ModuleLoader__.load({
         function () {
           if (store.cache.current.scope !== scope) {
             store.cache.current = { scope: scope, generation: 0 }
-            store.selection[1]([])
+            // Each list store belongs to a single session. Keep selected revisions across filters.
           }
           var current = store.cache.current
           var generation = ++current.generation
@@ -1734,6 +1820,9 @@ window.__ModuleLoader__.load({
       var loaded=usePages(props,'attention',{scope:'all'},list)
       var snapshot=loaded[0]
       var data=snapshot.data
+      React.useEffect(function () {
+        if (snapshot.phase === 'ready' && !data?.stale) props.onCount(data?.total)
+      }, [data, snapshot.phase])
       var pages=data?.pageCount||1
       var reason = { schedule_test_review:tr('试触发待核对','Review test delivery'), queued: tr('等待认领','Awaiting claim'), dispatch_unknown: tr('投递待核验','Delivery unverified'),
         claim_expired: tr('认领期限已过','Claim expired'), schedule_review: tr('定时待对账','Schedule needs reconciliation'),
@@ -1793,10 +1882,42 @@ window.__ModuleLoader__.load({
       return state
     }
 
+    function operationLabel(key) {
+      return labelOf({
+        create:tr('创建计划','Create schedule'), update:tr('更新计划','Update schedule'),
+        pause:tr('暂停','Pause'), resume:tr('恢复','Resume'), archive:tr('归档','Archive'),
+        delete:tr('删除计划','Delete schedule'), 'set-tags':tr('替换标签','Replace tags'),
+        pending:tr('待执行','Pending'), processing:tr('处理中','Processing'), succeeded:tr('成功','Succeeded'),
+        failed:tr('失败','Failed'), reconciling:tr('核对中','Reconciling'), failed_needs_user:tr('需人工核对','Needs review'),
+        safe_retry:tr('可安全重试','Safe to retry'), verify_before_retry:tr('重试前需核对','Verify before retry'),
+        manual_only:tr('仅人工处理','Manual only')
+      }, key)
+    }
+
+    function ruleText(schedule) {
+      var timing = schedule.rule || schedule.timing
+      if (!timing?.kind) return schedule.timing || ''
+      var v = editableTiming({ timing:timing, timingKind:schedule.timingKind })
+      if (v.kind === 'daily' || v.kind === 'weekly') {
+        var day = v.kind === 'daily' ? tr('每天','Daily') :
+          tr('每周' + '日一二三四五六'[v.dayOfWeek], 'Every ' + ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][v.dayOfWeek])
+        return day + ' ' + v.hour.padStart(2,'0') + ':' + v.minute.padStart(2,'0') + ' · ' + v.timeZone
+      }
+      if (v.kind === 'every') {
+        var seconds = Number(timing.every_seconds ?? timing.everySeconds)
+        var unit = [[86400,tr('天','d')],[3600,tr('小时','h')],[60,tr('分钟','min')],[1,tr('秒','s')]]
+          .find(function (item) { return seconds % item[0] === 0 })
+        if (unit) return tr('每 ','Every ') + seconds / unit[0] + ' ' + unit[1]
+      }
+      if (v.kind === 'cron') return 'Cron · ' + v.expression + ' · ' + v.timeZone
+      if (v.kind === 'at') return tr('单次 ','Once ') + v.at
+      return v.rrule || JSON.stringify(timing)
+    }
+
     function runHint() {
       return h('div', { className: 'dbte-meta dbte-run-hint' },
         tr('立即执行会先排队。未自动投递时，请回原对话发送认领指令。',
-          'Run now queues a run. If not delivered automatically, send the instruction in the original chat.'))
+          'Run now queues a run. Follow the instructions in the original chat if delivery is unavailable.'))
     }
 
     function TaskList(props) {
@@ -1824,29 +1945,56 @@ window.__ModuleLoader__.load({
         return { ...row.lastRun, title: row.title }
       }), session + '/' + current.status + '/' + current.query.trim())
 
+      var search = React.useState(current.query)
+      var composing = React.useState(false)
+      React.useEffect(function () {
+        if (composing[0] || search[0] === current.query) return
+        var timer = setTimeout(function () {
+          setFilter(function (prev) { return { ...prev, query: search[0], pages: 1 } })
+          batchConfirm[1](false)
+        }, 250)
+        return function () { clearTimeout(timer) }
+      }, [search[0], composing[0], current.query])
+
       function setField(name, value) {
         setFilter({ ...current, [name]: value, pages: 1 })
-        selected[1]([])
         batchConfirm[1](false)
       }
 
       function clearFilter() {
+        search[1]('')
         setFilter({ status: '', query: '', pages: 1, schedule: props.schedulesOnly ? 'any' : '' })
-        selected[1]([])
+        batchConfirm[1](false)
+      }
+
+      var selectable = (data?.items || []).filter(function (row) { return row.status !== 'archived' })
+      var visibleIds = new Set(selectable.map(function (row) { return row.taskId }))
+      var selectedIds = new Set(selected[0].map(function (row) { return row.taskId }))
+      var hidden = selected[0].filter(function (row) { return !visibleIds.has(row.taskId) })
+      var extra = selectable.filter(function (row) { return !selectedIds.has(row.taskId) })
+      var room = 50 - selected[0].length
+      var searchPending = composing[0] || search[0] !== current.query
+      function target(row) {
+        return { taskId: row.taskId, expectedRevision: row.revision, title: row.title,
+          status: row.status, tags: row.tags || [] }
+      }
+      function selectLoaded() {
+        selected[1](selected[0].concat(extra.slice(0, room).map(target)))
+        batchConfirm[1](false)
       }
 
       function toggle(row) {
         var next = selected[0].filter(function (item) { return item.taskId !== row.taskId })
-        if (next.length === selected[0].length && next.length < 50) next.push({ taskId: row.taskId, expectedRevision: row.revision, title: row.title, status:row.status, tags:row.tags || [] })
+        if (next.length === selected[0].length && next.length < 50) next.push(target(row))
         selected[1](next)
         batchConfirm[1](false)
       }
 
       function submitBatch() {
-        if (locked || batch.lock.current || batch.latest.current?.targets.length || !selected[0].length) return
+        if (searchPending || !data || locked || batch.lock.current || batch.latest.current?.targets.length || !selected[0].length) return
         var action = operation[0]
         var tags = action === 'set-tags' ? tagsOf(bulkTags[0]) : undefined
-        if ((action === 'archive' || tags) && !batchConfirm[0]) {
+        if ((hidden.length || action === 'archive' || tags) && !batchConfirm[0]) {
           batchConfirm[1](true)
           return
         }
@@ -2019,7 +2167,7 @@ window.__ModuleLoader__.load({
                 ? button(
                     (t.reason ? tr('确认重试', 'Confirm retry') : tr('确认另起操作', 'Confirm new action')) +
                       ' · ' +
-                      intent.action +
+                      operationLabel(intent.action) +
                       (intent.tags ? ' [' + intent.tags.join(', ') + ']' : ''),
                     function () {
                       confirm(t)
@@ -2052,25 +2200,29 @@ window.__ModuleLoader__.load({
         var run = row.lastRun
         var time = run?.updatedAt || row.updatedAt
         var meta = [row.trigger === 'schedule' ? tr('定时','Schedule') : tr('手动','Manual')]
-        if (row.schedule?.timing) meta.push(row.schedule.timing)
-        if (row.favorite) meta.push(tr('已收藏','Favorite'))
-        if (row.tags?.length) meta.push(row.tags.join('、'))
+        if (row.schedule?.timing) meta.push(ruleText(row.schedule))
         if (row.schedule?.nextRunAt) meta.push(tr('预计 ', "Estimated ") + shortTime(row.schedule.nextRunAt))
         if (row.schedule?.latestScheduledRun) meta.push(tr('上次定时 ', "Last scheduled run ") + runLabel(row.schedule.latestScheduledRun))
-        if (row.latestSuccessfulRun?.finishedAt) meta.push(tr('最近成功 ','Last success ') + shortTime(row.latestSuccessfulRun.finishedAt)
+        var activity = []
+        if (row.latestSuccessfulRun?.finishedAt) activity.push(tr('最近成功 ','Last success ') + shortTime(row.latestSuccessfulRun.finishedAt)
           + ' · ' + row.latestSuccessfulRun.artifactCount + tr(' 项产出',' outputs'))
-        if (activeRun(run) && run.currentStepTitle) meta.push(run.currentStepTitle)
+        if (activeRun(run) && run.currentStepTitle) activity.push(run.currentStepTitle)
         if (activeRun(run) && typeof run.requiredTotal === 'number') {
-          meta.push(run.requiredCompleted + '/' + run.requiredTotal + tr(' 必需步骤',' required steps'))
+          activity.push(run.requiredCompleted + '/' + run.requiredTotal + tr(' 必需步骤',' required steps'))
         }
         var open = h('button', {
           type: 'button', className: 'dbte-task-row', key: row.taskId, 'data-clickable': 'true', 'data-task-id': row.taskId,
           onClick: function () { loaded[4](row.taskId); props.onOpenTask(row.taskId) },
         },
-        h('span', null,
+        h('span', { className:'dbte-task-content' },
           h('span', { className: 'dbte-task-name', title: row.title }, row.title),
           row.description ? h('span', { className: 'dbte-task-meta' }, row.description) : null,
-          h('span', { className: 'dbte-task-meta' }, meta.join(' · ') + ' · ', timeView(time))),
+          h('span', { className:'dbte-task-meta', title:row.schedule?.timing },
+            meta.join(' · '), activity.length ? null : ' · ', activity.length ? null : timeView(time)),
+          activity.length ? h('span', { className:'dbte-task-meta' }, activity.join(' · ')) : null,
+          row.tags?.length ? h('span', { className:'dbte-tags', title:row.tags.join(', ') },
+            row.tags.slice(0,3).map(function (tag) { return h('span', { key:tag }, tag) }),
+            row.tags.length > 3 ? '+' + (row.tags.length - 3) : null) : null),
         h('span', { className: 'dbte-task-status' },
           h('span', { className: 'dbte-tag', 'data-tone': statusTone(row.status), title: tr('任务模板状态', "Task template status") },
             labelOf(TASK_STATUS_LABELS, row.status)),
@@ -2083,10 +2235,10 @@ window.__ModuleLoader__.load({
               'aria-label': tr('选择 ','Select ') + row.title, disabled:locked || (selected[0].length>=50 && !selected[0].some(function(t){return t.taskId===row.taskId})),
               checked: selected[0].some(function (item) { return item.taskId === row.taskId }),
               onChange: function () { toggle(row) } }) : null,
-            row.status !== 'archived' ? button(row.favorite ? tr('取消收藏','Unfavorite') : tr('收藏','Favorite'),
-              function () { props.onFavorite(row) }, { disabled: props.busy, 'aria-label': tr('收藏切换 ','Toggle favorite ') + row.title }) : null,
+            row.status !== 'archived' ? button(row.favorite ? '★' : '☆',
+              function () { props.onFavorite(row) }, { 'aria-pressed':!!row.favorite, 'data-variant':'star', disabled: props.busy, 'aria-label': tr('收藏切换 ','Toggle favorite ') + row.title }) : null,
             row.status === 'active' ? h('button', { type: 'button', className: 'dbte-btn',
-              disabled: props.busy, 'aria-label': tr('立即执行 ','Run now ') + row.title,
+              'data-variant':'primary', disabled: props.busy, 'aria-label': tr('立即执行 ','Run now ') + row.title,
               onClick: function () { props.onStartRun(row) } }, tr('立即执行','Run now')) : null))
 
       }
@@ -2105,15 +2257,15 @@ window.__ModuleLoader__.load({
         rows = h('div', { className: 'dbte-task-list', ref: listRef }, data.items.map(taskRow))
       }
 
-      return h('div', null,
+      return h('div', { 'aria-busy':snapshot.phase === 'loading' || searchPending },
         data?.items.some(function (row) { return row.status === 'active' }) ? runHint() : null,
         h('div', { className: 'dbte-toolbar' },
           h('input', {
             type: 'search', className: 'dbte-input', 'aria-label': tr('按名称搜索任务', "Search tasks by name"), placeholder: tr('按名称搜索', "Search by name"),
-            value: current.query,
-            onChange: function (event) {
-              setField('query', event.target.value)
-            },
+            value: search[0],
+            onCompositionStart: function () { composing[1](true) },
+            onCompositionEnd: function (event) { search[1](event.currentTarget.value); composing[1](false) },
+            onChange: function (event) { search[1](event.target.value); batchConfirm[1](false) },
           }),
           h('select', {
             className: 'dbte-select', 'aria-label': tr('按任务状态筛选', "Filter by task status"), value: current.status,
@@ -2126,7 +2278,8 @@ window.__ModuleLoader__.load({
           h('option', { value: 'paused' }, tr('已暂停', "Paused")),
           h('option', { value: 'archived' }, tr('已归档', "Archived"))),
           button(data?.pageCount>1?tr('刷新已加载页','Refresh loaded pages'):tr('刷新','Refresh'), loaded[1]),
-          props.schedulesOnly ? null : button(tr('新建任务','New task'), props.onCreate)),
+          props.schedulesOnly ? null : button(tr('新建任务','New task'), props.onCreate, { 'data-variant':'primary' })),
+        h('div', { className:'dbte-filters' },
         h('details', { className: 'dbte-form-block' }, h('summary', null, tr('筛选与排序','Filters and sort')),
           h('div', { className: 'dbte-field-row' },
             selectField(tr('最近运行状态','Last run status'), current.runStatus ?? '',
@@ -2145,15 +2298,26 @@ window.__ModuleLoader__.load({
               ['updated', tr('收藏优先、最近更新','Favorites, then updated')], ['created', tr('创建时间','Created')],
               ['last-run', tr('最近运行','Last run')], ['name', tr('名称','Name')], ['next', tr('下次定时','Next occurrence')],
             ], function (value) { setField('sort', value) }))),
+        extra.length && room ? button(extra.length > room
+          ? tr('选择前 ', 'Select first ') + room + tr(' 条未选任务（最多 50）', ' unselected tasks (limit 50)')
+          : tr('选择已加载任务（','Select loaded tasks (') + extra.length + tr('）',')'),
+          selectLoaded, { disabled: locked || searchPending, 'data-variant':'ghost' }) : null),
         selected[0].length ? h('fieldset', { disabled:locked, className: 'dbte-form-block', 'aria-label': tr('批量管理','Bulk actions') },
           h('p', null, tr('已选择 ','Selected ') + selected[0].length + '/50'),
+          hidden.length ? h('div', { className: 'dbte-callout' },
+            h('strong', null, tr('筛选外 ','Outside current results ') + hidden.length + tr(' 项也将执行操作。',' will also be affected.')),
+            hidden.map(function (item) {
+              return h('div', { key: item.taskId }, button(tr('移除 · ','Remove · ') + item.title, function () { toggle(item) }),
+                h('code', null, item.taskId))
+            })) : null,
           selectField(tr('批量操作','Bulk action'), operation[0], [
             ['pause', tr('暂停','Pause')], ['resume', tr('恢复','Resume')], ['archive', tr('归档','Archive')], ['set-tags', tr('替换标签','Replace tags')],
           ], function(value){operation[1](value);batchConfirm[1](false)}),
           operation[0]==='set-tags'?inputField(tr('标签（用逗号分隔）','Tags (comma separated)'),bulkTags[0],function(v){bulkTags[1](v);batchConfirm[1](false)}):null,
           batchConfirm[0]?h('p',null,operation[0]==='archive'?tr('确认归档选中的任务？历史记录将保留。','Archive selected tasks and retain history?'):
-            replacementPrompt(selected[0], tagsOf(bulkTags[0]))):null,
-          button(batchConfirm[0]?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:locked || Boolean(batchFeedback[0]?.targets.length)}),
+            operation[0]==='set-tags' ? replacementPrompt(selected[0], tagsOf(bulkTags[0])) :
+            tr('确认对全部已选任务执行此操作？','Apply to all selected tasks?')):null,
+          button(batchConfirm[0]?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:searchPending || !data || locked || Boolean(batchFeedback[0]?.targets.length)}),
           button(tr('清除选择','Clear selection'),function(){selected[1]([]);batchConfirm[1](false)})):null,
         results(batchFeedback[0]),
         error,
@@ -2272,6 +2436,16 @@ window.__ModuleLoader__.load({
     }
 
     function NotificationsView(props) {
+      var localRead = React.useState(new Set())
+      function noticeKey(item) { return 'dbte-notice:' + JSON.stringify([props.session, item.id]) }
+      function markDisplayed() {
+        var next = new Set(localRead[0])
+        data.items.forEach(function (item) {
+          next.add(item.id)
+          saveRecoveryRequest(noticeKey(item), 'read')
+        })
+        localRead[1](next)
+      }
       var loaded = useSnapshot(function (signal) {
         return requestJson('/notifications', { session: props.session }, undefined, signal)
       }, [props.session], function (data) { return data.enabled && data.hasActiveRuns }, props.reloadToken)
@@ -2286,14 +2460,16 @@ window.__ModuleLoader__.load({
       if (!data.enabled) return h('p', null, tr('看板提醒已关闭。', "Board notifications are disabled."))
       return h('section', { 'aria-label': tr('结果与提醒', "Results and notices") }, error,
         h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, tr('刷新', "Refresh")),
+        data.items.length ? button(tr('将当前通知标为已读','Mark displayed notices read'), markDisplayed) : null,
         data.items.length === 0 ? h('p', null, tr('暂无结果与提醒。', "No results or notices.")) : null,
         data.items.map(function (item) {
-          var key = 'dbte-notice:' + JSON.stringify([props.session, item.id])
-          var read = savedRecoveryRequest(key) === 'read'
+          var key = noticeKey(item)
+          var read = localRead[0].has(item.id) || savedRecoveryRequest(key) === 'read'
           return h('button', { type: 'button', className: 'dbte-task-row', key: item.id, onClick: function () {
             saveRecoveryRequest(key, 'read')
             props.onOpen(item)
-          } }, h('span', null, item.title, ' · ', labels[item.kind] || item.kind),
+          } }, h('span', null, item.title, ' · ', h('span', { className:'dbte-tag',
+            'data-tone':item.kind === 'succeeded' ? 'ok' : item.kind === 'failed' ? 'bad' : 'warn' }, labels[item.kind] || item.kind)),
           h('span', { className: 'dbte-meta' }, timeView(item.at), read ? tr(' · 已读', " · Read") : tr(' · 未读', " · Unread")))
         }))
     }
@@ -2345,6 +2521,9 @@ window.__ModuleLoader__.load({
       }, [props.session, zone], function (data) { return data.hasActiveRuns }, props.reloadToken)
       var snapshot = loaded[0]
       var counts = snapshot.data?.counts
+      React.useEffect(function () {
+        if (snapshot.phase === 'ready') props.onCount(counts?.attention)
+      }, [snapshot.data, snapshot.phase])
       var metrics = [
         ['attention', tr('待处理', 'Needs attention'), 'attention'],
         ['running', tr('运行中', 'Running'), 'history', { status: 'running' }],
@@ -2390,7 +2569,7 @@ window.__ModuleLoader__.load({
           if (rule[6]) result.dayOfWeek = String(['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'].indexOf(rule[6]))
         }
       }
-      if (timing.kind === 'at') result.at = timing.at ?? ''
+      if (timing.kind === 'at') { result.explicit = true; result.at = timing.at ?? '' }
       if (timing.kind === 'every') result.everySeconds = String(timing.every_seconds ?? 3600)
       if (timing.kind === 'cron') {
         result.expression = timing.cron?.expression ?? ''
@@ -2398,9 +2577,48 @@ window.__ModuleLoader__.load({
       }
       return result
     }
+    // Sample the offsets on both sides of the requested date. A gap has no
+    // round-trip match. A fold must be disambiguated with an explicit offset.
+    function localInstant(value) {
+      var target = Date.parse(value.localAt + 'Z')
+      if (!Number.isFinite(target) || !value.timeZone.trim()) return ''
+      try {
+        var fmt = new Intl.DateTimeFormat('en-GB', { timeZone: value.timeZone.trim(), hourCycle:'h23',
+          year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit' })
+        function wall(t) {
+          var part = Object.fromEntries(fmt.formatToParts(t).map(function (p) { return [p.type, Number(p.value)] }))
+          return Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second)
+        }
+        var matches = new Set()
+        for (var delta of [-86400000, 0, 86400000]) {
+          var sample = target + delta
+          var instant = target - (wall(sample) - sample)
+          if (wall(instant) === target) matches.add(instant)
+        }
+        return matches.size === 1 ? new Date(matches.values().next().value).toISOString() : ''
+      } catch (error) { return '' }
+    }
+
+    function timingProblem(value) {
+      if (value.kind === 'at' && !value.explicit && !localInstant(value))
+        return tr('请检查时间和时区。遇到夏令时跳过或重复的钟点，请换时间或手填带偏移量的时间。',
+          'Check the time and zone. For missing or repeated local times, choose another time or specify an offset.')
+      if (value.kind === 'at' && value.explicit &&
+          (!/(?:Z|[+-]\d\d:\d\d)$/.test(value.at.trim()) || !Number.isFinite(Date.parse(value.at))))
+        return tr('请填写带时区偏移的完整时间。','Enter a timestamp including the offset.')
+      if (value.kind === 'every') {
+        var seconds = Number(value.everySeconds)
+        if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > 2592000)
+          return tr('间隔应为 60 秒至 30 天，精确到整秒。','Use whole seconds between 60 seconds and 30 days.')
+      }
+      return ''
+    }
+
     function timingValue(value) {
       switch (value.kind) {
-        case 'at': return { kind: 'at', at: value.at.trim() }
+        case 'at': return { kind: 'at', at: value.explicit ? value.at.trim() : localInstant(value) }
+        case 'weekdays': return { kind:'cron', expression: Number(value.minute) + ' ' + Number(value.hour) + ' * * 1-5',
+          timeZone:value.timeZone.trim() }
         case 'every': return { kind: 'every', everySeconds: Number(value.everySeconds) }
         case 'cron': return { kind: 'cron', expression: value.expression.trim(), timeZone: value.timeZone.trim() }
         case 'rrule': return { kind: 'rrule', rrule: value.rrule.trim() }
@@ -2413,21 +2631,37 @@ window.__ModuleLoader__.load({
     function TimingFields(props) {
       var value = props.value
       function change(key) { return function (next) { props.onChange({ ...value, [key]: next }) } }
+      var zoneList = React.useId()
+      var units = Number(value.unit || 1)
       var options = [['', tr('不启用', 'Off')], ['at', tr('单次', 'One time')], ['every', tr('固定间隔', 'Interval')],
-        ['daily', tr('每日', 'Daily')], ['weekly', tr('每周', 'Weekly')], ['cron', 'Cron'], ['rrule', 'RRULE']]
+        ['daily', tr('每日', 'Daily')], ['weekly', tr('每周', 'Weekly')], ['weekdays', tr('周一至周五（不含调休调整）','Monday–Friday (no holiday adjustment)')], ['cron', 'Cron'], ['rrule', 'RRULE']]
       return h('fieldset', { className: 'dbte-form-block', disabled: props.disabled },
         h('legend', null, tr('定时计划', 'Schedule')),
         selectField(tr('规则类型', 'Rule type'), value.kind, options, change('kind')),
-        value.kind === 'at' ? inputField(tr('时间及偏移量', 'Timestamp with offset'), value.at, change('at'),
-          { required: true, placeholder: '2027-01-01T09:00:00+08:00' }) : null,
-        value.kind === 'every' ? inputField(tr('间隔（秒）', 'Interval in seconds'), value.everySeconds, change('everySeconds'),
-          { type: 'number', min: 60, max: 2592000, required: true }) : null,
-        ['daily', 'weekly', 'cron'].includes(value.kind) ? inputField(tr('IANA 时区', 'IANA time zone'),
-          value.timeZone, change('timeZone'), { required: true, maxLength: 64, placeholder: 'Asia/Shanghai' }) : null,
+        value.kind === 'at' ? h('div', null,
+          value.explicit ? inputField(tr('时间及偏移量', 'Timestamp with offset'), value.at, change('at'),
+            { required: true, placeholder: '2027-01-01T09:00:00+08:00' })
+            : inputField(tr('日期与时间','Date and time'), value.localAt || '', change('localAt'),
+              { type:'datetime-local', step:1, required:true }),
+          button(value.explicit ? tr('使用日期选择器','Use date picker') : tr('手填带偏移的时间','Specify an offset'),
+            function () { change('explicit')(!value.explicit) }, { 'data-variant':'ghost' })) : null,
+        value.kind === 'every' ? h('div', { className:'dbte-field-row' },
+          inputField(tr('间隔数值','Interval'), value.everySeconds === '' ? '' : String(Number(value.everySeconds) / units),
+            function (input) { change('everySeconds')(input === '' ? '' : String(Number(input) * units)) },
+            { type:'number', step:'any', min:60 / units, max:2592000 / units, required:true }),
+          selectField(tr('间隔单位','Interval unit'), String(units),
+            [['1',tr('秒','Seconds')],['60',tr('分钟','Minutes')],['3600',tr('小时','Hours')],['86400',tr('天','Days')]], change('unit'))) : null,
+        ['daily', 'weekly', 'weekdays', 'cron'].includes(value.kind) || (value.kind === 'at' && !value.explicit)
+          ? h('div', null, inputField(tr('时区','Time zone'), value.timeZone, change('timeZone'),
+              { required:true, list:zoneList, maxLength:64, placeholder:'Asia/Shanghai' }),
+            h('datalist', { id:zoneList }, Array.from(new Set([localZone(),'Asia/Shanghai','UTC','Asia/Tokyo',
+              'Europe/London','America/Los_Angeles','America/New_York'])).map(function (zone) {
+                return h('option', { key:zone, value:zone })
+              }))) : null,
         value.kind === 'weekly' ? selectField(tr('星期', 'Weekday'), value.dayOfWeek,
           [[0, tr('周日', 'Sun')], [1, tr('周一', 'Mon')], [2, tr('周二', 'Tue')], [3, tr('周三', 'Wed')],
             [4, tr('周四', 'Thu')], [5, tr('周五', 'Fri')], [6, tr('周六', 'Sat')]], change('dayOfWeek')) : null,
-        ['daily','weekly'].includes(value.kind) ? h('div', { className: 'dbte-field-row' },
+        ['daily','weekly','weekdays'].includes(value.kind) ? h('div', { className: 'dbte-field-row' },
           inputField(tr('小时', 'Hour'), value.hour, change('hour'), { type: 'number', min: 0, max: 23, required: true }),
           inputField(tr('分钟', 'Minute'), value.minute, change('minute'), { type: 'number', min: 0, max: 59, required: true })) : null,
         value.kind === 'cron' ? inputField(tr('Cron 表达式', 'Cron expression'), value.expression, change('expression'),
@@ -2475,6 +2709,25 @@ window.__ModuleLoader__.load({
       var timing = React.useState(blankTiming)
       var busy = React.useState(false)
       var message = React.useState('')
+      var draftPreview = React.useState(null)
+      var previewRequest = React.useRef(null)
+      React.useEffect(function () {
+        return function () { previewRequest.current?.abort() }
+      }, [])
+      function previewDraft() {
+        var reason = timingProblem(timing[0])
+        if (reason) { draftPreview[1]({ error: reason }); return }
+        previewRequest.current?.abort()
+        var controller = new AbortController()
+        previewRequest.current = controller
+        draftPreview[1]({ busy:true })
+        requestJson('/action', undefined, { session:props.session, action:'preview-draft', count:3,
+          timing:timingValue(timing[0]) }, controller.signal).then(function (result) {
+            if (!controller.signal.aborted) draftPreview[1]({ result:result })
+          }).catch(function (error) {
+            if (!controller.signal.aborted) draftPreview[1]({ error:errorText(error) })
+          })
+      }
       var invalid = React.useState(null)
       var formRef = React.useRef(null)
       function fieldState(name) {
@@ -2545,6 +2798,7 @@ window.__ModuleLoader__.load({
             return rejectField((step.title.trim() ? 'instruction-' : 'title-') + index,
               tr('请填写步骤 ', 'Complete the title and instruction for step ') + (index + 1) + tr(' 的标题和指令。','.'))
         }
+        if (!task && timingProblem(timing[0])) { message[1](timingProblem(timing[0])); return }
         invalid[1](null)
         var fields = { title: value.title, description: value.description, tags: tags,
           steps: value.steps.map(function (step) {
@@ -2586,7 +2840,11 @@ window.__ModuleLoader__.load({
           busy[1](false)
         }
       }
-      return h('form', { className: 'dbte-form', ref: formRef, onSubmit: submit, 'aria-label': task ? tr('编辑任务','Edit task') : tr('新建任务','New task') },
+      return h('form', { className: 'dbte-form', ref: formRef, onSubmit: submit,
+        onInvalidCapture: function (event) {
+          var step = event.target.closest('details')
+          if (step) step.open = true
+        }, 'aria-label': task ? tr('编辑任务','Edit task') : tr('新建任务','New task') },
         h('div', { className: 'dbte-head' }, h('h3', null, task ? tr('编辑任务','Edit task') : tr('新建任务','New task')),
           button(tr('返回','Back'), leave, { disabled: busy[0] })),
         message[0] ? h('p', { role: 'alert', className: 'dbte-note dbte-sticky', 'data-kind': 'error' }, message[0]) : null,
@@ -2612,8 +2870,10 @@ window.__ModuleLoader__.load({
           h('legend', null, tr('步骤','Steps')),
           value.steps.map(function (step, index) {
             var prefix = tr('步骤 ','Step ') + (index + 1)
-            return h('fieldset', { className: 'dbte-form-block', key: step.stepId ?? index },
-              h('legend', null, prefix),
+            return h('details', { className:'dbte-form-block', key:step.stepId ?? index,
+              open: !step.stepId || task?.steps.length <= 3 || index === 0 },
+              h('summary', null, prefix, ' · ', step.title || tr('未命名','Untitled'),
+                step.required === false ? tr(' · 可选',' · Optional') : tr(' · 必需',' · Required')),
               inputField(tr('标题','Title'), step.title, function (next) { changeStep(index, 'title', next) }, { ...fieldState('title-' + index), required: true, maxLength: 120 }),
               field(tr('指令','Instruction'), h('textarea', { className: 'dbte-input', rows: 3, required: true,
                 ...fieldState('instruction-' + index), maxLength: 8000, value: step.instruction,
@@ -2640,8 +2900,15 @@ window.__ModuleLoader__.load({
           button(tr('添加步骤','Add step'), function () { change('steps')(value.steps.concat(blankStep())) },
             { disabled: value.steps.length >= props.stepLimit })),
         !task && props.scheduleAvailable ? h(TimingFields, { value: timing[0], disabled: busy[0], onChange: function (next) {
+          previewRequest.current?.abort()
+          draftPreview[1](null)
+          message[1]('')
           dirty.current = true; props.setDirty(true); timing[1](next)
         } }) : null,
+        !task && props.scheduleAvailable && timing[0].kind ? h('div', { 'aria-busy':!!draftPreview[0]?.busy },
+          button(tr('预览下次时间','Preview next occurrence'), previewDraft, { disabled:busy[0] || draftPreview[0]?.busy }),
+          draftPreview[0]?.result ? h(SchedulePreview, { data:draftPreview[0].result }) : null,
+          draftPreview[0]?.error ? h('p', { role:'alert' }, draftPreview[0].error) : null) : null,
         h('button', { type: 'submit', className: 'dbte-btn', disabled: busy[0] || archived || !!diff || conflict[0] },
           busy[0] ? tr('保存中…','Saving…') : tr('保存任务','Save task')))
     }
@@ -2749,6 +3016,7 @@ window.__ModuleLoader__.load({
       function submit(operation) {
         var usesDraft = ['create','update','preview'].includes(operation)
         if (inFlight.current || locked || (usesDraft ? !value.kind : dirty)) return
+        if (usesDraft && timingProblem(value)) { message[1]({ text:timingProblem(value), error:true }); return }
         if (operation === 'delete' && confirming[0] !== key) return
         inFlight.current = true
         busy[1](true)
@@ -2776,12 +3044,12 @@ window.__ModuleLoader__.load({
       }
       if (archived && !dirty) return null
       return h('details', { className: 'dbte-form-block' },
-        h('summary', null, tr('管理定时计划','Manage schedule'), dirty ? tr(' · 未保存',' · Unsaved') : null),
+        h('summary', null, schedule ? tr('管理定时计划','Manage schedule') : tr('配置定时计划','Set up schedule'), dirty ? tr(' · 未保存',' · Unsaved') : null),
         !props.available ? h('p', null, tr('宿主未提供定时服务，仍可手动执行。','The host has no Schedule service. Manual runs are available.')) : null,
         stale || archived ? h('p', { role: 'alert' }, tr('任务或定时已变更，草稿已保留。请核对最新计划后再编辑。',
           'The task or schedule changed. Your draft is preserved. Review the latest schedule before editing again.')) : null,
         (stale || archived) && dirty ? h(CopyPrompt, {
-          text: JSON.stringify(timingValue(value) ?? value, null, 2),
+          text: JSON.stringify(timingProblem(value) ? value : timingValue(value) ?? value, null, 2),
           label: tr('复制定时草稿', 'Copy schedule draft'),
           manualLabel: tr('手动复制定时草稿', 'Copy schedule draft manually'),
           copied: tr('已复制定时草稿。', 'Schedule draft copied.'),
@@ -2796,7 +3064,7 @@ window.__ModuleLoader__.load({
             dirty ? button(tr('放弃定时修改','Discard schedule changes'), discard, { disabled: busy[0] }) : null,
             schedule ? button(schedule.state === 'paused' ? tr('启用规则','Enable rule') : tr('暂停规则','Pause rule'),
               function () { submit(schedule.state === 'paused' ? 'resume' : 'pause') }, { disabled: locked || dirty }) : null,
-            schedule ? button(tr('删除计划','Delete schedule'), function () { confirming[1](key) }, { disabled: locked || dirty }) : null),
+            schedule ? button(tr('删除计划','Delete schedule'), function () { confirming[1](key) }, { 'data-variant':'danger', disabled: locked || dirty }) : null),
           confirming[0] === key ? h('div', { className: 'dbte-note' }, tr('删除定时计划？运行历史会保留。','Delete this schedule? Run history stays available.'),
             button(tr('确认删除','Confirm deletion'), function () { submit('delete') }, { disabled: locked || dirty }),
             button(tr('返回','Back'), function () { confirming[1](null) })) : null,
@@ -2845,14 +3113,17 @@ window.__ModuleLoader__.load({
         values.day === 'today' ? button(tr('清除今日过滤','Clear today filter') + ' · ' + values.timeZone,
           function () { change('day')('') }) : null,
         h('div', { className: 'dbte-field-row' },
-          inputField(tr('任务 ID','Task ID'), values.taskId ?? '', change('taskId')),
           selectField(tr('运行状态','Run status'), values.status ?? '',
             [['', tr('全部','All')]].concat(Object.keys(RUN_STATUS_LABELS).map(function (key) { return [key, RUN_STATUS_LABELS[key]] })), change('status')),
           selectField(tr('触发方式','Trigger'), values.trigger ?? '',
             [['', tr('全部','All')], ['manual', tr('手动','Manual')], ['schedule', tr('定时','Schedule')]], change('trigger')),
           inputField(tr('起始日期','From'), values.from ?? '', change('from'), { type: 'date' }),
-          inputField(tr('结束日期','Through'), values.to ?? '', change('to'), { type: 'date' }),
-          inputField(tr('关联运行 ID','Related run ID'), values.relatedRunId ?? '', change('relatedRunId'))),
+          inputField(tr('结束日期','Through'), values.to ?? '', change('to'), { type: 'date' })),
+        h('details', { className:'dbte-form-block' },
+          h('summary', null, tr('更多筛选','More filters'), values.taskId || values.relatedRunId ? tr(' · 已筛选',' · Active') : ''),
+          h('div', { className: 'dbte-field-row' },
+            inputField(tr('任务 ID','Task ID'), values.taskId ?? '', change('taskId')),
+            inputField(tr('关联运行 ID','Related run ID'), values.relatedRunId ?? '', change('relatedRunId')))),
         readError(snapshot, loaded[1]),
         !data ? snapshot.phase === 'loading' ? h('p', { role: 'status' }, tr('读取运行记录…','Loading runs…')) : null
           : data.items.length === 0 ? h('p', null, tr('没有匹配的运行。','No matching runs.')) :
@@ -2953,8 +3224,14 @@ window.__ModuleLoader__.load({
       var setBusy = busy[1]
       var notice = React.useState(undefined)
       var setNotice = notice[1]
+      React.useEffect(function () {
+        if (notice[0]?.kind !== 'ok') return
+        var timer = setTimeout(function () { setNotice(undefined) }, 4000)
+        return function () { clearTimeout(timer) }
+      }, [notice[0]])
 
       function refresh() {
+        props.onCount(null)
         setReloadToken(function (previous) {
           return previous + 1
         })
@@ -3158,7 +3435,7 @@ window.__ModuleLoader__.load({
           },
         })
       } else if (route.view === 'overview') {
-        body = h(Overview, { session: props.session, reloadToken: reloadToken, navigate: navigate })
+        body = h(Overview, { onCount:props.onCount, session: props.session, reloadToken: reloadToken, navigate: navigate })
       } else if (route.view === 'history') {
         body = h(HistoryView, { key: JSON.stringify(route.filter ?? {}), session: props.session, reloadToken: reloadToken,
           filter: route.filter, onOpen: function (item, filter) { setRoute({ view: 'run', taskId: item.taskId,
@@ -3178,7 +3455,7 @@ window.__ModuleLoader__.load({
           setRoute({ view: item.runId ? 'run' : 'detail', taskId: item.taskId, runId: item.runId, back: route })
         } })
       } else if (route.view === 'attention') {
-        body = h(AttentionList, {
+        body = h(AttentionList, { onCount:props.onCount,
           session: props.session, store: attentionStore, reloadToken: reloadToken,
           onOpenRun: function (item, runId) {
             if (item.primaryAction === 'diagnostics') { navigate('diagnostics'); return }
@@ -3210,15 +3487,27 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dbte-board' },
         notice[0]
-          ? h('div', { className: 'dbte-note', 'data-kind': notice[0].kind, role: notice[0].kind === 'error' ? 'alert' : 'status' }, notice[0].text)
+          ? h('div', { className: 'dbte-note dbte-sticky dbte-notice', 'data-kind': notice[0].kind, role: notice[0].kind === 'error' ? 'alert' : 'status' }, notice[0].text,
+              button('×', function () { setNotice(undefined) }, { 'aria-label':tr('关闭提示','Dismiss message'), 'data-variant':'ghost' }))
           : null,
         ['overview', 'list', 'schedules', 'history', 'attention', 'notifications', 'diagnostics'].includes(route.view)
-          ? h('nav', { className: 'dbte-head dbte-center-nav', 'aria-label': tr('任务看板视图','Task center views') },
+          ? h('nav', { className: 'dbte-head dbte-center-nav',
+              onKeyDown: function (event) {
+                if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
+                var items = Array.from(event.currentTarget.querySelectorAll('button'))
+                var index = items.indexOf(event.target)
+                if (index < 0) return
+                event.preventDefault()
+                var next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+                  (index + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length
+                items[next].focus()
+              }, 'aria-label': tr('任务看板视图','Task center views') },
             [['overview',tr('概览','Overview')], ['list',tr('任务列表','Tasks')], ['schedules',tr('定时计划','Schedules')],
               ['history',tr('运行历史','History')], ['attention',tr('待处理','Needs attention')],
               ['notifications',tr('结果与提醒','Results and notices')], ['diagnostics',tr('引擎诊断','Diagnostics')]]
               .map(function (tab) { return button(tab[1], function () { navigate(tab[0]) },
-                { key: tab[0], 'aria-pressed': route.view === tab[0] }) }))
+                { key: tab[0], 'aria-pressed': route.view === tab[0],
+                  'data-count':tab[0] === 'attention' ? props.count : undefined }) }))
           : null,
         body,
         h(
@@ -3231,6 +3520,13 @@ window.__ModuleLoader__.load({
     }
 
     function BoardDock(props) {
+      var wide = React.useState(false)
+      var badge = React.useState(null)
+      React.useEffect(function () {
+        if (!badge[0]) return
+        var timer = setTimeout(function () { badge[1](null) }, 60000)
+        return function () { clearTimeout(timer) }
+      }, [badge[0]])
       var panelId = React.useId()
       var panelRef = React.useRef(null)
       var trigger = React.useRef(null)
@@ -3245,6 +3541,11 @@ window.__ModuleLoader__.load({
       var detected = detectSessionId(props)
       var activeOverride = override[0] && override[0].forDetected === detected ? override[0].value : ''
       var sessionId = activeOverride || detected || savedSession[0]
+      var attentionCount = badge[0]?.session === sessionId && badge[0]?.count > 0 &&
+        Date.now() - badge[0].at < 60000 ? badge[0].count : undefined
+      function updateBadge(count) {
+        badge[1](Number.isSafeInteger(count) ? { session:sessionId, count:count, at:Date.now() } : null)
+      }
       var hasManualSession = Boolean(activeOverride || (!detected && savedSession[0]))
 
       React.useEffect(function () {
@@ -3319,7 +3620,7 @@ window.__ModuleLoader__.load({
       if (isOpen) {
         content = picking[0] || sessionId === ''
           ? h(SessionPrompt, { onSession: adopt, switching: Boolean(sessionId) })
-          : h(BoardPanel, { key: sessionId, session: sessionId, sameSession: detected === sessionId, onClose: close, dirty: dirty[0], setDirty: dirty[1] })
+          : h(BoardPanel, { key: sessionId, session: sessionId, onCount:updateBadge, count:attentionCount, sameSession: detected === sessionId, onClose: close, dirty: dirty[0], setDirty: dirty[1] })
       }
 
       return h(
@@ -3334,6 +3635,8 @@ window.__ModuleLoader__.load({
             onClick: function (event) { if (isOpen) { event.preventDefault(); close() } },
             popoverTarget: panelId,
             'aria-expanded': isOpen,
+            'data-count':attentionCount,
+            'aria-label':attentionCount ? tr('任务，待处理 ','Tasks, needs attention ') + attentionCount : undefined,
             'data-active': isOpen ? 'true' : 'false',
           },
           tr('📋 任务','📋 Tasks'),
@@ -3345,7 +3648,7 @@ window.__ModuleLoader__.load({
             ref: panelRef,
             className: 'dbte-panel dbte-board',
             tabIndex: -1,
-            popover: 'manual',
+            popover: 'manual', 'data-wide':wide[0],
             role: 'dialog',
             'aria-label': tr('任务看板','Task center'),
             onKeyDown: function (event) {
@@ -3363,6 +3666,8 @@ window.__ModuleLoader__.load({
                       hasManualSession ? tr('上次手动会话','Saved session') : tr('当前会话','Current session')) +
                       ' · …' + sessionId.slice(-6)),
                     h('code', null, sessionId)) : null,
+                  button(wide[0] ? tr('紧凑','Compact') : tr('展开','Expand'), function () { wide[1](!wide[0]) },
+                    { 'aria-pressed':wide[0] }),
                   sessionId ? button(picking[0] ? tr('取消切换','Cancel switch') : tr('切换会话','Switch session'),
                     function () { changeSession() }) : null,
                   hasManualSession ? button(tr('清除手动会话','Clear manual session'), function () { changeSession('') }) : null,

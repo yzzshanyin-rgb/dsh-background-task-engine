@@ -25,7 +25,7 @@ import type { TaskEngine } from './engine.js'
 import { RUN_STATUSES, livenessDecisions, type LivenessDecision, type RunRecord, type RunStepRecord, type TaskRecord, type TaskStatus } from '../domain/records.js'
 
 import { batchStatus, applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns,
-  configureBoardSchedule, createBoardTask, editBoardTask } from './board-center.js'
+  configureBoardSchedule, createBoardTask, editBoardTask, previewDraft } from './board-center.js'
 import type { ListTasksInput } from './task-service.js'
 
 export const ROUTE_PREFIX = '/dsh-background-task/api'
@@ -382,6 +382,8 @@ function tasksRoute(engine: () => TaskEngine) {
           trigger: row.schedule === null ? 'manual' : 'schedule',
           schedule: row.schedule && {
             ...row.schedule,
+            timingKind: ref?.timingKind,
+            rule: ref?.timing,
             nextRunAt: row.schedule.state === 'active' && ref && Date.parse(predicted ?? '') > now.getTime() ? predicted : null,
             latestScheduledRun: scheduledRun(result?.latestScheduled ?? null),
             nextRunSource: 'estimated',
@@ -588,6 +590,10 @@ function actionRoute(engine: () => TaskEngine, admitWrite: WriteAdmission) {
       if (req.method !== 'POST') throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '该接口只接受 POST')
       const body = await readBody(req, 640 * 1024, operationBodyLimit)
       const session = requireSession(typeof body.session === 'string' ? body.session : undefined)
+      if (body.action === 'preview-draft') {
+        admitWrite(session)
+        return previewDraft(body.timing, body.count)
+      }
       const taskId = requireParam(typeof body.taskId === 'string' ? body.taskId : undefined, 'taskId')
       admitWrite(session)
       const action = requireParam(typeof body.action === 'string' ? body.action : undefined, 'action')
@@ -839,7 +845,7 @@ function clampLimit(raw: string | null, fallback: number, max: number): number {
 
 function operationBodyLimit(body: Record<string, unknown>): number {
   if (body.action === 'update-task') return 640 * 1024
-  if (body.action === 'configure-schedule') return 64 * 1024
+  if (body.action === 'configure-schedule' || body.action === 'preview-draft') return 64 * 1024
   return 8 * 1024
 }
 

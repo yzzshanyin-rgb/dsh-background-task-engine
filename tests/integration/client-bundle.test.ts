@@ -441,6 +441,8 @@ describe('configuration card', () => {
     const { tree } = card(createForm(DEFAULTS))
     const inputs = findAll(tree, (node) => node.type === 'input')
     expect(inputs).toHaveLength(8)
+    expect(inputs[3]!.props.readOnly).toBe(true)
+    expect(inputs[3]!.props.disabled).toBe(true)
     expect(inputs.map((node) => node.props.value)).toEqual([
       '100',
       '10',
@@ -1840,5 +1842,113 @@ describe('task center usability', () => {
     const form = findAll(kept,n=>n.type==='form')[0]!
     await (form.props.onSubmit as Function)({preventDefault(){}})
     expect(findAll(await render(), n=>n.props['aria-invalid']===true).length).toBeGreaterThan(0)
+  })
+  it('debounces composition and requires explicit review of hidden selected tasks', async () => {
+    const writes: unknown[] = []
+    const queries: string[] = []
+    const render = await board({fetchImpl:async (url,init)=>{
+      if (init?.method==='POST') writes.push(init)
+      const query = new URL(url,'http://localhost').searchParams.get('query')
+      if(query) queries.push(query)
+      return jsonResponse(query ? {items:[]} : BOARD_FIXTURE)
+    }})
+    click(named(await render(),'选择已加载任务（1）'))
+    const search = findAll(await render(),n=>n.props.type==='search')[0]!
+    ;(search.props.onCompositionStart as Function)()
+    change(search,'x')
+    await render()
+    ;(search.props.onCompositionEnd as Function)({currentTarget:{value:'新'}})
+    await render()
+    expect(queries).toEqual([])
+    await new Promise(resolve=>setTimeout(resolve,300))
+    const filtered = await render()
+    expect(queries).toEqual(['新'])
+    expect(textOf(filtered)).toContain('筛选外 1')
+    click(named(filtered,'执行批量操作'))
+    expect(writes).toEqual([])
+    const review = await render()
+    expect(named(review,'确认操作')).toBeDefined()
+    click(named(review,'移除 · 每周巡检'))
+    expect(named(await render(),'执行批量操作')).toBeUndefined()
+  })
+  it('marks displayed notifications read locally without opening a run or clearing attention', async () => {
+    const sessionStorage=new Map<string,string>()
+    const render=await board({sessionStorage,fetchImpl:async(url,init)=>{
+      expect(init?.method).not.toBe('POST')
+      return jsonResponse(url.includes('/notifications?') ? {enabled:true,items:[
+        {id:'one',title:'One',kind:'failed'}, {id:'two',title:'Two',kind:'succeeded'}]} : BOARD_FIXTURE)
+    }})
+    click(named(await render(),'结果与提醒'))
+    click(named(await render(),'将当前通知标为已读'))
+    expect([...sessionStorage.values()]).toEqual(['read','read'])
+    expect(textOf(await render())).not.toContain('未读')
+  })
+  it('previews the draft interval and invalidates stale results without creating a task',async()=>{
+    const posts: unknown[]=[]
+    const render=await board({fetchImpl:async(url,init)=>{
+      if(init?.method==='POST') {
+        posts.push(JSON.parse(init.body as string))
+        return jsonResponse({occurrences:[],warnings:['estimated_from_preview_time']})
+      }
+      return jsonResponse(url.includes('/status?') ? {storageAvailable:true,scheduleAvailable:true}:BOARD_FIXTURE)
+    }})
+    click(named(await render(),'新建任务'))
+    const field=async(label:string)=>findAll(await render(),n=>n.type==='label'&&textOf(n).startsWith(label))[0]!
+    change(findAll(await field('规则类型'),n=>n.type==='select')[0]!, 'every')
+    change(findAll(await field('间隔单位'),n=>n.type==='select')[0]!, '3600')
+    change(findAll(await field('间隔数值'),n=>n.type==='input')[0]!, '6')
+    click(named(await render(),'预览下次时间'))
+    expect(textOf(await render())).toContain('间隔从预览时刻')
+    expect(posts).toEqual([{action:'preview-draft',session:'sess_active',count:3,timing:{kind:'every',everySeconds:21600}}])
+    change(findAll(await field('间隔数值'),n=>n.type==='input')[0]!, '3')
+    expect(textOf(await render())).not.toContain('间隔从预览时刻')
+  })
+  it('rejects missing or ambiguous wall clocks and accepts an explicit offset or valid date',async()=>{
+    const posts: Array<{timing:{at:string}}> = []
+    const render = await board({fetchImpl: async(url,init)=>{
+      if(init?.method==='POST'){
+        posts.push(JSON.parse(init.body as string))
+        return jsonResponse({occurrences:[]})
+      }
+      return jsonResponse(url.includes('/status?')?{storageAvailable:true,scheduleAvailable:true}:BOARD_FIXTURE)
+    }})
+    click(named(await render(),'新建任务'))
+    const control=async(label:string)=>findAll(findAll(await render(),n=>n.type==='label'&&textOf(n).startsWith(label))[0]!,
+      n=>n.type==='input'||n.type==='select')[0]!
+    change(await control('规则类型'),'at')
+    change(await control('时区'),'America/Los_Angeles')
+    for (const date of ['2027-03-14T02:30','2027-11-07T01:30']){
+      change(await control('日期与时间'),date)
+      click(named(await render(),'预览下次时间'))
+      expect(textOf(await render())).toContain('夏令时')
+      expect(posts).toHaveLength(0)
+    }
+    change(await control('日期与时间'),'2027-07-01T09:00')
+    click(named(await render(),'预览下次时间'))
+    await render()
+    expect(posts[0]?.timing.at).toBe('2027-07-01T16:00:00.000Z')
+    click(named(await render(),'手填带偏移的时间'))
+    change(await control('时间及偏移量'),'2027-11-07T01:30:00-08:00')
+    click(named(await render(),'预览下次时间'))
+    await render()
+    expect(posts[1]?.timing.at).toBe('2027-11-07T01:30:00-08:00')
+  })
+
+  it('keeps cached counts in their own session and only reformats recognized recurrences',async()=>{
+    const props = {sessionId:'sess_first'}
+    const rule='DTSTART;TZID=Asia/Shanghai:20261216T090000\nRRULE:FREQ=DAILY'
+    const render = await board({fetchImpl:async url=>jsonResponse(url.includes('/overview?') ?
+      {counts:{attention:3}}:{items:[rule,rule+';INTERVAL=2'].map((rrule,i)=>({
+        ...BOARD_FIXTURE.items[0],taskId:'tsk_'+i,trigger:'schedule',
+        schedule:{timingKind:'daily',rule:{kind:'rrule',rrule},timing:rrule}
+      }))})},props)
+    const list=await render()
+    expect(textOf(list)).toContain('每天 09:00 · Asia/Shanghai')
+    expect(textOf(list)).toContain('FREQ=DAILY;INTERVAL=2')
+    click(named(list,'概览'))
+    const chip=async()=>findAll(await render(),n=>n.props.className==='dbte-chip')[0]!
+    expect((await chip()).props['data-count']).toBe(3)
+    props.sessionId='sess_second'
+    expect((await chip()).props['data-count']).toBeUndefined()
   })
 })

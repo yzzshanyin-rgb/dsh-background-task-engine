@@ -128,6 +128,24 @@ export async function applyBatch(engine: TaskEngine, sessionId: string, value: u
   return { items }
 }
 
+function validatedTiming(value: unknown): TimingInput {
+  const timing: TimingInput = input(timings, value)
+  if (
+    timing.kind === 'rrule' &&
+    (!/^DTSTART(?:;[^:\r\n]+)?:\d{8}T\d{6}Z?\s*$/im.test(timing.rrule) ||
+      !/^RRULE:(?:[A-Z]+=[^;\r\n]+;)*FREQ=(?:SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[^;\r\n]+)*\s*$/im.test(
+        timing.rrule,
+      ))
+  ) {
+    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请填写有效的 DTSTART 和 RRULE。')
+  }
+  return timing
+}
+
+export function previewDraft(timing: unknown, count: unknown) {
+  return previewSchedule(validatedTiming(timing), new Date(), input(z.number().int().min(1).max(3).default(3), count))
+}
+
 export async function configureBoardSchedule(
   engine: TaskEngine,
   sessionId: string,
@@ -146,16 +164,7 @@ export async function configureBoardSchedule(
     const { task } = await engine.taskService.scheduleDelete(args)
     return { taskId, revision: task.revision, scheduleId: null }
   }
-  const timing: TimingInput = input(timings, body.timing)
-  if (
-    timing.kind === 'rrule' &&
-    (!/^DTSTART(?:;[^:\r\n]+)?:\d{8}T\d{6}Z?\s*$/im.test(timing.rrule) ||
-      !/^RRULE:(?:[A-Z]+=[^;\r\n]+;)*FREQ=(?:SECONDLY|MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[^;\r\n]+)*\s*$/im.test(
-        timing.rrule,
-      ))
-  ) {
-    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请填写有效的 DTSTART 和 RRULE。')
-  }
+  const timing = validatedTiming(body.timing)
   const now = new Date()
   if (operation === 'preview') {
     const { task } = engine.taskService.get(sessionId, taskId, { includeRuns: false })

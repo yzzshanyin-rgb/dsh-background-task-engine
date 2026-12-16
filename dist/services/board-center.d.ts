@@ -111,6 +111,17 @@ export declare function applyBatch(engine: TaskEngine, sessionId: string, value:
         status?: undefined;
     })[];
 }>;
+export declare function previewDraft(timing: unknown, count: unknown): {
+    asOf: string;
+    nextRunAt: string | null;
+    occurrences: {
+        atUtc: string;
+        ruleZone: string;
+        source: string;
+    }[];
+    warnings: string[];
+    unavailableReason: string | null;
+};
 export declare function configureBoardSchedule(engine: TaskEngine, sessionId: string, taskId: string, body: Record<string, unknown>): Promise<{
     asOf: string;
     nextRunAt: string | null;

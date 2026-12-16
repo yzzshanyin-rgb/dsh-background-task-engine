@@ -1243,3 +1243,20 @@ it('scopes review dismissal to the latest test without reissuing or erasing its 
     expect(schedule.calls.filter(c => c.op === 'run')).toHaveLength(1)
   } finally { vi.useRealTimers(); await engine.dispose() }
 })
+
+it('previews an unsaved schedule with the same validation and no task, host call or write', async () => {
+  const schedule = new FakeSchedule()
+  const {engine, routes} = await build(schedule)
+  try {
+    const before = engine.taskService.list({sessionId:SESSION_A})
+    const calls = schedule.calls.length
+    const preview = (timing:unknown, count=3) => call(routes,'/action',{method:'POST',
+      body:{action:'preview-draft',session:SESSION_A,timing,count}})
+    expect((await preview({kind:'every',everySeconds:3600})).body.occurrences).toHaveLength(3)
+    expect((await preview({kind:'every',everySeconds:45})).status).toBe(400)
+    expect((await preview({kind:'rrule',rrule:'RRULE:FREQ=DAILY'})).status).toBe(400)
+    expect((await preview({kind:'every',everySeconds:60},4)).status).toBe(400)
+    expect(schedule.calls.length).toBe(calls)
+    expect(engine.taskService.list({sessionId:SESSION_A})).toEqual(before)
+  } finally { await engine.dispose() }
+})
