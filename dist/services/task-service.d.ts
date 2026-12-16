@@ -27,6 +27,7 @@ export interface CreateTaskInput {
     steps?: StepInput[];
     copyFromTaskId?: string;
     requestId?: string;
+    favorite?: boolean;
     tags?: string[];
 }
 export interface UpdateTaskInput {
@@ -50,6 +51,7 @@ export interface ListTasksInput {
     cursor?: string;
     favorite?: boolean;
     tag?: string;
+    tags?: string[];
     schedule?: 'any' | 'none' | 'active' | 'paused';
     runStatus?: string;
     sort?: 'updated' | 'created' | 'last-run' | 'name' | 'next';

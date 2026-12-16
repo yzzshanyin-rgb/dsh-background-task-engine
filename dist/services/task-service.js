@@ -118,6 +118,8 @@ export class TaskService {
             requestId: input.requestId,
             fingerprint: createHash('sha256').update(JSON.stringify([
                 input.title, input.description, input.steps, input.copyFromTaskId, tags,
+                // Preserve existing creation fingerprints for the default (unstarred) case.
+                ...(input.favorite ? [true] : []),
             ])).digest('hex'),
         } : undefined;
         if (request) {
@@ -159,6 +161,7 @@ export class TaskService {
             updatedAt: stamp,
             schemaVersion: SCHEMA_VERSION,
             tags: tags ?? source?.tags,
+            ...(input.favorite ? { favorite: true } : {}),
             boardCreation: request,
         };
         if (description)
@@ -241,6 +244,8 @@ export class TaskService {
     list(input, board = false) {
         const owner = input.sessionId;
         const query = input.query?.trim().toLowerCase();
+        const requiredTags = normalizeTaskTags([...(input.tags ?? []), ...(input.tag ? [input.tag] : [])])
+            .map(tag => tag.toLowerCase());
         const filtered = this.repo
             .listTasksByOwner(owner)
             .filter((task) => (input.status ? task.status === input.status : true))
@@ -252,10 +257,10 @@ export class TaskService {
                 task.tags?.some(tag => tag.toLowerCase().includes(query)) ||
                 task.taskId === input.query?.trim());
         })
-            .filter(task => !board || ((input.favorite === undefined || Boolean(task.favorite) === input.favorite)
-            && (!input.tag || task.tags?.some(tag => tag.toLowerCase() === input.tag?.toLowerCase()))
-            && (!input.schedule || (input.schedule === 'any' ? !!task.scheduleRef
-                : input.schedule === 'none' ? !task.scheduleRef : task.scheduleRef?.state === input.schedule))));
+            .filter(task => input.favorite === undefined || Boolean(task.favorite) === input.favorite)
+            .filter(task => requiredTags.every(key => task.tags?.some(tag => tag.toLowerCase() === key)))
+            .filter(task => !board || !input.schedule || (input.schedule === 'any' ? !!task.scheduleRef
+            : input.schedule === 'none' ? !task.scheduleRef : task.scheduleRef?.state === input.schedule));
         const needRunsForSort = board && (input.runStatus !== undefined || input.sort === 'last-run');
         const candidateRuns = needRunsForSort ? this.latestBoardRuns(owner, filtered.map(task => ({
             taskId: task.taskId, scheduleId: task.scheduleRef?.scheduleId,
@@ -319,7 +324,7 @@ export class TaskService {
                 ? {
                     scheduleId: task.scheduleRef.scheduleId,
                     state: task.scheduleRef.state,
-                    timing: describeTiming(task.scheduleRef.timing),
+                    timing: describeTiming(task.scheduleRef.timing, task.scheduleRef.timingKind),
                 }
                 : null,
             lastRun: run ? { runId: run.runId, status: run.status, startedAt: run.startedAt } : null,

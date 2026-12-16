@@ -71,25 +71,33 @@ it does not change any other setting:
 
 ## Tools
 
-Twelve model-facing tools, all returning
+Fourteen model-facing tools, all returning
 `{ success: true, ... }` or `{ success: false, error: { code, message, retryable, relatedRunId? } }`.
 
 | Tool | Purpose | Key arguments |
 |---|---|---|
-| `task_create` | Create a template (1–10 steps) | `title`, `description?`, `steps[]`, `copyFromTaskId?` |
-| `task_list` | List this Session's templates | `status?`, `query?`, `limit?`, `cursor?` |
+| `task_create` | Create a template (1–10 steps) | `title`, `description?`, `steps[]`, `copyFromTaskId?`, `tags?`, `favorite?`, `requestId?` |
+| `task_list` | List this Session's templates | `status?`, `query?`, `tag?`, `tags?`, `favorite?`, `limit?`, `cursor?` |
 | `task_get` | Read one template + recent runs | `taskId`, `includeRuns?` |
-| `task_update` | Edit title/description/steps/status | `taskId`, `expectedRevision`, `changes` |
+| `task_update` | Edit template fields, tags or favorite | `taskId`, `expectedRevision`, fields to change |
 | `task_archive` | Soft-archive; history preserved | `taskId`, `expectedRevision` |
-| `task_schedule` | Manage the native schedule link | `taskId`, `action`, `timing?`, `scheduleRule?` |
+| `task_schedule` | Preview a rule or manage a native schedule | `action`, `taskId?`, `timing?`, `scheduleRule?`, `count?` |
 | `task_run` | Start a manual run now | `taskId`, `manualRunId?`, `defer?` |
 | `task_run_begin` | Claim a run (task or queued run or delivery payload) | `taskId?`, `runId?`, `triggerPayload?`, `scheduleId?`, `occurrenceKey?`, `idempotencyKey?` |
 | `task_step_report` | Report a step | `runId`, `stepId`, `action`, `summary?`, `error?` |
 | `task_run_finish` | Submit succeeded / failed / blocked / interrupted. After blocking, only failed / interrupted are valid. | `runId`, `status`, `summary?`, `error?` |
 | `task_run_history` | Page run history | `taskId`, `status?`, `limit?`, `cursor?` |
 | `task_resume` | Recover a failed/interrupted/blocked run | `runId`, `confirmation?` |
+| `task_run_heartbeat` | Renew an active run's lease | `runId`, `executionToken?`, `note?` |
+| `task_engine_status` | Inspect engine health | `includeIntegrity?` |
 
-`task_schedule` actions: `create`, `update`, `pause`, `resume`, `delete`,
+**Unreleased changes on the main branch**
+
+- Reuse a `task_create` request ID only for retries of the same request in the same Session.
+- Set `favorite` and `tags` on create or update. Tags are case-insensitive with up to 10 unique values of at most 20 characters each. Omit tags to keep them or pass `[]` to clear them. Filter by one exact `tag` or require every entry in `tags`. Use `favorite: false` to list only unstarred tasks.
+- Use `task_schedule(action:"preview", timing:{kind:"daily",hour:9,minute:0,timeZone:"Asia/Shanghai"}, count:3)` to estimate 1–3 occurrences. Supply just `action:"preview"` and a `taskId` to preview a saved rule in this Session. This local estimate neither writes data nor triggers a run. Intervals start at preview time. DSH determines actual delivery. All other actions require a task ID.
+
+The available `task_schedule` actions are `preview`, `create`, `update`, `pause`, `resume`, `delete`,
 `run_now`, `status`, `reconcile`. Timing input accepts `at`, `every`, `rrule`, `cron`,
 `daily`, `weekly`; `daily`/`weekly` are translated to an equivalent `RRULE` so
 the plugin depends on fewer host shapes. The plugin stores only `scheduleId`
@@ -100,6 +108,12 @@ If reconciliation reaches `failed_needs_user`, call `task_schedule(action:"statu
 Board reads show whether a queued run's claim deadline has passed. Board start, redelivery, schedule test, and recovery requests use a caller-generated `requestId` of 8–100 letters, digits, underscores, or hyphens. Reuse the same ID when retrying a request.
 
 ## Task board
+
+In the unreleased board, expand the panel and check the Session source and ID before starting a run, especially after choosing or reusing a manually entered Session. Check the task and run ID before confirming cancellation.
+
+- Select up to 50 loaded tasks. Search preserves selections. Remove hidden tasks or confirm that the operation should include them.
+- Collapse steps and preview schedules before saving. Monday–Friday ignores holiday adjustments. For ambiguous local times, supply an explicit offset.
+- The entry badge briefly shows a recent pending count for this Session. Marking displayed notifications read affects only the browser session and leaves pending work open.
 
 Choose **Run now** from the task list or detail. The server freezes the current
 template and queues a run, then the board opens that run's detail. Copy the

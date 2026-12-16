@@ -822,3 +822,73 @@ it.each(['service', 'tool'])('E04 enforces the finish matrix via %s', async path
     await h.dispose()
   }
 })
+
+describe('organizing templates and previewing schedules from chat', () => {
+  it('creates once, normalizes tags and protects revision and request identity', async () => {
+    const h = createHarness()
+    try {
+      const input = { requestId:'organize_0001', tags:[' Ops ', 'ops', '日报'], favorite:true }
+      const task = await createTask(h, SESSION_A, input)
+      expect(task).toMatchObject({ tags:['Ops','日报'], favorite:true, revision:1 })
+      expect((await createTask(h, SESSION_A, input)).taskId).toBe(task.taskId)
+      expect(errorCode(await h.call('task_create', SESSION_A, {
+        title:'每日项目巡检', description:'检查项目状态并整理异常', steps:THREE_STEPS, ...input, favorite:false,
+      }))).toBe('TASK_REQUEST_CONFLICT')
+      const update = {taskId:task.taskId, expectedRevision:1, tags:[], favorite:false}
+      expect(expectOk(await h.call('task_update', SESSION_A, update))).toMatchObject({favorite:false,tags:[],revision:2})
+      expect(errorCode(await h.call('task_update', SESSION_A, update))).toBe('TASK_REVISION_CONFLICT')
+      expect(errorCode(await h.call('task_update', SESSION_B, {...update,expectedRevision:2}))).toBe('TASK_NOT_FOUND')
+      expect(errorCode(await h.call('task_update', SESSION_A, {...update,expectedRevision:2,tags:['t'.repeat(21)]}))).toBe('TASK_INVALID_ARGUMENTS')
+    } finally { await h.dispose() }
+  })
+
+  it('filters before pagination without changing chat list order or leaking other sessions', async () => {
+    const h = createHarness()
+    try {
+      const input = {tags:['a','B'],favorite:true}
+      await createTask(h,SESSION_A,input)
+      await createTask(h,SESSION_A,{tags:['a']})
+      await createTask(h,SESSION_A,input)
+      await createTask(h,SESSION_B,input)
+      const list = async (filter:Record<string,unknown>)=>expectOk(await h.call('task_list',SESSION_A,filter))
+      const all = (await list({})).items as Array<Record<string,unknown>>
+      expect(all).toHaveLength(3)
+      const filter = {favorite:true,tags:['A','b'],limit:1}
+      const first = await list(filter)
+      const second = await list({...filter,cursor:first.nextCursor})
+      expect([first.items,second.items].flat()).toEqual(all.filter(row=>row.favorite))
+      expect((await list({tag:'a',favorite:false})).items).toHaveLength(1)
+      expect((await list({tag:'ab'})).items).toEqual([])
+    } finally { await h.dispose() }
+  })
+
+  it('offers bounded estimates even with Schedule disabled and still requires taskId for writes', async () => {
+    const h = createHarness({schedule:false})
+    try {
+      const preview = {action:'preview', timing:{kind:'daily',hour:9,minute:30,timeZone:'Asia/Shanghai'}}
+      const result = expectOk(await h.call('task_schedule',SESSION_A,preview))
+      expect(result.occurrences).toHaveLength(3)
+      expect(result.occurrences).toMatchObject(Array(3).fill({ruleZone:'Asia/Shanghai'}))
+      expect(errorCode(await h.call('task_schedule',SESSION_A,{...preview,count:4}))).toBe('TASK_INVALID_ARGUMENTS')
+      expect(errorCode(await h.call('task_schedule',SESSION_A,{...preview,action:'create'}))).toBe('TASK_INVALID_ARGUMENTS')
+      expect(errorCode(await h.call('task_schedule',SESSION_A,{action:'preview',timing:{kind:'daily'}}))).toBe('TASK_INVALID_ARGUMENTS')
+      expect(expectOk(await h.call('task_list',SESSION_A,{})).items).toEqual([])
+    } finally { await h.dispose() }
+  })
+
+  it('uses only the owned local schedule for a saved preview and never calls the host', async () => {
+    const h = createHarness()
+    try {
+      const {taskId} = await createTask(h)
+      const linked = expectOk(await h.call('task_schedule',SESSION_A,{action:'create',taskId,timing:{kind:'every',everySeconds:90}}))
+      const calls = h.schedule!.calls.length
+      const preview = {action:'preview',taskId,count:2}
+      const result = expectOk(await h.call('task_schedule',SESSION_A,preview))
+      expect(result.occurrences).toHaveLength(2)
+      expect(result.warnings).toContain('estimated_from_preview_time')
+      expect(errorCode(await h.call('task_schedule',SESSION_B,preview))).toBe('TASK_NOT_FOUND')
+      expect(h.schedule!.calls).toHaveLength(calls)
+      expect(expectOk(await h.call('task_get',SESSION_A,{taskId})).revision).toBe(linked.revision)
+    } finally { await h.dispose() }
+  })
+})

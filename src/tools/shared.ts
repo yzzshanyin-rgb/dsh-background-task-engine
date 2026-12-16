@@ -84,7 +84,17 @@ export const STEP_SCHEMA: JsonSchemaNode = {
 
 export const STEPS_ARRAY_SCHEMA: JsonSchemaNode = { type: 'array', items: STEP_SCHEMA }
 
+export function statusText(status: string): string {
+  const labels: Record<string, string> = {
+    active: '已启用', paused: '已暂停', archived: '已归档', queued: '等待认领', running: '执行中',
+    succeeded: '已完成', failed: '失败', interrupted: '已中断', blocked: '待处理', skipped: '已跳过', unlinked: '已解除',
+  }
+  return Object.hasOwn(labels, status) ? labels[status]! : status
+}
+
 export const TASK_FIELDS: Record<string, JsonSchemaNode> = {
+  tags: { type: 'array', items: { type: 'string' } },
+  favorite: { type: 'boolean' },
   taskId: { type: 'string' },
   title: { type: 'string' },
   description: { type: 'string' },
@@ -133,6 +143,8 @@ export const RUN_FIELDS: Record<string, JsonSchemaNode> = {
 // ------------------------------------------------------------------ views
 
 export interface TaskLike {
+  tags?: string[]
+  favorite?: boolean
   taskId: string
   title: string
   description?: string
@@ -205,6 +217,8 @@ export function taskView(task: TaskLike): Record<string, unknown> {
     title: task.title,
     status: task.status,
     revision: task.revision,
+    tags: task.tags ?? [],
+    favorite: task.favorite ?? false,
     stepCount: task.steps.length,
     steps: task.steps.map(defectView),
     createdAt: task.createdAt,

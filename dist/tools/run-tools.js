@@ -3,7 +3,7 @@
  * task_run_finish / task_run_history / task_resume (PRD 5.3–5.6, 6.3, FR-005..FR-008).
  */
 import { z } from 'zod';
-import { isFailure } from './shared.js';
+import { isFailure, statusText } from './shared.js';
 import { EXECUTION_PROTOCOL } from '../prompt/guidance.js';
 import { elapsedLabel } from '../utils/time.js';
 import { shortId } from '../utils/id.js';
@@ -28,6 +28,11 @@ function toStepError(value) {
         return undefined;
     return { code: value.code === undefined || value.code === '' ? 'STEP_FAILED' : value.code, message: value.message };
 }
+function runStatus(value) {
+    const code = String(value ?? '');
+    const label = statusText(code);
+    return label === code ? code : label + '（' + code + '）';
+}
 function renderRun(args, value) {
     const record = value;
     if (isFailure(value))
@@ -35,7 +40,7 @@ function renderRun(args, value) {
     const steps = (record.steps ?? []);
     const mark = (status) => status === 'completed' ? '✓' : status === 'running' ? '●' : status === 'failed' ? '✗' : status === 'skipped' ? '–' : '○';
     const lines = [
-        `运行 ${String(record.runId ?? '')} · ${String(record.status ?? '')} · 进度 ${String(record.progress ?? 0)}%`,
+        `运行 ${String(record.runId ?? '')} · ${runStatus(record.status)} · 进度 ${String(record.progress ?? 0)}%`,
         `任务 ${String(record.title ?? record.taskId ?? '')}（revision ${String(record.taskRevision ?? '')}）`,
     ];
     const executionToken = record.deduplicated !== true && typeof record.executionToken === 'string' ? record.executionToken : undefined;
@@ -280,7 +285,7 @@ export function createRunTools(engine) {
                 return renderGeneric(args, value);
             const icon = record.status === 'succeeded' ? '✅' : record.status === 'blocked' ? '⏸' : record.status === 'failed' ? '❌' : '⚠️';
             const lines = [
-                `${icon} 运行 ${String(record.runId ?? '')} → ${String(record.status ?? '')}`,
+                `${icon} 运行 ${String(record.runId ?? '')} → ${runStatus(record.status)}`,
                 `进度 ${String(record.progress ?? 0)}%（${String(record.completedRequired ?? 0)}/${String(record.totalRequired ?? 0)} 必需步骤）`,
                 `耗时 ${String(record.duration ?? elapsedLabel(String(record.startedAt ?? ''), String(record.finishedAt ?? '')))}`,
             ];
@@ -358,8 +363,8 @@ export function createRunTools(engine) {
             const items = (record.items ?? []);
             if (items.length === 0)
                 return [{ type: 'text', text: '（没有运行记录）' }];
-            const lines = items.map((item) => `${shortId(String(item.runId ?? ''))}  ${String(item.status ?? '')}  ${String(item.progress ?? 0)}%  `
-                + `${String(item.triggerType ?? '')}  ${String(item.startedAt ?? '').slice(0, 19).replace('T', ' ')}`
+            const lines = items.map((item) => `${shortId(String(item.runId ?? ''))}  ${statusText(String(item.status ?? ''))}  ${String(item.progress ?? 0)}%  `
+                + `${item.triggerType === 'schedule' ? '定时' : '手动'}  ${String(item.startedAt ?? '').slice(0, 19).replace('T', ' ')}`
                 + (item.summary ? `  ${String(item.summary).slice(0, 40)}` : ''));
             if (record.nextCursor)
                 lines.push(`下一页：cursor=${String(record.nextCursor)}`);
@@ -394,7 +399,7 @@ export function createRunTools(engine) {
     }, engine);
     const resume = buildTool({
         name: 'task_resume',
-        description: '人工恢复一次 failed / interrupted / blocked 的运行。恢复总是创建新的 TaskRun 并 write resumesRunId，'
+        description: '人工恢复一次 failed / interrupted / blocked 的运行。恢复总是创建新的 TaskRun 并记录 resumesRunId，'
             + '已完成步骤不会重复执行，从第一个未完成步骤继续。若原运行有失败步骤（可能已产生外部副作用），必须提供 confirmation 才允许恢复，插件绝不自动重放。',
         parameters: {
             runId: { type: 'string', description: '要恢复的原运行 ID。' },

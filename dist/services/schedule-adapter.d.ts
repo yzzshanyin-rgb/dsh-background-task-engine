@@ -65,7 +65,7 @@ export declare function previewSchedule(input: TimingInput, now: Date, count?: n
     warnings: string[];
     unavailableReason: string | null;
 };
-export declare function describeTiming(timing: TimingInput | HostTiming): string;
+export declare function describeTiming(timing: TimingInput | HostTiming, originalKind?: string): string;
 export interface CreateScheduleResult {
     scheduleId: string;
     entry: ScheduleRecordLike;

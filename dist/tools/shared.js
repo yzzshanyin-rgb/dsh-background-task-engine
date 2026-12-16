@@ -45,7 +45,16 @@ export const STEP_SCHEMA = {
     },
 };
 export const STEPS_ARRAY_SCHEMA = { type: 'array', items: STEP_SCHEMA };
+export function statusText(status) {
+    const labels = {
+        active: '已启用', paused: '已暂停', archived: '已归档', queued: '等待认领', running: '执行中',
+        succeeded: '已完成', failed: '失败', interrupted: '已中断', blocked: '待处理', skipped: '已跳过', unlinked: '已解除',
+    };
+    return Object.hasOwn(labels, status) ? labels[status] : status;
+}
 export const TASK_FIELDS = {
+    tags: { type: 'array', items: { type: 'string' } },
+    favorite: { type: 'boolean' },
     taskId: { type: 'string' },
     title: { type: 'string' },
     description: { type: 'string' },
@@ -125,6 +134,8 @@ export function taskView(task) {
         title: task.title,
         status: task.status,
         revision: task.revision,
+        tags: task.tags ?? [],
+        favorite: task.favorite ?? false,
         stepCount: task.steps.length,
         steps: task.steps.map(defectView),
         createdAt: task.createdAt,

@@ -168,6 +168,7 @@ describe('tool rendering (what the model sees)', () => {
     )
     const text = finish.output.render({}, value).map((block) => block.text).join('\n')
     expect(text).toContain('failed')
+    expect(text).toContain('失败（failed）')
     expect(text).toContain('GIT_UNREACHABLE: Git 仓库不可访问')
     expect(text).toContain('进度 0%')
   })
@@ -270,5 +271,29 @@ it('E04 advertises exactly the four allowed finish outcomes', async () => {
       status: { enum: ['succeeded', 'failed', 'blocked', 'interrupted'] },
     } })
     expect(tool.description).not.toContain('skipped')
+  } finally { await h.dispose() }
+})
+
+it('keeps machine fields and renders readable labels, timing and preview warnings in chat', async () => {
+  const h = createHarness()
+  try {
+    const {taskId} = expectOk(await h.call('task_create', SESSION_A, {
+      title:'计划摘要', tags:['日报'], favorite:true, steps:THREE_STEPS,
+    }))
+    expectOk(await h.call('task_schedule', SESSION_A, {taskId, action:'create',
+      timing:{kind:'daily', hour:9, minute:5, timeZone:'Asia/Shanghai'}}))
+    const list = expectOk(await h.call('task_list',SESSION_A,{}))
+    expect(list.items).toMatchObject([{status:'active', tags:['日报'], favorite:true}])
+    const render = (tool:string, value:unknown) => h.tools.get(tool)!.output.render({},value).map(x=>x.text).join(' ')
+    const detail = expectOk(await h.call('task_get', SESSION_A, { taskId }))
+    const summary = render('task_get', detail)
+    for (const label of ['已启用', '已收藏', '日报', taskId]) expect(summary).toContain(label)
+    const text = render('task_list', list)
+    for(const label of ['★','日报','已启用','每天','09:05','Asia/Shanghai']) expect(text).toContain(label)
+    const interval = expectOk(await h.call('task_schedule', SESSION_A, {
+      action:'preview', timing:{kind:'every', everySeconds:3600}, count:1,
+    }))
+    expect(render('task_schedule',interval)).toContain('固定间隔从预览时刻开始估算')
+    expect(render('task_run_history',{success:true, items:[{status:'succeeded',triggerType:'manual'}]})).toContain('已完成')
   } finally { await h.dispose() }
 })

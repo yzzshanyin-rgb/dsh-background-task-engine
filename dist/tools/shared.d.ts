@@ -34,9 +34,12 @@ export declare const ERROR_SCHEMA: JsonSchemaNode;
 export declare function out(properties: Record<string, JsonSchemaNode>): JsonSchemaNode;
 export declare const STEP_SCHEMA: JsonSchemaNode;
 export declare const STEPS_ARRAY_SCHEMA: JsonSchemaNode;
+export declare function statusText(status: string): string;
 export declare const TASK_FIELDS: Record<string, JsonSchemaNode>;
 export declare const RUN_FIELDS: Record<string, JsonSchemaNode>;
 export interface TaskLike {
+    tags?: string[];
+    favorite?: boolean;
     taskId: string;
     title: string;
     description?: string;

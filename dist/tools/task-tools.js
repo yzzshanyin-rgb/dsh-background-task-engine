@@ -4,11 +4,19 @@
  */
 import { z } from 'zod';
 import { taskStepInputSchema } from '../services/task-service.js';
-import { buildTool, out, renderGeneric, taskView, TASK_FIELDS, STEPS_ARRAY_SCHEMA, isFailure } from './shared.js';
+import { buildTool, out, renderGeneric, statusText, taskView, TASK_FIELDS, STEPS_ARRAY_SCHEMA, isFailure } from './shared.js';
 import { TASK_STATUSES } from '../domain/records.js';
 import { oneLine } from '../utils/text.js';
 import { shortId } from '../utils/id.js';
 const stepInput = taskStepInputSchema;
+const organizationFields = {
+    tags: { type: 'array', items: { type: 'string' }, description: '最多 10 个标签，每个最多 20 字。更新时替换全部，空数组清空。' },
+    favorite: { type: 'boolean', description: '是否收藏任务。' },
+};
+const organizationArgs = {
+    tags: z.array(z.string().max(160)).max(50).optional(),
+    favorite: z.boolean().optional(),
+};
 const STEP_INPUT_SCHEMA = {
     type: 'object',
     additionalProperties: false,
@@ -28,9 +36,10 @@ function renderTaskList(items, total) {
     if (items.length === 0)
         return [{ type: 'text', text: '（没有符合条件的任务）' }];
     const lines = items.map((item) => {
-        const schedule = item.scheduleState ? ` · 定时 ${item.scheduleState}` : '';
-        const last = item.lastRunStatus ? ` · 最近 ${item.lastRunStatus}` : ' · 尚未运行';
-        return `${oneLine(item.title, 40)}  ${item.status}  ${shortId(item.taskId)}${schedule}${last}`;
+        const schedule = item.scheduleState ? ` · 定时 ${statusText(item.scheduleState)}${item.scheduleTiming ? ' · ' + oneLine(item.scheduleTiming, 120) : ''}` : '';
+        const last = item.lastRunStatus ? ` · 最近 ${statusText(item.lastRunStatus)}` : ' · 尚未运行';
+        const labels = item.tags?.length ? ' · ' + oneLine(item.tags.join('、'), 120) : '';
+        return `${item.favorite ? '★ ' : ''}${oneLine(item.title, 40)}${labels}  ${statusText(item.status)}  ${shortId(item.taskId)}${schedule}${last}`;
     });
     const header = total === undefined ? `${items.length} 个任务` : `${items.length} 个任务（共 ${total}）`;
     return [{ type: 'text', text: `${header}\n${lines.join('\n')}` }];
@@ -41,6 +50,8 @@ export function createTaskTools(engine) {
         description: '创建一个可复用的后台任务模板（1–10 个线性步骤）。任务归属于调用方会话，其他会话不可见。'
             + '创建后可用 task_run 手动执行，或用 task_schedule 关联 DSH 原生定时规则。',
         parameters: {
+            ...organizationFields,
+            requestId: { type: 'string', description: '可选的创建请求 ID，8–100 位字母、数字、下划线或连字符。同一请求重试请复用。' },
             title: { type: 'string', description: '任务标题，2–80 字符，必填。' },
             description: { type: 'string', description: '任务用途说明（最多 2000 字符）。' },
             steps: {
@@ -54,6 +65,8 @@ export function createTaskTools(engine) {
             },
         },
         args: z.object({
+            ...organizationArgs,
+            requestId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/).optional(),
             title: z.string().trim().min(2).max(80),
             description: z.string().trim().max(2000).optional(),
             steps: z.array(stepInput).optional(),
@@ -82,6 +95,9 @@ export function createTaskTools(engine) {
                 title: args.title,
                 description: args.description,
                 steps: args.steps,
+                tags: args.tags,
+                favorite: args.favorite,
+                requestId: args.requestId,
                 copyFromTaskId: args.copyFromTaskId,
             });
             return taskView(task);
@@ -90,15 +106,21 @@ export function createTaskTools(engine) {
     const list = buildTool({
         name: 'task_list',
         description: '列出当前会话的后台任务模板（默认按更新时间倒序，每页 20 条，最多 100 条）。'
-            + '可按状态筛选或按关键词匹配标题/描述。',
+            + '可按状态、收藏或标签筛选，关键词匹配标题、描述或标签。',
         parameters: {
             status: { type: 'string', enum: [...TASK_STATUSES], description: '按模板状态筛选。' },
-            query: { type: 'string', description: '关键词，匹配标题或描述（也接受完整 taskId）。' },
+            favorite: { type: 'boolean', description: 'true 仅收藏，false 仅未收藏。' },
+            tag: { type: 'string', description: '精确匹配单个标签，忽略大小写。' },
+            tags: { type: 'array', items: { type: 'string' }, description: '同时包含全部指定标签。' },
+            query: { type: 'string', description: '关键词，匹配标题、描述或标签（也接受完整 taskId）。' },
             limit: { type: 'integer', description: '每页条数，1–100，默认 20。' },
             cursor: { type: 'string', description: '上一页返回的 nextCursor；省略表示第一页。' },
         },
         args: z.object({
             status: z.enum(TASK_STATUSES).optional(),
+            favorite: organizationArgs.favorite,
+            tag: z.string().trim().min(1).max(20).optional(),
+            tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
             query: z.string().trim().max(200).optional(),
             limit: z.number().int().min(1).max(100).optional(),
             cursor: z.string().max(200).optional(),
@@ -119,6 +141,9 @@ export function createTaskTools(engine) {
                         lastRunStatus: { type: 'string' },
                         lastRunId: { type: 'string' },
                         scheduleState: { type: 'string' },
+                        scheduleTiming: { type: 'string' },
+                        favorite: { type: 'boolean' },
+                        tags: { type: 'array', items: { type: 'string' } },
                     },
                 },
             },
@@ -140,6 +165,9 @@ export function createTaskTools(engine) {
             const page = active.taskService.list({
                 sessionId: String(args.sessionId),
                 status: args.status,
+                favorite: args.favorite,
+                tags: args.tags,
+                tag: args.tag,
                 query: args.query,
                 limit: args.limit,
                 cursor: args.cursor,
@@ -151,9 +179,11 @@ export function createTaskTools(engine) {
                     status: item.status,
                     revision: item.revision,
                     stepCount: item.stepCount,
+                    tags: item.tags,
+                    favorite: item.favorite,
                     updatedAt: item.updatedAt,
                     ...(item.lastRun ? { lastRunStatus: item.lastRun.status, lastRunId: item.lastRun.runId } : {}),
-                    ...(item.schedule ? { scheduleState: item.schedule.state } : {}),
+                    ...(item.schedule ? { scheduleState: item.schedule.state, scheduleTiming: item.schedule.timing } : {}),
                 })),
                 ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
             };
@@ -195,12 +225,16 @@ export function createTaskTools(engine) {
             const runs = (record.recentRuns ?? []);
             const lines = [
                 `任务：${String(record.title ?? '')}`,
-                `状态：${String(record.status ?? '')} · revision ${String(record.revision ?? '')} · ${steps.length} 步`,
+                `状态：${statusText(String(record.status ?? ''))} · revision ${String(record.revision ?? '')} · ${steps.length} 步`,
                 `taskId：${String(record.taskId ?? '')}`,
             ];
+            if (record.favorite === true)
+                lines.push('★ 已收藏');
+            if (Array.isArray(record.tags) && record.tags.length)
+                lines.push('标签：' + oneLine(record.tags.join('、'), 220));
             if (record.schedule) {
                 const schedule = record.schedule;
-                lines.push(`定时：${String(schedule.state)}（${String(schedule.scheduleId)}）`);
+                lines.push(`定时：${statusText(String(schedule.state))}（${String(schedule.scheduleId)}）`);
             }
             for (const step of steps) {
                 lines.push(`${String(step.order)}. ${String(step.title)}${step.required === false ? '（可选）' : ''}`);
@@ -208,7 +242,7 @@ export function createTaskTools(engine) {
             if (runs.length > 0) {
                 lines.push('最近运行：');
                 for (const run of runs) {
-                    lines.push(`· ${String(run.runId)} ${String(run.status)} ${String(run.progress ?? 0)}%`);
+                    lines.push(`· ${String(run.runId)} ${statusText(String(run.status))} ${String(run.progress ?? 0)}%`);
                 }
             }
             return [{ type: 'text', text: lines.join('\n') }];
@@ -231,11 +265,12 @@ export function createTaskTools(engine) {
     }, engine);
     const update = buildTool({
         name: 'task_update',
-        description: '修改任务模板（标题、描述、步骤或状态）。必须携带 expectedRevision 做乐观锁；revision 不匹配会返回 TASK_REVISION_CONFLICT。'
+        description: '修改任务模板（标题、描述、步骤、状态、标签或收藏）。必须携带 expectedRevision 做乐观锁；revision 不匹配会返回 TASK_REVISION_CONFLICT。'
             + '把 status 改为 paused 会同步暂停关联的原生定时规则，改为 active 会恢复。',
         parameters: {
             taskId: { type: 'string', description: '任务 ID。' },
             expectedRevision: { type: 'integer', description: '从 task_get 读到的 revision；用于防止覆盖他人的新版本。' },
+            ...organizationFields,
             title: { type: 'string', description: '新的任务标题（2–80 字符）。' },
             description: { type: 'string', description: '新的任务说明。' },
             steps: {
@@ -248,6 +283,7 @@ export function createTaskTools(engine) {
         args: z.object({
             taskId: z.string().trim().min(4).max(64),
             expectedRevision: z.number().int().min(1),
+            ...organizationArgs,
             title: z.string().trim().min(2).max(80).optional(),
             description: z.string().trim().max(2000).optional(),
             steps: z.array(stepInput).optional(),
@@ -262,7 +298,7 @@ export function createTaskTools(engine) {
                 {
                     type: 'text',
                     text: `已更新任务「${String(record.title ?? '')}」\n`
-                        + `taskId: ${String(record.taskId ?? '')} · revision ${String(record.revision ?? '')} · 状态 ${String(record.status ?? '')}`,
+                        + `taskId: ${String(record.taskId ?? '')} · revision ${String(record.revision ?? '')} · 状态 ${statusText(String(record.status ?? ''))}`,
                 },
             ];
         },
@@ -271,6 +307,8 @@ export function createTaskTools(engine) {
                 sessionId: String(args.sessionId),
                 taskId: String(args.taskId),
                 expectedRevision: Number(args.expectedRevision),
+                tags: args.tags,
+                favorite: args.favorite,
                 title: args.title,
                 description: args.description,
                 steps: args.steps,

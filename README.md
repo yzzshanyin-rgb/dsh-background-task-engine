@@ -70,12 +70,12 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
-| `task_create` | 创建模板（1–10 步） | `title`、`description?`、`steps[]`、`copyFromTaskId?` |
-| `task_list` | 列出本会话的模板 | `status?`、`query?`、`limit?`、`cursor?` |
+| `task_create` | 创建模板（1–10 步） | `title`、`description?`、`steps[]`、`copyFromTaskId?`、`tags?`、`favorite?`、`requestId?` |
+| `task_list` | 列出本会话的模板 | `status?`、`query?`、`tag?`、`tags?`、`favorite?`、`limit?`、`cursor?` |
 | `task_get` | 读取单个模板与最近运行 | `taskId`、`includeRuns?` |
-| `task_update` | 修改标题/描述/步骤/状态 | `taskId`、`expectedRevision`、变更字段 |
+| `task_update` | 修改标题、描述、步骤、状态、标签或收藏 | `taskId`、`expectedRevision`、变更字段 |
 | `task_archive` | 软归档，保留历史 | `taskId`、`expectedRevision` |
-| `task_schedule` | 管理原生定时关联 | `taskId`、`action`、`timing?`、`scheduleRule?` |
+| `task_schedule` | 预览规则或管理原生定时关联 | `action`、`taskId?`、`timing?`、`scheduleRule?`、`count?` |
 | `task_run` | 立即手动执行 | `taskId`、`manualRunId?`、`defer?` |
 | `task_run_begin` | 认领一次运行（任务 / 排队中的运行 / 投递原文） | `taskId?`、`runId?`、`triggerPayload?`、`scheduleId?`、`occurrenceKey?`、`idempotencyKey?` |
 | `task_step_report` | 上报步骤状态 | `runId`、`stepId`、`action`、`summary?`、`error?` |
@@ -85,7 +85,13 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 | `task_run_heartbeat` | 上报心跳并续租，防止被误判失联 | `runId`、`executionToken?`、`note?` |
 | `task_engine_status` | 查引擎诊断：存储/定时可用性、活动与中断计数、完整性、最近扫描 | `includeIntegrity?` |
 
-`task_schedule` 的 action：`create`、`update`、`pause`、`resume`、`delete`、`run_now`、`status`、`reconcile`。timing 接受 `at`、`every`、`rrule`、`cron`、`daily`、`weekly`；其中 `daily`/`weekly` 会被转换成等价的 `RRULE`，以减少对宿主 shapes 的依赖。插件只保存 `scheduleId` 与少量引用，绝不复制 Cron 状态。
+**仓库新增功能（尚未发布）**
+
+- 创建模板时可传 `requestId`。同一会话重试同一请求请复用原 ID，改变创建内容时请换新 ID。
+- 创建和更新时可传 `favorite` 和 `tags`。标签忽略大小写去重，最多 10 个，每个最多 20 字符。更新时省略标签会保留原值，传 `[]` 清空。列表按 `tag` 精确匹配，按 `tags` 同时匹配所有指定标签，`favorite: false` 仅列出未收藏任务。
+- 用 `task_schedule(action:"preview", timing:{kind:"daily",hour:9,minute:0,timeZone:"Asia/Shanghai"}, count:3)` 估算未来 1–3 次触发时间。也可只传 `action:"preview"` 和 `taskId` 查看本会话任务已保存的规则。预览不写入、不投递。固定间隔从预览时刻估算，实际触发以 DSH 为准。其他操作仍须传 `taskId`。
+
+`task_schedule` 支持 `preview`、`create`、`update`、`pause`、`resume`、`delete`、`run_now`、`status`、`reconcile`。timing 接受 `at`、`every`、`rrule`、`cron`、`daily`、`weekly`；其中 `daily`/`weekly` 会被转换成等价的 `RRULE`，以减少对宿主 shapes 的依赖。插件只保存 `scheduleId` 与少量引用，绝不复制 Cron 状态。
 
 对账停在 `failed_needs_user` 时，先从 `task_schedule(action:"status")` 获取待核对的 `operationId` 和当前 `revision`。在 DSH 定时设置核对候选规则的任务、会话和时间，然后调用 `task_schedule(action:"reconcile", taskId, operationId, expectedRevision, confirmed:true)`。也可在看板的任务详情 → 定时操作记录中点击「重新对账」。一次对账只复查宿主并更新本地关联或台账。若仍有冲突，在 DSH 处理候选规则后重新对账。创建操作在确认宿主已没有候选规则后，可重新用 `create` 创建。
 
@@ -93,15 +99,18 @@ bundle patch 除插件行外不含任何其他内容，因此安装它不会改�
 
 ## 任务看板
 
-输入框下方有一个「📋 任务」入口，展开是本会话的任务看板：
+点击输入框下方的「任务」打开看板。仓库未发布的改动支持展开面板。先核对标题中的会话来源和 ID，尤其是手动切换或沿用上次输入时。复制执行指令后，需要回到任务所属会话发送。取消正在排队的运行前，请核对任务与运行 ID。
 
+- **批量操作**可选择已加载的任务，最多 50 条。搜索后保留勾选。提交前可移除筛选外的任务，保留它们需要再次确认。
+- **步骤和定时**支持折叠步骤、确认删除非空步骤、保存前预览定时。「周一至周五」不调整法定节假日或调休。一次性时间有夏令时歧义时，可输入带时区偏移的明确时间。
+- **待处理和已读**分别统计。看板入口仅短暂显示本会话最近读到的待处理数量。将当前通知标为已读只影响当前浏览器会话，仍需处理异常。
 - **列表**：名称、状态、触发方式、最近运行结果、更新时间；支持按状态筛选、按名称搜索、按更新时间排序。
 - **任务详情**：步骤、定时状态与下次执行时间、定时操作台账（含失败原因）、最近 20 次运行。
 - **运行详情**：步骤时间线（等待/执行中/已完成/失败/跳过）、开始与完成时间、失败原因与类别、最近心跳与租约、
   是否需要人工确认；恢复按钮会带上人工确认说明。
 - **立即执行**：在列表或详情点击后，服务端冻结当前模板并创建排队运行，页面直接打开该运行。点击「复制执行指令」，在原会话让 Agent 认领并执行。认领前可取消，也可核对投递结果和认领期限。
 - **操作**：暂停、恢复、归档、恢复运行。写操作由服务端统一校验权限与状态。
-- **通知**：打开「提醒」查看成功、失败及待核验异常，点击定位到对应运行或任务。已读状态保存在当前浏览器会话，处理异常仍需对应操作。
+- **通知**：打开「结果与提醒」查看成功、失败及待核验异常，点击定位到对应运行或任务。已读状态保存在当前浏览器会话，处理异常仍需对应操作。
 
 运行详情提供服务端计算的进度、等待时间、执行耗时和产出引用。活跃运行默认每 5 秒刷新，后台或关闭看板时暂停；网络失败会保留上次数据、标注过期并逐步退避至 60 秒。定时详情分别展示宿主投递回执、匹配的运行和试触发结果。有回执但尚无运行时显示等待认领。
 

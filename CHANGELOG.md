@@ -4,6 +4,13 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- 看板显示目标会话和排队认领指引。取消排队、删除非空步骤和跨筛选批量操作增加确认。复制产出和诊断信息后显示各自的结果。
+- 支持展开面板、折叠步骤、窄屏历史换行、输入法友好的搜索、批量已读和分组设置。改进中英文错误提示与键盘定位。
+- 看板和对话工具可在保存前只读预览定时。区分预计触发、宿主投递和实际执行。明确有歧义的本地时间及固定间隔估算方式。
+- 对话工具支持标签、收藏及组合筛选。创建时可用请求 ID 安全重试，更新仍核对版本。保留既有存储格式和工具名称。
+
 ## [1.2.15] - 2026-12-15
 
 - 候选版。修复旧定时标识误报、损坏的保护时间影响其他会话、空写入失败导致无法重试等问题。中断清理优先续做，离线恢复支持预览受损目标文件。

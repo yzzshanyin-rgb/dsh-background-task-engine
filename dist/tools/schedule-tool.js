@@ -7,6 +7,7 @@
  * working (PRD FR-012).
  */
 import { z } from 'zod';
+import { previewDraft } from '../services/board-center.js';
 import { TaskEngineError } from '../errors.js';
 import { buildTool, out, renderGeneric, taskView, TASK_FIELDS, isFailure } from './shared.js';
 import { oneLine } from '../utils/text.js';
@@ -75,14 +76,16 @@ function toTiming(input) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `不支持的 timing.kind: ${kind}`);
     }
 }
-const scheduleActions = ['create', 'update', 'pause', 'resume', 'delete', 'run_now', 'status', 'reconcile'];
+const scheduleActions = ['preview', 'create', 'update', 'pause', 'resume', 'delete', 'run_now', 'status', 'reconcile'];
 export function createScheduleTool(engine) {
     return buildTool({
         name: 'task_schedule',
-        description: '管理任务模板与 DSH 原生定时规则的关联：create 创建并关联、update 修改规则、pause / resume 暂停恢复、delete 解除关联、run_now 立即运行一次、status 查看宿主状态与待核对操作、reconcile 在用户核对规则后重试对账。'
+        description: 'preview 在本地估算最多三次触发时间，不创建计划，不触发执行。可以传 timing 或 scheduleRule，也可仅传 taskId 预览原规则。'
+            + '管理任务模板与 DSH 原生定时规则的关联：create 创建并关联、update 修改规则、pause / resume 暂停恢复、delete 解除关联、run_now 立即运行一次、status 查看宿主状态与待核对操作、reconcile 在用户核对规则后重试对账。'
             + '插件只保存 scheduleId 引用，不复制 Cron 状态；Schedule 不可用时返回 TASK_SCHEDULE_UNAVAILABLE，手动 task_run 仍可正常使用。',
         parameters: {
-            taskId: { type: 'string', description: '任务 ID。' },
+            taskId: { type: 'string', description: '任务 ID。仅预览新规则时可以省略。' },
+            count: { type: 'integer', description: '仅 preview 使用，1 到 3，默认 3。' },
             action: {
                 type: 'string',
                 enum: [...scheduleActions],
@@ -98,7 +101,8 @@ export function createScheduleTool(engine) {
             },
         },
         args: z.object({
-            taskId: z.string().trim().min(4).max(64),
+            taskId: z.string().trim().min(4).max(64).optional(),
+            count: z.number().int().min(1).max(3).optional(),
             action: z.enum(scheduleActions),
             operationId: z.string().trim().min(4).max(64).optional(),
             expectedRevision: z.number().int().positive().optional(),
@@ -108,6 +112,13 @@ export function createScheduleTool(engine) {
         }),
         output: out({
             ...TASK_FIELDS,
+            asOf: { type: 'string' },
+            occurrences: { type: 'array', items: { type: 'object', properties: {
+                        atUtc: { type: 'string' }, ruleZone: { type: 'string' }, source: { type: 'string' },
+                    } } },
+            warnings: { type: 'array', items: { type: 'string' } },
+            nextRunAt: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            unavailableReason: { oneOf: [{ type: 'string' }, { type: 'null' }] },
             action: { type: 'string' },
             scheduleId: { type: 'string' },
             scheduleAvailable: { type: 'boolean' },
@@ -124,6 +135,26 @@ export function createScheduleTool(engine) {
             const record = value;
             if (isFailure(value))
                 return renderGeneric(args, value);
+            if (record.action === 'preview') {
+                const lines = ['预计触发时间（本地估算，以宿主为准）'];
+                for (const t of record.occurrences) {
+                    const local = new Intl.DateTimeFormat('zh-CN', {
+                        timeZone: t.ruleZone, dateStyle: 'short', timeStyle: 'long',
+                    }).format(new Date(t.atUtc));
+                    lines.push(t.ruleZone + ' · ' + local + ' · ' + t.atUtc);
+                }
+                const notes = {
+                    past_due_at: '一次性时间已过。', unsupported_rrule: '复杂规则无法在本地估算，请核对宿主。',
+                    search_limit: '已达到预览搜索上限。', estimated_from_preview_time: '固定间隔从预览时刻开始估算。',
+                    dst_gap_skipped: '已跳过不存在的本地时间。', dst_gap_shifted: '夏令时缺失时刻已顺延。',
+                    dst_fold_first: '重复时刻采用第一次。', cron_host_may_differ: 'Cron 的实际触发时间可能不同。',
+                };
+                for (const w of [...record.warnings, record.unavailableReason]) {
+                    if (w)
+                        lines.push(notes[w] ?? w);
+                }
+                return [{ type: 'text', text: lines.join('\n') }];
+            }
             const lines = [`操作：${String(record.action ?? '')}`];
             if (record.taskId)
                 lines.push(`任务：${oneLine(String(record.title ?? ''), 40)}（${String(record.taskId)}）`);
@@ -144,9 +175,27 @@ export function createScheduleTool(engine) {
         },
         async execute(args, active) {
             const sessionId = String(args.sessionId);
-            const taskId = String(args.taskId);
+            const taskId = args.taskId;
             const action = args.action;
             const timing = args.timing;
+            if (action === 'preview') {
+                // Never ask the host for a receipt or use an unrelated session's task.
+                const task = taskId ? await taskOf(active, sessionId, taskId) : undefined;
+                const stored = task?.scheduleRef?.timing;
+                let rule = timing;
+                if (!rule && args.scheduleRule)
+                    rule = { kind: 'rrule', rrule: args.scheduleRule };
+                if (!rule && stored) {
+                    const cron = stored.cron;
+                    rule = stored.kind === 'every' ? { kind: 'every', everySeconds: stored.every_seconds ?? stored.everySeconds }
+                        : stored.kind === 'cron' ? { kind: 'cron', expression: cron?.expression, timeZone: cron?.time_zone }
+                            : stored;
+                }
+                return { action, ...(task ? { taskId, title: task.title, revision: task.revision } : {}),
+                    ...previewDraft(rule, args.count) };
+            }
+            if (!taskId)
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请提供任务 ID。');
             if (action !== 'status' && !active.scheduleAdapter.available) {
                 // Fail loudly: a soft "success" would let the agent tell the user a
                 // schedule exists when the host has no Schedule service at all.

@@ -293,7 +293,24 @@ export function previewSchedule(input, now, count = 1) {
         unavailableReason,
     };
 }
-export function describeTiming(timing) {
+// Only simplify rules that match the exact wall-clock shape written by this plugin.
+// Journal evidence and arbitrary RRULEs retain the full technical description.
+export function describeTiming(timing, originalKind) {
+    if (originalKind === 'every' && timing.kind === 'every') {
+        const seconds = Number('everySeconds' in timing ? timing.everySeconds : timing.every_seconds);
+        for (const [scale, unit] of [[86400, '天'], [3600, '小时'], [60, '分钟']]) {
+            if (seconds > 0 && seconds % scale === 0)
+                return '每 ' + seconds / scale + ' ' + unit;
+        }
+    }
+    if (timing.kind === 'rrule' && (originalKind === 'daily' || originalKind === 'weekly')) {
+        const match = /^DTSTART;TZID=([^:\r\n]+):\d{8}T(\d{2})(\d{2})00\r?\nRRULE:FREQ=(DAILY|WEEKLY)(?:;BYDAY=(SU|MO|TU|WE|TH|FR|SA))?$/.exec(String(timing.rrule));
+        if (match && match[4]?.toLowerCase() === originalKind && (originalKind === 'weekly') === Boolean(match[5])) {
+            const weekday = DAY_CODES.findIndex(day => day === match[5]);
+            const prefix = weekday < 0 ? '每天' : '每周' + '日一二三四五六'[weekday];
+            return prefix + ' ' + match[2] + ':' + match[3] + ' · ' + match[1];
+        }
+    }
     const value = timing;
     switch (value.kind) {
         case 'at':
