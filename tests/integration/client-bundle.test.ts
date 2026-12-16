@@ -1767,3 +1767,78 @@ it('audit attention marks changed duplicate rows stale and presents English acti
   expect(result).toContain('View run')
   expect(result).not.toContain('查看运行')
 })
+
+describe('task center usability', () => {
+  function named(tree: TreeNode | null, label: string) {
+    return findAll(tree, n => n.type === 'button' && textOf(n) === label)[0]
+  }
+  function click(node?: TreeNode) {
+    expect(node?.props.disabled).not.toBe(true)
+    ;(node!.props.onClick as () => void)()
+  }
+  function change(node: TreeNode, value: string) {
+    ;(node.props.onChange as (event: unknown) => void)({ target: { value } })
+  }
+  async function board(options: Parameters<typeof mountClient>[2], props = {sessionId: 'sess_active'}) {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], options)
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, props)
+    toggleBoard(await render(), true)
+    return render
+  }
+  it('distinguishes the target session and requires a separate confirmation before skipping a queued run', async () => {
+    const actions: string[] = []
+    const run = { runId: 'run_x', taskId: 'tsk_alpha', title: '每周巡检', status: 'queued', awaitingAgent: true,
+      dispatch: {status:'unavailable',manualPrompt:'begin run_x'} }
+    const render = await board({ session:'sess_saved', clipboard:async()=>{}, fetchImpl:async(url, init)=>{
+      if (url.endsWith('/action')) {
+        actions.push(JSON.parse((init as RequestInit).body as string).action)
+        return jsonResponse(run)
+      }
+      return jsonResponse(url.includes('/run?') ? {run,steps:[]} : BOARD_FIXTURE)
+    } }, { sessionId:'' })
+    const tasks = await render()
+    expect(textOf(tasks)).toContain('上次手动')
+    click(named(tasks, '立即执行'))
+    const detail = await render()
+    expect(textOf(detail)).toContain('sess_saved')
+    click(named(detail, '复制继续执行指令'))
+    expect(textOf(await render())).not.toContain('粘贴到当前对话')
+    click(named(await render(), '放弃待认领运行'))
+    expect(actions).toEqual(['start-run'])
+    click(named(await render(), '保留运行'))
+    expect(actions).toEqual(['start-run'])
+    click(named(await render(), '放弃待认领运行'))
+    const confirm = named(await render(), '确认放弃')
+    click(confirm)
+    click(confirm)
+    await render()
+    expect(actions).toEqual(['start-run','cancel-queued-run'])
+  })
+  it('localizes settings and preserves actionable English error details', async () => {
+    const en = mountClient(createForm(DEFAULTS),[ROW_ID],{language:'en-US'})
+    const { Component, options } = en.registrations[0]!
+    const card = en.render(Component, { view:'page', ...(options.inject as () => object)() })
+    expect(textOf(card)).not.toMatch(/[\u4e00-\u9fff]/)
+    const render = await board({language:'en-US',fetchImpl:async()=>jsonResponse({
+      error:{message:'任务已变更',code:'TASK_REVISION_CONFLICT'}},409)})
+    expect(textOf(await render())).toContain('TASK_REVISION_CONFLICT')
+    expect(textOf(await render())).toMatch(/changed/i)
+  })
+  it('keeps a nonempty step on cancelled removal and identifies invalid fields', async () => {
+    const confirm = vi.fn(()=>false)
+    const render = await board({confirm,fetchImpl:async url=>jsonResponse(url.includes('/status?') ?
+      {storageAvailable:true} : BOARD_FIXTURE)})
+    click(named(await render(),'新建任务'))
+    click(named(await render(),'添加步骤'))
+    const editor = await render()
+    change(findAll(editor,n=>n.type==='textarea' && n.props.required===true)[0]!, '不要丢弃')
+    click(named(await render(),'删除步骤'))
+    expect(confirm).toHaveBeenCalledOnce()
+    const kept = await render()
+    expect(findAll(kept,n=>n.props.value==='不要丢弃')).toHaveLength(1)
+    const form = findAll(kept,n=>n.type==='form')[0]!
+    await (form.props.onSubmit as Function)({preventDefault(){}})
+    expect(findAll(await render(), n=>n.props['aria-invalid']===true).length).toBeGreaterThan(0)
+  })
+})

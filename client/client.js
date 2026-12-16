@@ -35,80 +35,80 @@ window.__ModuleLoader__.load({
     var ROW_IDS = ['background-task-engine', PACKAGE_NAME]
 
     /** 字段元数据，与服务端 src/config.ts 的 CONFIG_LIMITS 一一对应。 */
-    var FIELDS = [
+    function configFields() { return [
       {
         key: 'maxTasksPerOwner',
-        label: '会话任务上限',
-        hint: '每个会话可保留的未归档任务数',
+        label: tr('会话任务上限', "Tasks per session"),
+        hint: tr('每个会话可保留的未归档任务数', "Maximum unarchived tasks per session"),
         min: 1,
         max: 1000,
         fallback: 100
       },
       {
         key: 'maxStepsPerTask',
-        label: '单任务步骤上限',
-        hint: 'V1.0 为线性任务，固定 1–10',
+        label: tr('单任务步骤上限', "Steps per task"),
+        hint: tr('V1.0 为线性任务，固定 1–10', "Sequential steps, from 1 to 10"),
         min: 1,
         max: 10,
         fallback: 10
       },
       {
         key: 'maxActiveRunsPerOwner',
-        label: '会话并发运行上限',
-        hint: '排队与执行各自的数量上限',
+        label: tr('会话并发运行上限', "Concurrent runs per session"),
+        hint: tr('排队与执行各自的数量上限', "Separate limits for queued and running tasks"),
         min: 1,
         max: 20,
         fallback: 3
       },
       {
         key: 'maxParallelRunsPerTask',
-        label: '单任务并行上限',
-        hint: 'V1.0 固定为 1，避免重复副作用',
+        label: tr('单任务并行上限', "Concurrent runs per task"),
+        hint: tr('V1.0 固定为 1，避免重复副作用', "Fixed at 1 to prevent duplicate effects"),
         min: 1,
         max: 1,
         fallback: 1
       },
       {
         key: 'defaultTimeoutMinutes',
-        label: '运行默认超时（分钟）',
-        hint: '超时只标记待核验，不自动重启',
+        label: tr('运行默认超时（分钟）', "Default timeout (minutes)"),
+        hint: tr('超时只标记待核验，不自动重启', "Flags overdue runs for review without restarting them"),
         min: 1,
         max: 1440,
         fallback: 60
       },
       {
         key: 'staleRunAfterMinutes',
-        label: '心跳失效判定（分钟）',
-        hint: '执行中超过此时长没有活动时等待失联核验',
+        label: tr('心跳失效判定（分钟）', "Heartbeat timeout (minutes)"),
+        hint: tr('执行中超过此时长没有活动时等待失联核验', "Check the executor after this much inactivity"),
         min: 1,
         max: 1440,
         fallback: 30
       },
       {
         key: 'historyRetentionDays',
-        label: '历史保留（天）',
-        hint: '只清理终态运行，不删模板与活动运行',
+        label: tr('历史保留（天）', "History retention (days)"),
+        hint: tr('只清理终态运行，不删模板与活动运行', "Only finished runs are removed"),
         min: 1,
         max: 3650,
         fallback: 90
       },
       {
         key: 'maxSummaryChars',
-        label: '摘要长度上限',
-        hint: '超长截断，保留文件与 Session 引用',
+        label: tr('摘要长度上限', "Summary length"),
+        hint: tr('超长截断，保留文件与 Session 引用', "Longer text is truncated. File and session references are kept"),
         min: 100,
         max: 10000,
         fallback: 2000
       },
-      { key: 'healthScanIntervalSeconds', label: '健康扫描间隔（秒）', hint: '发起或认领时按需检查',
+      { key: 'healthScanIntervalSeconds', label: tr('健康扫描间隔（秒）', "Health scan interval (seconds)"), hint: tr('发起或认领时按需检查', "Checked on start or claim"),
         min: 15, max: 300, fallback: 30, optional: true },
-      { key: 'boardRefreshSeconds', label: '看板刷新间隔（秒）', hint: '仅活跃运行自动刷新',
+      { key: 'boardRefreshSeconds', label: tr('看板刷新间隔（秒）', "Board refresh interval (seconds)"), hint: tr('仅活跃运行自动刷新', "Only active runs refresh automatically"),
         min: 3, max: 60, fallback: 5, optional: true },
-      { key: 'autoDispatchEnabled', label: '自动投递', hint: '需要宿主提供经验证的会话投递能力',
+      { key: 'autoDispatchEnabled', label: tr('自动投递', "Automatic delivery"), hint: tr('需要宿主提供经验证的会话投递能力', "Requires verified host support"),
         fallback: false, boolean: true, optional: true },
-      { key: 'enableBoardNotifications', label: '看板提醒', hint: '查看结果与待核验异常',
+      { key: 'enableBoardNotifications', label: tr('看板提醒', "Board notifications"), hint: tr('查看结果与待核验异常', "Show results and requests for review"),
         fallback: true, boolean: true, optional: true }
-    ]
+    ] }
 
     var CSS = [
       '.dbte-card{display:flex;flex-direction:column;gap:14px;color:inherit;font-size:13px;line-height:1.5}',
@@ -159,6 +159,7 @@ window.__ModuleLoader__.load({
 
     /** 用快照里的值重建草稿，草稿只存字符串，便于输入框直接编辑。 */
     function draftOf(value) {
+      var FIELDS = configFields()
       var draft = {}
       for (var i = 0; i < FIELDS.length; i++) {
         var field = FIELDS[i]
@@ -174,12 +175,12 @@ window.__ModuleLoader__.load({
     /** 校验一行输入，返回错误文本或 null。 */
     function checkField(field, raw) {
       var text = String(raw === undefined ? '' : raw).trim()
-      if (field.boolean) return text === 'true' || text === 'false' ? null : field.label + ' 必须开启或关闭'
-      if (text === '') return field.label + ' 不能为空'
+      if (field.boolean) return text === 'true' || text === 'false' ? null : field.label + tr(' 必须开启或关闭', " must be on or off")
+      if (text === '') return field.label + tr(' 不能为空', " is required")
       var value = Number(text)
-      if (!isFinite(value) || Math.floor(value) !== value) return field.label + ' 必须是整数'
+      if (!isFinite(value) || Math.floor(value) !== value) return field.label + tr(' 必须是整数', " must be an integer")
       if (value < field.min || value > field.max) {
-        return field.label + ' 需在 ' + field.min + '–' + field.max + ' 之间'
+        return field.label + tr(' 需在 ', " must be in range ") + field.min + '–' + field.max + tr(' 之间', "")
       }
       return null
     }
@@ -197,6 +198,7 @@ window.__ModuleLoader__.load({
 
     /** 配置卡片本体：字段输入 + 保存 / 逐项恢复默认。 */
     function ConfigCardForm(props) {
+      var FIELDS = configFields()
       var form = props.form
       var snapshot = useFormState(form)
 
@@ -250,7 +252,7 @@ window.__ModuleLoader__.load({
           if ((field.boolean ? current : Number(current)) !== next) ops.push({ op: 'set', path: [field.key], value: next })
         }
         if (ops.length === 0) {
-          setNotice({ kind: 'info', text: '没有需要保存的修改' })
+          setNotice({ kind: 'info', text: tr('没有需要保存的修改', "No changes to save") })
           return
         }
         if (ops.some(function(op){return op.path[0]==='historyRetentionDays' && op.value < (snapshot.value?.historyRetentionDays??90)})
@@ -263,15 +265,15 @@ window.__ModuleLoader__.load({
             setBusy(false)
             setNotice(
               saved
-                ? { kind: 'ok', text: '已保存并立即生效' }
-                : { kind: 'error', text: '保存失败：配置已在别处变更，已重新读取，请重试' },
+                ? { kind: 'ok', text: tr('已保存并立即生效', "Saved. Changes are now active.") }
+                : { kind: 'error', text: tr('保存失败：配置已在别处变更，已重新读取，请重试', "Settings changed elsewhere. Check the refreshed values and try again.") },
             )
           },
           function (error) {
             setBusy(false)
             setNotice({
               kind: 'error',
-              text: '保存失败：' + (error && error.message ? error.message : String(error)),
+              text: tr('保存失败：', "Could not save. ") + (error && error.message ? error.message : String(error)),
             })
           },
         )
@@ -286,13 +288,13 @@ window.__ModuleLoader__.load({
         Promise.resolve(form.unset(key)).then(
           function (saved) {
             setBusy(false)
-            setNotice(saved ? { kind: 'ok', text: '已恢复默认值' } : { kind: 'error', text: '恢复失败，请重试' })
+            setNotice(saved ? { kind: 'ok', text: tr('已恢复默认值', "Default restored") } : { kind: 'error', text: tr('恢复失败，请重试', "Could not restore. Try again.") })
           },
           function (error) {
             setBusy(false)
             setNotice({
               kind: 'error',
-              text: '恢复失败：' + (error && error.message ? error.message : String(error)),
+              text: tr('恢复失败：', "Could not restore. ") + (error && error.message ? error.message : String(error)),
             })
           },
         )
@@ -304,23 +306,23 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dbte-head', key: 'head' },
-          h('div', { className: 'dbte-title' }, '后台任务引擎配置'),
+          h('div', { className: 'dbte-title' }, tr('后台任务引擎配置', "Background task settings")),
           h(
             'div',
             { className: 'dbte-sub' },
-            '数值保存后立即生效，无需重启；越界值会被拒绝，不会被悄悄截断。',
+            tr('数值保存后立即生效，无需重启；越界值会被拒绝，不会被悄悄截断。', "Changes take effect immediately. Out-of-range values will be rejected."),
           ),
         ),
       )
 
       if (snapshot.status === 'loading') {
-        children.push(h('div', { className: 'dbte-note', key: 'loading' }, '正在读取配置…'))
+        children.push(h('div', { className: 'dbte-note', key: 'loading' }, tr('正在读取配置…', "Loading settings…")))
       } else if (snapshot.status === 'unavailable') {
         children.push(
           h(
             'div',
             { className: 'dbte-banner', key: 'unavailable' },
-            '宿主尚未提供本插件的配置项。请确认插件已启用并完成加载；若刚安装，切换到其他页面再回来即可。',
+            tr('宿主尚未提供本插件的配置项。请确认插件已启用并完成加载；若刚安装，切换到其他页面再回来即可。', "Settings unavailable. Check that the plugin is enabled and reopen this page."),
           ),
         )
       }
@@ -343,7 +345,7 @@ window.__ModuleLoader__.load({
                 { className: 'dbte-row' },
                 field.boolean ? h('select', { className: 'dbte-select', value: value, disabled: disabled,
                   onChange: function (currentField) { return function (event) { onChange(currentField.key, event.target.value) } }(field),
-                }, h('option', { value: 'true' }, '开启'), h('option', { value: 'false' }, '关闭')) : h('input', {
+                }, h('option', { value: 'true' }, tr('开启', "On")), h('option', { value: 'false' }, tr('关闭', "Off"))) : h('input', {
                   className: 'dbte-input',
                   type: 'number',
                   inputMode: 'numeric',
@@ -364,14 +366,14 @@ window.__ModuleLoader__.load({
                     className: 'dbte-reset',
                     type: 'button',
                     disabled: disabled,
-                    title: '恢复默认值',
+                    title: tr('恢复默认值', "Restore default"),
                     onClick: function (field) {
                       return function () {
                         reset(field.key)
                       }
                     }(field),
                   },
-                  '默认',
+                  tr('默认', "Default"),
                 ),
               ),
             ),
@@ -383,7 +385,7 @@ window.__ModuleLoader__.load({
           h(
             'button',
             { className: 'dbte-save', type: 'button', key: 'save', disabled: !writable || busy, onClick: save },
-            busy ? '保存中…' : '保存',
+            busy ? tr('保存中…', "Saving…") : tr('保存', "Save"),
           ),
         ]
         if (notice !== null) {
@@ -391,7 +393,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dbte-note', key: 'note', 'data-kind': notice.kind, role: 'status' }, notice.text),
           )
         } else if (!writable) {
-          foot.push(h('span', { className: 'dbte-note', key: 'ro' }, '当前为只读（宿主未开放写入）。'))
+          foot.push(h('span', { className: 'dbte-note', key: 'ro' }, tr('当前为只读（宿主未开放写入）。', "Read only. The host has not enabled editing.")))
         }
         children.push(h('div', { className: 'dbte-foot', key: 'foot' }, foot))
       }
@@ -432,7 +434,17 @@ window.__ModuleLoader__.load({
       '.dbte-panel[popover]{position-area:top span-all;inset:auto;',
       'left:clamp(12px,anchor(left),max(12px,calc(100% - 38rem - 12px)));',
       'margin:0 0 8px;align-self:end;max-height:min(56dvh,calc(100% - 20px))}}',
-      '.dbte-panel .dbte-board-header{flex:none;display:flex;align-items:center;justify-content:space-between;',
+      '.dbte-panel .dbte-session{font-size:12px;min-width:0;overflow-wrap:anywhere;cursor:pointer}',
+      '.dbte-session[data-manual]{background:light-dark(#fff2cd,#543a12);color:light-dark(#71490b,#ffdf94);padding:4px 8px;border-radius:8px}',
+      '.dbte-panel .dbte-callout{padding:10px 12px;margin:8px 0;background:var(--dbte-soft);border-inline-start:3px solid var(--dbte-accent);overflow-wrap:anywhere}',
+      '.dbte-panel .dbte-btn[data-variant=danger]{color:light-dark(#a12231,#ffb4ba);border-color:currentColor}',
+      '.dbte-panel .dbte-run-hint{font-size:12px;margin-bottom:8px}',
+      '.dbte-panel [aria-invalid=true]{outline:2px solid light-dark(#a12231,#ffb4ba)}',
+      '.dbte-sticky{position:sticky;top:0;z-index:1;background:Canvas;padding-block:6px}',
+      '.dbte-panel .dbte-history li{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}',
+      '.dbte-panel .dbte-history .dbte-btn{white-space:normal;overflow-wrap:anywhere;text-align:start;width:100%}',
+      '.dbte-history p{margin:0}',
+      '.dbte-panel .dbte-board-header{flex-wrap:wrap;flex:none;display:flex;align-items:center;justify-content:space-between;',
       'gap:12px;padding:12px 16px;border-bottom:1px solid var(--dbte-line)}',
       '.dbte-board-header h2{margin:0;color:inherit;font-size:16px;line-height:1.35;font-weight:650}',
       '.dbte-board-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px 16px 12px}',
@@ -552,6 +564,34 @@ window.__ModuleLoader__.load({
       return 3
     }
 
+    function errorText(error) {
+      var english = {
+        TASK_NOT_FOUND: 'Task not found. Check the session and refresh.',
+        TASK_ALREADY_RUNNING: 'A run is already active. Check its status.',
+        TASK_REVISION_CONFLICT: 'The record changed. Refresh and check before retrying.',
+        TASK_REQUEST_CONFLICT: 'Request reused with different inputs. Review the original operation.',
+        TASK_RATE_LIMITED: 'Too many requests. Wait before retrying.',
+        TASK_LIVENESS_CHANGED: 'Run status changed. Check the executor again.',
+        TASK_LIVENESS_UNVERIFIED: 'Check the executor before continuing.',
+        TASK_INVALID_STEPS: 'Check step titles, instructions and order.',
+        TASK_RUN_NOT_FOUND: 'Check the session and refresh to find the run.',
+        TASK_RUN_ALREADY_FINISHED: 'Run already finished. Refresh to see the result.',
+        TASK_STEP_ORDER_INVALID: 'Check the current step before continuing.',
+        TASK_PERMISSION_DENIED: 'Check permissions, limits and the selected session.',
+        TASK_SCHEDULE_UNAVAILABLE: 'Check whether DSH Schedule is enabled.',
+        TASK_SCHEDULE_FAILED: 'Check the schedule journal before retrying.',
+        TASK_STORAGE_ERROR: 'Storage error. Check diagnostics before retrying.',
+        TASK_RUN_INTERRUPTED: 'Run interrupted. Review the recovery plan.',
+        TASK_MAX_CONCURRENCY: 'Run limit reached. Wait for another run to finish.',
+        TASK_INVALID_ARGUMENTS: 'Check the submitted fields, including dates, rules and time zones.',
+        TASK_INTERNAL_ERROR: 'Check diagnostics and the operation status before retrying.'
+      }
+      var hint = Object.hasOwn(english, error.code) ? english[error.code] + ' (' + error.code + ')' :
+        error.status ? 'Request failed (HTTP ' + error.status + '). Check the current status.' :
+        'Check the connection and refresh before retrying.'
+      return tr(error.message, hint + (error.status && error.message ? ' · ' + error.message : ''))
+    }
+
     function requestJson(path, params, body, signal) {
       var init = { headers: { accept: 'application/json' }, signal: signal }
       if (body !== undefined) {
@@ -570,7 +610,7 @@ window.__ModuleLoader__.load({
               {status:response.status,retryAfter:retrySeconds(response)})
           }
           if (!response.ok || (payload && payload.error)) {
-            var message = payload && payload.error && payload.error.message ? payload.error.message : '请求失败（' + response.status + '）'
+            var message = payload && payload.error && payload.error.message ? payload.error.message : tr('请求失败（', "Request failed (") + response.status + '）'
             var failure = new Error(message)
             failure.code = payload && payload.error ? payload.error.code : undefined
             failure.status=response.status
@@ -637,22 +677,22 @@ window.__ModuleLoader__.load({
       return ''
     }
 
-    var TASK_STATUS_LABELS = { active: tr('活动中', "Active"), paused: tr('已暂停', "Paused"), archived: tr('已归档', "Archived") }
+    var TASK_STATUS_LABELS = { get active() { return tr('活动中', "Active") }, get paused() { return tr('已暂停', "Paused") }, get archived() { return tr('已归档', "Archived") } }
     var RUN_STATUS_LABELS = {
-      queued: tr('排队中', "Queued"),
-      running: tr('执行中', "Running"),
-      blocked: tr('待处理', "Needs attention"),
-      succeeded: tr('已完成', "Completed"),
-      failed: tr('失败', "Failed"),
-      interrupted: tr('已中断', "Interrupted"),
-      skipped: tr('已跳过', "Skipped"),
+      get queued() { return tr('排队中', "Queued") },
+      get running() { return tr('执行中', "Running") },
+      get blocked() { return tr('待处理', "Needs attention") },
+      get succeeded() { return tr('已完成', "Completed") },
+      get failed() { return tr('失败', "Failed") },
+      get interrupted() { return tr('已中断', "Interrupted") },
+      get skipped() { return tr('已跳过', "Skipped") },
     }
     var STEP_STATUS_LABELS = {
-      pending: tr('等待执行', "Pending"),
-      running: tr('正在执行', "Running"),
-      completed: tr('已完成', "Completed"),
-      failed: tr('失败', "Failed"),
-      skipped: tr('已跳过', "Skipped"),
+      get pending() { return tr('等待执行', "Pending") },
+      get running() { return tr('正在执行', "Running") },
+      get completed() { return tr('已完成', "Completed") },
+      get failed() { return tr('失败', "Failed") },
+      get skipped() { return tr('已跳过', "Skipped") },
     }
 
     function statusTone(status) {
@@ -778,7 +818,7 @@ window.__ModuleLoader__.load({
       if (snapshot.phase !== 'error') return null
       return h('div', { className: 'dbte-error', role: 'alert' },
         (snapshot.data ? tr('更新失败，当前为上次数据。','Refresh failed. Showing previous data. ') : '') +
-          tr(snapshot.error.message,'Could not load data. Please retry.'),
+          errorText(snapshot.error),
         ' ',
         h('button', { type: 'button', className: 'dbte-btn', onClick: retry }, tr('重试','Retry')))
     }
@@ -807,12 +847,19 @@ window.__ModuleLoader__.load({
       return state[0]
     }
 
-    var EXAMPLE_TASK = '请在当前会话创建并手动执行一次名为「整理示例待办」的后台测试任务。' +
-      '示例输入是「周三前整理会议纪要」和「下周补读一篇资料」。第一步提取两条待办，第二步将待办整理为包含事项与期限的表格。' +
-      '两步都必需，请分别上报执行状态和结果，最后提交运行终态并告诉我任务名称。只处理这段文字，输出留在当前对话和任务记录中。'
+    function exampleTask() { return tr('请在当前会话创建并手动执行一次名为「整理示例待办」的后台测试任务。', "Create and run a test task called “Organize sample to-dos” in this conversation. ") +
+      tr('示例输入是「周三前整理会议纪要」和「下周补读一篇资料」。第一步提取两条待办，第二步将待办整理为包含事项与期限的表格。', "Extract two items from “Write meeting notes by Wednesday” and “Read an article next week”, then put the items and deadlines in a table. ") +
+      tr('两步都必需，请分别上报执行状态和结果，最后提交运行终态并告诉我任务名称。只处理这段文字，输出留在当前对话和任务记录中。', "Both steps are required. Report progress, results and final status. Use only this text and keep output in this conversation and the task record.")
+
+    }
 
     function CopyPrompt(props) {
       var result = React.useState('')
+      React.useEffect(function () {
+        if (result[0] !== 'copied') return
+        var timer = setTimeout(function () { result[1]('') }, 4000)
+        return function () { clearTimeout(timer) }
+      }, [result[0]])
       function copy() {
         Promise.resolve().then(function () {
           if (!window.navigator?.clipboard?.writeText) throw new Error('clipboard unavailable')
@@ -826,10 +873,11 @@ window.__ModuleLoader__.load({
       return h('div', null,
         h('button', { type: 'button', className: 'dbte-btn', onClick: copy }, props.label),
         result[0] === 'copied'
-          ? h('div', { role: 'status' }, props.copied ?? '已复制。粘贴到当前对话并发送，完成后回来看板。')
+          ? h('div', { role: 'status' }, props.copied ?? tr('已复制。', "Copied."),
+              props.onClose ? button(tr('收起并返回对话','Close and return to chat'), props.onClose) : null)
           : null,
         result[0] === 'manual'
-          ? h('textarea', { className: 'dbte-prompt', readOnly: true, 'aria-label': props.manualLabel ?? '手动复制指令', value: props.text })
+          ? h('textarea', { className: 'dbte-prompt', readOnly: true, 'aria-label': props.manualLabel ?? tr('手动复制指令', "Copy manually"), value: props.text })
           : null)
     }
 
@@ -840,7 +888,7 @@ window.__ModuleLoader__.load({
 
     function StepList(props) {
       var steps = props.steps || []
-      if (steps.length === 0) return h('div', { className: 'dbte-empty', role: 'status' }, '没有步骤记录。')
+      if (steps.length === 0) return h('div', { className: 'dbte-empty', role: 'status' }, tr('没有步骤记录。', "No steps recorded."))
       return h(
         'ul',
         { className: 'dbte-steps' },
@@ -855,18 +903,18 @@ window.__ModuleLoader__.load({
                 null,
                 step.order + '. ' + step.title,
                 h('span', { className: 'dbte-meta' }, ' · ' + labelOf(STEP_STATUS_LABELS, step.status)),
-                step.required === false ? h('span', { className: 'dbte-meta' }, ' · 可选') : null,
+                step.required === false ? h('span', { className: 'dbte-meta' }, tr(' · 可选', " · Optional")) : null,
               ),
               step.startedAt || step.finishedAt
                 ? h('div', { className: 'dbte-meta' }, shortTime(step.startedAt) + ' → ' + shortTime(step.finishedAt))
                 : null,
               step.summary ? h('div', { className: 'dbte-note' }, step.summary) : null,
               step.error && step.error.message
-                ? h('div', { className: 'dbte-note', 'data-kind': 'error' }, '失败原因：' + step.error.message)
+                ? h('div', { className: 'dbte-note', 'data-kind': 'error' }, tr('失败原因：', "Failure reason · ") + step.error.message)
                 : null,
-              step.failureCategory ? h('div', { className: 'dbte-meta' }, '类别：' + step.failureCategory) : null,
+              step.failureCategory ? h('div', { className: 'dbte-meta' }, tr('类别：', "Category · ") + step.failureCategory) : null,
               step.carryOverFromRunId
-                ? h('div', { className: 'dbte-meta' }, '结转自 ' + step.carryOverFromRunId)
+                ? h('div', { className: 'dbte-meta' }, tr('结转自 ', "Carried over from ") + step.carryOverFromRunId)
                 : null,
             ),
           ]
@@ -886,7 +934,11 @@ window.__ModuleLoader__.load({
     }
 
     function elapsedMs(ms) {
-      return typeof ms === 'number' ? Math.floor(ms / 1000) + ' 秒' : tr('未知', "Unknown")
+      if (!Number.isFinite(ms)) return tr('未知', 'Unknown')
+      var seconds = Math.max(0, Math.floor(ms / 1000))
+      var minutes = Math.floor(seconds / 60)
+      return (minutes >= 60 ? Math.floor(minutes / 60) + tr(' 小时 ', 'h ') : '') +
+        (minutes ? minutes % 60 + tr(' 分 ', 'm ') : '') + seconds % 60 + tr(' 秒', 's')
     }
 
     function LivenessReview(props) {
@@ -911,17 +963,17 @@ window.__ModuleLoader__.load({
           decision: selected[0], confirmed: confirmation[0], requestId: request.current.id,
           expectedGeneration: preview.expectedGeneration, previewVersion: preview.previewVersion,
         }).then(function (result) {
-          props.onResult(result.requiresRecoveryReview ? '已中断。请查看恢复计划并核对步骤副作用。' : '已记录核验结果。')
+          props.onResult(result.requiresRecoveryReview ? tr('已中断。请查看恢复计划并核对步骤副作用。', "Interrupted. Check recovery and step side effects.") : tr('已记录核验结果。', "Verification recorded."))
         }).catch(function (error) {
-          feedback[1](error.message)
-          if (error.code === 'TASK_LIVENESS_CHANGED') props.onResult(error.message)
+          feedback[1](errorText(error))
+          if (error.code === 'TASK_LIVENESS_CHANGED') props.onResult(errorText(error))
         }).finally(function () { busyRef.current = false; busy[1](false) })
       }
 
       return h('form', { onSubmit: submit, 'aria-label': tr('核验执行状态', "Verify executor status"), className: 'dbte-recovery-plan' },
         h('h4', null, tr('核验执行状态', "Verify executor status")),
-        h('p', null, run.title, ' · ', run.runId, ' · 最后活动 ', timeView(run.lastHeartbeatAt ?? run.updatedAt)),
-        props.step ? h('p', null, '当前步骤：', props.step.title) : null,
+        h('p', null, run.title, ' · ', run.runId, tr(' · 最后活动 ', " · Last activity "), timeView(run.lastHeartbeatAt ?? run.updatedAt)),
+        props.step ? h('p', null, tr('当前步骤：', "Current step · "), props.step.title) : null,
         h('p', null, (run.healthReasons ?? []).join(' ')),
         h('label', null, tr('核验结果 ', "Verification result "), h('select', { value: selected[0], disabled: busy[0],
           onChange: function (event) { selected[1](event.target.value); confirmation[1](false) } },
@@ -931,7 +983,7 @@ window.__ModuleLoader__.load({
         selected[0] === 'executor_stopped' ? h('label', null,
           h('input', { type: 'checkbox', checked: confirmation[0], disabled: busy[0],
             onChange: function (event) { confirmation[1](event.target.checked) } }),
-          '我已确认执行方停止，并了解已执行的步骤可能产生副作用。') : null,
+          tr('我已确认执行方停止，并了解已执行的步骤可能产生副作用。', "I verified the executor stopped and understand that completed work may have had external effects.")) : null,
         feedback[0] ? h('p', { role: 'alert' }, feedback[0]) : null,
         h('div', { className: 'dbte-head' },
           h('button', { type: 'button', className: 'dbte-btn', onClick: props.onClose }, tr('返回运行详情', "Back to run details")),
@@ -954,6 +1006,7 @@ window.__ModuleLoader__.load({
       var snapshot = loaded[0]
       var data = snapshot.data
       var reviewing = React.useState(false)
+      var cancelling = React.useState(false)
       var reviewingDelivery = React.useState(false)
       var verifying = React.useState(false)
       var verificationResult = React.useState('')
@@ -1012,7 +1065,7 @@ window.__ModuleLoader__.load({
         ),
         data.livenessPreview ? h('button', { type: 'button', className: 'dbte-btn',
           onClick: function () { verifying[1](true) } }, tr('核验执行状态', "Verify executor status")) : null,
-        run.interruptionRepairPending ? h('p', { role: 'status' }, '中断已保存，步骤与索引待修复。') : null,
+        run.interruptionRepairPending ? h('p', { role: 'status' }, tr('中断已保存，步骤与索引待修复。', "Interruption recorded. Step and index repair is pending.")) : null,
         props.attention?.canAcknowledge ? h('button', {
           type: 'button', className: 'dbte-btn', disabled: props.busy,
           onClick: function () { props.onAcknowledge(props.attention) },
@@ -1040,74 +1093,88 @@ window.__ModuleLoader__.load({
           data.relatedRuns.map(function (related) { return button(related.runId + ' · ' + runLabel(related),
             function () { props.onOpenRun(related.runId) }, { key: related.runId }) })) : null,
         h(Bar, { percent: run.progress }),
-        step ? h('div', { className: 'dbte-meta' }, '当前步骤：' + step.order + ' · ' + step.title) : null,
+        step ? h('div', { className: 'dbte-meta' }, tr('当前步骤：', "Current step · ") + step.order + ' · ' + step.title) : null,
         run.healthReasons && run.healthReasons[0] ? h('div', { className: 'dbte-note' }, run.healthReasons[0]) : null,
-        run.awaitingAgent && run.dispatch ? h('div', { className: 'dbte-note' }, dispatchLabel(run.dispatch.status)) : null,
+        run.awaitingAgent && run.dispatch ? h('div', { className: 'dbte-callout' },
+          h('strong', null, dispatchLabel(run.dispatch.status)),
+          h('div', null, tr('运行所属会话 ', 'Run session ') + session),
+          !props.sameSession ? h('div', null, tr('请切到上面的会话核对后再发送。','Switch to the session above and verify it before sending.')) : null) : null,
         run.awaitingAgent && run.dispatch?.manualPrompt ? h(CopyPrompt, {
           label: tr('复制继续执行指令', "Copy execution instruction"),
           text: run.dispatch.manualPrompt,
+          copied: tr('已复制。请核对原会话后发送。','Copied. Verify the original session before sending.'),
+          onClose: props.sameSession ? props.onClose : undefined,
         }) : null,
         run.awaitingAgent && run.dispatch?.canRetry ? (reviewingDelivery[0]
-          ? h('div', null, h('span', null, '确认继续投递这条运行。'),
+          ? h('div', null, h('span', null, tr('确认继续投递这条运行。', "Confirm delivery retry for this run.")),
             h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy, onClick: function () {
               reviewingDelivery[1](false)
               props.onDispatch(run)
             } }, tr('确认继续投递', "Confirm delivery retry")))
           : h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy,
             onClick: function () { reviewingDelivery[1](true) } }, tr('继续投递', "Try delivery again"))) : null,
-        run.awaitingAgent ? h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy,
-          onClick: function () { props.onCancelQueued(run) } }, tr('放弃待认领运行', "Cancel queued run")) : null,
+        run.awaitingAgent ? (cancelling[0]
+          ? h('div', { className: 'dbte-callout', role: 'group' },
+              h('p', null, tr('放弃后本次运行将标记为跳过。','Cancelling marks this run as skipped. '),
+                run.title || run.taskId, ' · ', run.runId),
+              button(tr('保留运行','Keep run'), function () { cancelling[1](false) }),
+              button(tr('确认放弃','Confirm cancellation'), function () {
+                cancelling[1](false)
+                props.onCancelQueued(run)
+              }, { disabled: props.busy, 'data-variant': 'danger' }))
+          : button(tr('放弃待认领运行', 'Cancel queued run'), function () { cancelling[1](true) },
+              { disabled: props.busy, 'data-variant': 'danger' })) : null,
         run.needsUserConfirmation
           ? h(
               'div',
               { className: 'dbte-note', 'data-kind': 'error' },
-              '恢复会重跑可能已产生外部副作用的步骤，需要人工确认后才会执行。',
+              tr('恢复会重跑可能已产生外部副作用的步骤，需要人工确认后才会执行。', "Recovery may repeat steps with external effects. Review and confirm before continuing."),
             )
           : null,
         run.failureCategory || (run.error && run.error.message)
           ? h(
               'div',
               { className: 'dbte-note', 'data-kind': 'error' },
-              (run.failureCategory ? '失败类别：' + run.failureCategory + '；' : '') +
+              (run.failureCategory ? tr('失败类别：', "Failure category · ") + run.failureCategory + '；' : '') +
                 (run.error && run.error.message ? run.error.message : ''),
             )
           : null,
         h(
           'dl',
           { className: 'dbte-kv' },
-          h('dt', null, '创建'),
+          h('dt', null, tr('创建', "Created")),
           h('dd', null, timeView(run.startedAt)),
-          h('dt', null, '认领'),
+          h('dt', null, tr('认领', "Claimed")),
           h('dd', null, run.claimedAt ? timeView(run.claimedAt) : tr('未知', "Unknown")),
-          h('dt', null, '等待时间'),
+          h('dt', null, tr('等待时间', "Queue time")),
           h('dd', null, elapsedMs(run.queueWaitMs)),
-          h('dt', null, '执行耗时'),
+          h('dt', null, tr('执行耗时', "Execution time")),
           h('dd', null, elapsedMs(run.executionMs)),
-          h('dt', null, '最近心跳'),
+          h('dt', null, tr('最近心跳', "Last heartbeat")),
           h('dd', null, timeView(run.lastHeartbeatAt)),
-          h('dt', null, '状态更新'),
+          h('dt', null, tr('状态更新', "Last update")),
           h('dd', null, timeView(run.updatedAt)),
-          h('dt', null, '租约到期'),
+          h('dt', null, tr('租约到期', "Lease expires")),
           h('dd', null, timeView(run.leaseExpiresAt)),
-          h('dt', null, '结束'),
+          h('dt', null, tr('结束', "Finished")),
           h('dd', null, timeView(run.finishedAt)),
           data.recovery
-            ? h('dt', null, '恢复确认')
+            ? h('dt', null, tr('恢复确认', "Recovery confirmation"))
             : null,
           data.recovery
             ? h(
                 'dd',
                 null,
-                '来自 ' + data.recovery.sourceRunId + '，确认于 ' + shortTime(data.recovery.confirmedAt),
+                tr('来自 ', "From ") + data.recovery.sourceRunId + tr('，确认于 ', ", confirmed at ") + shortTime(data.recovery.confirmedAt),
               )
             : null,
-          run.resumesRunId ? h('dt', null, '恢复自') : null,
+          run.resumesRunId ? h('dt', null, tr('恢复自', "Resumed from")) : null,
           run.resumesRunId ? h('dd', null, h('button', {
             type: 'button', className: 'dbte-btn',
             onClick: function () { props.onOpenRun(run.resumesRunId) },
           }, tr('查看原运行 ','View original run ') + run.resumesRunId)) : null,
         ),
-        run.summary ? h('div', { className: 'dbte-note' }, '结果摘要：' + run.summary) : null,
+        run.summary ? h('div', { className: 'dbte-note' }, tr('结果摘要：', "Summary · ") + run.summary) : null,
         h(RunArtifacts, { items: data.artifacts }),
         h('div', { className: 'dbte-head', style: { marginTop: '10px' } }, h('h4', null, tr('步骤时间线', "Step timeline"))),
         h(StepList, { steps: data.steps }),
@@ -1116,15 +1183,15 @@ window.__ModuleLoader__.load({
 
     function RunArtifacts(props) {
       var items = Array.isArray(props.items) ? props.items : []
-      return h('section', { 'aria-label': '产出' },
-        h('h4', null, '产出'),
-        items.length === 0 ? h('p', { className: 'dbte-meta' }, '本次未记录产出。')
+      return h('section', { 'aria-label': tr('产出', "Outputs") },
+        h('h4', null, tr('产出', "Outputs")),
+        items.length === 0 ? h('p', { className: 'dbte-meta' }, tr('本次未记录产出。', "No outputs recorded."))
           : h('ul', { className: 'dbte-steps' }, items.map(function (item, index) {
             var link = item.kind === 'https_url' && /^https:\/\//i.test(item.ref)
             return h('li', { key: item.kind + ':' + index }, h('div', null,
               link ? h('a', { href: item.ref, target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer' }, item.label)
                 : h('strong', null, item.label),
-              h('span', { className: 'dbte-meta' }, link ? ' · 链接' : ' · 宿主文件'),
+              h('span', { className: 'dbte-meta' }, link ? tr(' · 链接', " · Link") : tr(' · 宿主文件', " · Host file")),
               h(CopyPrompt, { label: tr('复制引用', "Copy reference"), text: item.ref })))
           })))
     }
@@ -1195,7 +1262,7 @@ window.__ModuleLoader__.load({
           confirmation[1](false)
           props.refresh()
         }).catch(function (failure) {
-          error[1](tr(failure.message,'Could not confirm the test. Check delivery status before retrying.'))
+          error[1](errorText(failure))
           if (failure.code === 'TASK_REVISION_CONFLICT') {
             review[1](null)
             saveRecoveryRequest(key, undefined)
@@ -1271,11 +1338,11 @@ window.__ModuleLoader__.load({
             action: 'reconcile-schedule-op', session: props.session, taskId: props.task.taskId,
             operationId: props.operationId, expectedRevision: props.task.revision, confirmed: true,
           })
-          message[1](result.note || '对账已完成')
+          message[1](result.note || tr('对账已完成', "Reconciliation completed"))
           confirming[1](false)
           props.refresh()
         } catch (error) {
-          message[1](error.message)
+          message[1](errorText(error))
         } finally {
           submitting.current = false
           busy[1](false)
@@ -1283,7 +1350,7 @@ window.__ModuleLoader__.load({
       }
       return h('div', null,
         confirming[0] ? h('div', null,
-          h('span', null, '请先在 DSH 原生定时中核对任务、会话与规则时间。'),
+          h('span', null, tr('请先在 DSH 原生定时中核对任务、会话与规则时间。', "First check the task, session and rule time in DSH Schedule.")),
           h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: submit }, tr('确认对账', "Confirm reconciliation")),
           h('button', { type: 'button', className: 'dbte-btn', disabled: busy[0], onClick: function () { confirming[1](false) } }, tr('取消', "Cancel")))
           : h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy,
@@ -1376,20 +1443,21 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, tr('刷新', "Refresh")),
           actions,
         ),
+        task.status === 'active' ? runHint() : null,
         h('div', { className: 'dbte-id' }, task.taskId + ' · revision ' + task.revision),
         task.description ? h('div', { className: 'dbte-note' }, task.description) : null,
         h(
           'dl',
           { className: 'dbte-kv' },
-          h('dt', null, '更新于'),
+          h('dt', null, tr('更新于', "Updated")),
           h('dd', null, shortTime(task.updatedAt)),
-          h('dt', null, '步骤'),
+          h('dt', null, tr('步骤', "Steps")),
           h('dd', null, String(task.steps.length)),
         ),
         data.latestSuccessfulRun ? h('section', { 'aria-label': tr('最近一次成功', "Latest success") },
           h('div', { className: 'dbte-head' }, h('h4', null, tr('最近一次成功', "Latest success")), timeView(data.latestSuccessfulRun.finishedAt),
             h('button', { type: 'button', className: 'dbte-btn',
-              onClick: function () { props.onOpenRun(data.latestSuccessfulRun.runId) } }, '查看成功运行')),
+              onClick: function () { props.onOpenRun(data.latestSuccessfulRun.runId) } }, tr('查看成功运行', "View successful run"))),
           data.latestSuccessfulRun.summary ? h('p', null, data.latestSuccessfulRun.summary) : null,
           h(RunArtifacts, { items: data.latestSuccessfulRun.artifacts })) : null,
         task.tags?.length ? h('p', { className: 'dbte-meta' }, tr('标签 ','Tags ') + task.tags.join('、')) : null,
@@ -1397,7 +1465,7 @@ window.__ModuleLoader__.load({
           session: session, task: task, schedule: data.schedule,
           available: data.scheduleAvailable, refresh: props.onChanged }),
         data.schedule ? h(ScheduleDetails, { key: data.schedule.scheduleId, schedule: data.schedule,
-          task: task, session: session, scheduleDirty: props.scheduleDirty, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : h('p', null, '未关联定时'),
+          task: task, session: session, scheduleDirty: props.scheduleDirty, refresh: props.onChanged, onOpenRun: props.onOpenRun }) : h('p', null, tr('未关联定时', "No schedule")),
         h(
           'ul',
           { className: 'dbte-steps' },
@@ -1410,8 +1478,8 @@ window.__ModuleLoader__.load({
                 'div',
                 null,
                 step.order + '. ' + step.title,
-                step.required === false ? h('span', { className: 'dbte-meta' }, ' · 可选') : null,
-                step.retryPolicy ? h('span', { className: 'dbte-meta' }, ' · 恢复策略 ' + step.retryPolicy) : null,
+                step.required === false ? h('span', { className: 'dbte-meta' }, tr(' · 可选', " · Optional")) : null,
+                step.retryPolicy ? h('span', { className: 'dbte-meta' }, tr(' · 恢复策略 ', " · Retry policy · ") + step.retryPolicy) : null,
               ),
             )
           }),
@@ -1462,7 +1530,7 @@ window.__ModuleLoader__.load({
               )
             }),
         latest && latest.needsUserConfirmation
-          ? h('div', { className: 'dbte-note', 'data-kind': 'error' }, '最近一次运行需要人工确认才能恢复。')
+          ? h('div', { className: 'dbte-note', 'data-kind': 'error' }, tr('最近一次运行需要人工确认才能恢复。', "The latest run needs confirmation before recovery."))
           : null,
       )
     }
@@ -1723,6 +1791,12 @@ window.__ModuleLoader__.load({
         [state.remaining[0]],
       )
       return state
+    }
+
+    function runHint() {
+      return h('div', { className: 'dbte-meta dbte-run-hint' },
+        tr('立即执行会先排队。未自动投递时，请回原对话发送认领指令。',
+          'Run now queues a run. If not delivered automatically, send the instruction in the original chat.'))
     }
 
     function TaskList(props) {
@@ -2026,12 +2100,13 @@ window.__ModuleLoader__.load({
           h('strong', null, filtered ? tr('没有匹配的任务', "No matching tasks") : tr('还没有任务', "No tasks yet")),
           filtered
             ? h('div', null, h('button', { type: 'button', className: 'dbte-btn', onClick: clearFilter }, tr('清除筛选', "Clear filters")))
-            : h(CopyPrompt, { label: tr('复制示例指令', "Copy example prompt"), text: EXAMPLE_TASK }))
+            : h(CopyPrompt, { label: tr('复制示例指令', "Copy example prompt"), text: exampleTask() }))
       } else {
         rows = h('div', { className: 'dbte-task-list', ref: listRef }, data.items.map(taskRow))
       }
 
       return h('div', null,
+        data?.items.some(function (row) { return row.status === 'active' }) ? runHint() : null,
         h('div', { className: 'dbte-toolbar' },
           h('input', {
             type: 'search', className: 'dbte-input', 'aria-label': tr('按名称搜索任务', "Search tasks by name"), placeholder: tr('按名称搜索', "Search by name"),
@@ -2112,7 +2187,7 @@ window.__ModuleLoader__.load({
           { className: 'dbte-session-form' },
           h('input', {
             className: 'dbte-input',
-            'aria-label': '会话 ID',
+            'aria-label': tr('会话 ID', "Session ID"),
             placeholder: 'sess_…',
             value: draft[0],
             onChange: function (event) {
@@ -2128,10 +2203,10 @@ window.__ModuleLoader__.load({
                 props.onSession(draft[0].trim())
               },
             },
-            '使用',
+            tr('使用', "Use"),
           ),
         ),
-        h('div', { className: 'dbte-note' }, '只会读取该会话自己的任务；看板不提供会话列表。'),
+        h('div', { className: 'dbte-note' }, tr('可从对话链接的 session 或 sessionId 参数获取（如有）。只读取指定会话的任务。', "Look for session or sessionId in the conversation URL, if present. Only tasks in the specified session are read.")),
       )
     }
 
@@ -2170,20 +2245,20 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbte-head' },
           h('button', { type: 'button', className: 'dbte-btn', disabled: props.busy, onClick: props.onBack }, tr('返回', "Back")),
           h('h4', null, tr('恢复计划', "Recovery plan"))),
-        h('p', { className: 'dbte-id' }, '原运行 ' + run.runId + ' · 模板版本 ' + (plan.taskRevision ?? run.taskRevision ?? tr('未知', "Unknown"))),
+        h('p', { className: 'dbte-id' }, tr('原运行 ', "Original run ") + run.runId + tr(' · 模板版本 ', " · Template version ") + (plan.taskRevision ?? run.taskRevision ?? tr('未知', "Unknown"))),
         h('p', null, run.error?.message || run.summary || run.healthReasons?.[0] || runLabel(run)),
         h('ol', { className: 'dbte-recovery-steps' }, steps.map(function (step) {
           var label = carried.has(step.stepId)
-            ? step.status === 'completed' ? '保留已完成结果' : '保留跳过状态'
-            : risky.has(step.stepId) ? '待执行，可能重复产生外部影响' : '待执行'
+            ? step.status === 'completed' ? tr('保留已完成结果', "Keep completed result") : tr('保留跳过状态', "Keep skipped state")
+            : risky.has(step.stepId) ? tr('待执行，可能重复产生外部影响', "Pending, may repeat external effects") : tr('待执行', "Pending")
           return h('li', { key: step.stepId }, step.title + ' · ' + label)
         })),
-        pending ? h('p', null, '从步骤 ' + pending.order + '「' + pending.title + '」继续。') : null,
+        pending ? h('p', null, tr('从步骤 ', "Resume at step ") + pending.order + tr('「',' “') + pending.title + tr('」继续。', "”.")) : null,
         plan.reason ? h('p', { className: 'dbte-note', 'data-kind': 'error' }, plan.reason) : null,
         plan.needsConfirmation ? h('label', { className: 'dbte-recovery-check' },
           h('input', { type: 'checkbox', checked: confirmed[0], disabled: props.busy,
             onChange: function (event) { confirmed[1](event.target.checked) } }),
-          '我已核对可能重复执行的步骤') : null,
+          tr('我已核对可能重复执行的步骤', "I have reviewed the steps that may run again")) : null,
         h('div', { className: 'dbte-head' },
           plan.recoveryRunId && props.onOpenRun ? h('button', {
             type: 'button', className: 'dbte-btn', disabled: props.busy,
@@ -2219,7 +2294,7 @@ window.__ModuleLoader__.load({
             saveRecoveryRequest(key, 'read')
             props.onOpen(item)
           } }, h('span', null, item.title, ' · ', labels[item.kind] || item.kind),
-          h('span', { className: 'dbte-meta' }, timeView(item.at), read ? ' · 已读' : ' · 未读'))
+          h('span', { className: 'dbte-meta' }, timeView(item.at), read ? tr(' · 已读', " · Read") : tr(' · 未读', " · Unread")))
         }))
     }
 
@@ -2400,6 +2475,22 @@ window.__ModuleLoader__.load({
       var timing = React.useState(blankTiming)
       var busy = React.useState(false)
       var message = React.useState('')
+      var invalid = React.useState(null)
+      var formRef = React.useRef(null)
+      function fieldState(name) {
+        return { 'data-input': name, 'aria-invalid': invalid[0] === name || undefined }
+      }
+      function rejectField(name, reason) {
+        invalid[1](name)
+        message[1](reason)
+        var input = formRef.current?.querySelector('[data-input="' + name + '"]')
+        if (input) {
+          var section = input.closest('details')
+          if (section) section.open = true
+          input.focus()
+          input.scrollIntoView?.({ block: 'center' })
+        }
+      }
       var conflict = React.useState(false)
       var request = React.useRef(null)
       var pending = React.useRef(false)
@@ -2408,6 +2499,8 @@ window.__ModuleLoader__.load({
       React.useEffect(function () { return function () { props.setDirty(false) } }, [])
 
       function setDraft(next) {
+        invalid[1](null)
+        message[1]('')
         dirty.current = true
         props.setDirty(true)
         draft[1]({ base: task, value: next })
@@ -2442,13 +2535,17 @@ window.__ModuleLoader__.load({
         if (pending.current || archived || diff || conflict[0]) return
         message[1]('')
         var tags = tagsOf(value.tags)
-        if (value.title.trim().length < 2 || !value.steps.every(function (step) {
-          return step.title.trim() && step.instruction.trim()
-        }) || new Set(tags.map(function (tag) { return tag.toLowerCase() })).size > 10 ||
-          tags.some(function (tag) { return tag.length > 20 })) {
-          message[1](tr('请填写名称、步骤标题和指令。标签最多 10 个，每个最多 20 字。', 'Check the name and every step. Use at most ten tags, each up to 20 characters.'))
-          return
+        if (value.title.trim().length < 2)
+          return rejectField('name', tr('任务名至少需要两个字符。','Use at least two characters for the name.'))
+        if (tags.length > 10 || tags.some(function (tag) { return tag.length > 20 }))
+          return rejectField('tags', tr('标签最多 10 个，每个最多 20 字。','Use at most ten tags of up to 20 characters each.'))
+        for (var index = 0; index < value.steps.length; index++) {
+          var step = value.steps[index]
+          if (!step.title.trim() || !step.instruction.trim())
+            return rejectField((step.title.trim() ? 'instruction-' : 'title-') + index,
+              tr('请填写步骤 ', 'Complete the title and instruction for step ') + (index + 1) + tr(' 的标题和指令。','.'))
         }
+        invalid[1](null)
         var fields = { title: value.title, description: value.description, tags: tags,
           steps: value.steps.map(function (step) {
             return { stepId: step.stepId, title: step.title, instruction: step.instruction,
@@ -2471,14 +2568,14 @@ window.__ModuleLoader__.load({
               await requestJson('/action', undefined, { session: props.session, taskId: result.taskId,
                 action: 'configure-schedule', operation: 'create', expectedRevision: result.revision, timing: target })
             } catch (error) {
-              scheduleError = tr('任务已创建，定时保存失败。请在定时计划或操作记录核对。', 'Task created. Review the schedule or its journal; the rule was not saved.') + ' ' + error.message
+              scheduleError = tr('任务已创建，定时保存失败。请在定时计划或操作记录核对。', 'Task created. Review the schedule or its journal; the rule was not saved.') + ' ' + errorText(error)
             }
           }
           dirty.current = false
           props.setDirty(false)
           props.onSaved(result.taskId, scheduleError)
         } catch (error) {
-          message[1](error.message)
+          message[1](errorText(error))
           if (task && error.code === 'TASK_REVISION_CONFLICT') {
             if (!draft[0]) draft[1]({ base: task, value: value })
             conflict[1](true)
@@ -2489,10 +2586,10 @@ window.__ModuleLoader__.load({
           busy[1](false)
         }
       }
-      return h('form', { className: 'dbte-form', onSubmit: submit, 'aria-label': task ? tr('编辑任务','Edit task') : tr('新建任务','New task') },
+      return h('form', { className: 'dbte-form', ref: formRef, onSubmit: submit, 'aria-label': task ? tr('编辑任务','Edit task') : tr('新建任务','New task') },
         h('div', { className: 'dbte-head' }, h('h3', null, task ? tr('编辑任务','Edit task') : tr('新建任务','New task')),
           button(tr('返回','Back'), leave, { disabled: busy[0] })),
-        message[0] ? h('p', { role: 'alert', className: 'dbte-note', 'data-kind': 'error' }, message[0]) : null,
+        message[0] ? h('p', { role: 'alert', className: 'dbte-note dbte-sticky', 'data-kind': 'error' }, message[0]) : null,
         archived || diff || conflict[0] ? h('section', { role: 'alert', className: 'dbte-note' },
           h('p', null, archived ? tr('已归档任务为只读。','Archived tasks are read-only.')
             : tr('任务已在其他位置更新，草稿已保留，尚未保存。','This task changed elsewhere. Your draft is preserved and has not been saved.')),
@@ -2507,19 +2604,19 @@ window.__ModuleLoader__.load({
             : !archived ? button(tr('重新获取最新版本','Retry loading latest version'), props.refresh) : null) : null,
         h('fieldset', { className: 'dbte-form-block', disabled: busy[0] || archived },
           h('legend', null, tr('基本信息','Task details')),
-          inputField(tr('名称','Name'), value.title, change('title'), { autoFocus: true, required: true, minLength: 2, maxLength: 80 }),
+          inputField(tr('名称','Name'), value.title, change('title'), { ...fieldState('name'), autoFocus: true, required: true, minLength: 2, maxLength: 80 }),
           field(tr('描述','Description'), h('textarea', { className: 'dbte-input', rows: 2, value: value.description,
             maxLength: 2000, onChange: function (event) { change('description')(event.target.value) } })),
-          inputField(tr('标签（用逗号分隔）','Tags (comma separated)'), value.tags, change('tags'), { maxLength: 250 })),
+          inputField(tr('标签（用逗号分隔）','Tags (comma separated)'), value.tags, change('tags'), { ...fieldState('tags'), maxLength: 250 })),
         h('fieldset', { className: 'dbte-form-block', disabled: busy[0] || archived },
           h('legend', null, tr('步骤','Steps')),
           value.steps.map(function (step, index) {
             var prefix = tr('步骤 ','Step ') + (index + 1)
             return h('fieldset', { className: 'dbte-form-block', key: step.stepId ?? index },
               h('legend', null, prefix),
-              inputField(tr('标题','Title'), step.title, function (next) { changeStep(index, 'title', next) }, { required: true, maxLength: 120 }),
+              inputField(tr('标题','Title'), step.title, function (next) { changeStep(index, 'title', next) }, { ...fieldState('title-' + index), required: true, maxLength: 120 }),
               field(tr('指令','Instruction'), h('textarea', { className: 'dbte-input', rows: 3, required: true,
-                maxLength: 8000, value: step.instruction,
+                ...fieldState('instruction-' + index), maxLength: 8000, value: step.instruction,
                 onChange: function (event) { changeStep(index, 'instruction', event.target.value) } })),
               inputField(tr('完成条件','Completion criteria'), step.completionCriteria ?? '',
                 function (next) { changeStep(index, 'completionCriteria', next) }, { maxLength: Math.max(2000, step.completionCriteria?.length ?? 0) }),
@@ -2535,6 +2632,8 @@ window.__ModuleLoader__.load({
                 button(tr('下移','Move down'), function () { move(index, 1) },
                   { disabled: index === value.steps.length - 1, 'aria-label': prefix + ' ' + tr('下移','Move down') }),
                 button(tr('删除步骤','Remove step'), function () {
+                  if ((step.title || step.instruction || step.completionCriteria) &&
+                      !window.confirm(prefix + tr(' 已填写内容，确定删除？',' has content. Remove this step?'))) return
                   change('steps')(value.steps.filter(function (_, position) { return position !== index }))
                 }, { disabled: value.steps.length === 1, 'aria-label': prefix + ' ' + tr('删除','Remove') })))
           }),
@@ -2671,7 +2770,7 @@ window.__ModuleLoader__.load({
           }
         }).catch(function (error) {
           if(operation==='preview' && latest.current!==previewKey)return
-          message[1]({ text:tr(error.message,'Check the date, time zone and rule fields, then refresh.'), error: true })
+          message[1]({ text:errorText(error), error: true })
           if (operation !== 'preview' || error.code === 'TASK_REVISION_CONFLICT') props.refresh()
         }).finally(function () { inFlight.current = false; busy[1](false) })
       }
@@ -2757,7 +2856,7 @@ window.__ModuleLoader__.load({
         readError(snapshot, loaded[1]),
         !data ? snapshot.phase === 'loading' ? h('p', { role: 'status' }, tr('读取运行记录…','Loading runs…')) : null
           : data.items.length === 0 ? h('p', null, tr('没有匹配的运行。','No matching runs.')) :
-            h('ul', { className: 'dbte-steps' }, data.items.map(function (item) {
+            h('ul', { className: 'dbte-steps dbte-history' }, data.items.map(function (item) {
               return h('li', { key: item.runId }, button(item.title + ' · ' + runLabel(item) + ' · ' + item.runId,
                 function () { props.onOpen(item, values) }), h('p', { className: 'dbte-meta' },
                 values.day === 'today' ? tr('完成于 ','Finished ') : tr('创建于 ','Created '),
@@ -2783,7 +2882,7 @@ window.__ModuleLoader__.load({
         requestJson('/health-check', undefined, { session: props.session }).then(function (result) {
           action[1]({ text: tr('已检查 ', 'Checked ') + result.scanned + tr(' 条运行', ' runs') })
           loaded[1]()
-        }).catch(function (error) { action[1]({ text: error.message, error: true }) })
+        }).catch(function (error) { action[1]({ text: errorText(error), error: true }) })
       }
       var rows = data ? [
         [tr('插件版本','Plugin version'), data.pluginVersion], [tr('宿主版本','Host version'), data.hostVersion],
@@ -2886,22 +2985,24 @@ window.__ModuleLoader__.load({
           setNotice({ kind: 'ok', text: copy ? tr('已复制任务','Task copied') : tr('收藏已更新','Favorite updated') })
           refresh()
         }).catch(function (error) {
-          setNotice({ kind: 'error', text: error.message })
+          setNotice({ kind: 'error', text: errorText(error) })
           if (error.code === 'TASK_REVISION_CONFLICT') refresh()
         }).finally(function () { managementPending.current = false; setBusy(false) })
       }
 
+      var cancelPending = React.useRef(false)
       function cancelQueued(run) {
-        if (busy[0]) return
+        if (busy[0] || cancelPending.current) return
+        cancelPending.current = true
         setBusy(true)
         setNotice(undefined)
         requestJson('/action', undefined, {
           action: 'cancel-queued-run', session: props.session, taskId: run.taskId, runId: run.runId,
         }).then(function () {
-          setNotice({ kind: 'ok', text: '已放弃待认领运行。' })
+          setNotice({ kind: 'ok', text: tr('已放弃待认领运行。', "Queued run cancelled.") })
         }).catch(function (error) {
-          setNotice({ kind: 'error', text: error.message })
-        }).finally(function () { setBusy(false); refresh() })
+          setNotice({ kind: 'error', text: errorText(error) })
+        }).finally(function () { cancelPending.current = false; setBusy(false); refresh() })
       }
 
       function acknowledge(item) {
@@ -2914,7 +3015,7 @@ window.__ModuleLoader__.load({
           setRoute({ view: 'attention' })
           refresh()
         }).catch(function (error) {
-          setNotice({ kind: 'error', text: error.message })
+          setNotice({ kind: 'error', text: errorText(error) })
           refresh()
         }).finally(function () { setBusy(false) })
       }
@@ -2931,11 +3032,11 @@ window.__ModuleLoader__.load({
           expectedRevision: task.revision,
         })
           .then(function (result) {
-            setNotice({ kind: 'ok', text: '已' + (action === 'pause' ? tr('暂停', "Pause") : action === 'resume' ? tr('恢复', "Resume") : tr('归档', "Archive")) + '，revision ' + result.revision })
+            setNotice({ kind: 'ok', text: action === 'pause' ? tr('任务已暂停','Task paused') : action === 'resume' ? tr('任务已恢复','Task resumed') : tr('任务已归档','Task archived') })
             refresh()
           })
           .catch(function (error) {
-            setNotice({ kind: 'error', text: error.message })
+            setNotice({ kind: 'error', text: errorText(error) })
           })
           .then(function () {
             setBusy(false)
@@ -2961,7 +3062,7 @@ window.__ModuleLoader__.load({
         }).then(function (result) {
           saveRecoveryRequest(key, undefined)
           startRequest.current = null
-          setNotice({ kind: 'ok', text: result.status === 'queued' ? dispatchLabel(result.dispatch?.status) : '已找到原运行。' })
+          setNotice({ kind: 'ok', text: result.status === 'queued' ? dispatchLabel(result.dispatch?.status) : tr('已找到原运行。', "Original run found.") })
           setRoute({ view: 'run', taskId: result.taskId, runId: result.runId })
           refresh()
         }).catch(function (error) {
@@ -2969,7 +3070,7 @@ window.__ModuleLoader__.load({
             saveRecoveryRequest(key, undefined)
             startRequest.current = null
           }
-          setNotice({ kind: 'error', text: error.message })
+          setNotice({ kind: 'error', text: errorText(error) })
           if (error.code === 'TASK_REVISION_CONFLICT') refresh()
         }).finally(function () { submitting.current = false; setBusy(false) })
       }
@@ -2992,21 +3093,21 @@ window.__ModuleLoader__.load({
           previewVersion: preview.previewVersion,
           requestId: requestId,
           confirmation: preview.needsConfirmation
-            ? '已核对恢复运行 ' + run.runId + ' 可能重跑的步骤：' +
+            ? tr('已核对恢复运行 ', "Reviewed recovery for ") + run.runId + tr(' 可能重跑的步骤：', ". Steps that may run again · ") +
               (preview.pendingSteps.filter(function (step) { return preview.riskyStepIds.includes(step.stepId) })
-                .map(function (step) { return step.title }).join('、') || '已核对运行级风险。')
+                .map(function (step) { return step.title }).join('、') || tr('已核对运行级风险。', "Reviewed run-level risks."))
             : undefined,
         }).then(function (result) {
           saveRecoveryRequest(key, undefined)
           recoveryRequest.current = null
-          setNotice({ kind: 'ok', text: result.status === 'queued' ? '恢复运行已创建，等待 Agent 认领。' : '已找到此前创建的恢复运行。' })
+          setNotice({ kind: 'ok', text: result.status === 'queued' ? tr('恢复运行已创建，等待 Agent 认领。', "Recovery run created. Waiting for an agent to claim it.") : tr('已找到此前创建的恢复运行。', "Found the existing recovery run.") })
           setRoute({ view: 'run', taskId: run.taskId, runId: result.runId })
         }).catch(function (error) {
           if (error.code && error.code !== 'TASK_STORAGE_ERROR') {
             saveRecoveryRequest(key, undefined)
             recoveryRequest.current = null
           }
-          setNotice({ kind: 'error', text: error.message })
+          setNotice({ kind: 'error', text: errorText(error) })
           if (error.code === 'TASK_REVISION_CONFLICT') refresh()
         }).finally(function () {
           submitting.current = false
@@ -3024,7 +3125,7 @@ window.__ModuleLoader__.load({
           reloadToken: reloadToken,
           attention: route.attention,
           onAcknowledge: acknowledge,
-          onCancelQueued: cancelQueued,
+          onCancelQueued: cancelQueued, sameSession: props.sameSession, onClose: props.onClose,
           onDispatch: function (run) { queueAction('dispatch-run', run) },
           onBack: function () {
             setRoute(route.back ?? (route.attention ? { view: 'attention' } : { view: 'detail', taskId: route.taskId }))
@@ -3218,7 +3319,7 @@ window.__ModuleLoader__.load({
       if (isOpen) {
         content = picking[0] || sessionId === ''
           ? h(SessionPrompt, { onSession: adopt, switching: Boolean(sessionId) })
-          : h(BoardPanel, { key: sessionId, session: sessionId, dirty: dirty[0], setDirty: dirty[1] })
+          : h(BoardPanel, { key: sessionId, session: sessionId, sameSession: detected === sessionId, onClose: close, dirty: dirty[0], setDirty: dirty[1] })
       }
 
       return h(
@@ -3257,6 +3358,11 @@ window.__ModuleLoader__.load({
                   'header',
                   { className: 'dbte-board-header', key: 'header' },
                   h('h2', null, tr('任务管理中心','Task center')),
+                  sessionId ? h('details', { className: 'dbte-session', 'data-manual': hasManualSession || undefined },
+                    h('summary', null, (activeOverride ? tr('已切换会话','Session override') :
+                      hasManualSession ? tr('上次手动会话','Saved session') : tr('当前会话','Current session')) +
+                      ' · …' + sessionId.slice(-6)),
+                    h('code', null, sessionId)) : null,
                   sessionId ? button(picking[0] ? tr('取消切换','Cancel switch') : tr('切换会话','Switch session'),
                     function () { changeSession() }) : null,
                   hasManualSession ? button(tr('清除手动会话','Clear manual session'), function () { changeSession('') }) : null,
