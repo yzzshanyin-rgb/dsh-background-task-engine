@@ -226,6 +226,7 @@ function createForm(values: Record<string, number | boolean>): FakeForm {
 interface Harness {
   focus: () => void
   outsideClick: () => void
+  styleText: string
   module: { load: (definition: { id: string; factory: (require: (id: string) => unknown) => unknown }) => void }
   registrations: Array<{ options: Record<string, unknown>; Component: (props: Record<string, unknown>) => TreeNode | null }>
   servedWith: string[]
@@ -270,11 +271,12 @@ function mountClient(
   }
   // The bundle installs its stylesheet through `document`; the real shell has
   // one, so the fixture needs the two calls it makes.
+  const styles: Array<{ textContent: string }> = []
   const documentStub = {
     addEventListener(name: string, fn: (event: { target: object }) => void) { if (name === 'pointerdown') pointerListeners.add(fn) },
     removeEventListener(name: string, fn: (event: { target: object }) => void) { if (name === 'pointerdown') pointerListeners.delete(fn) },
     baseURI: 'http://127.0.0.1:64574/',
-    head: { appendChild: () => undefined },
+    head: { appendChild: (el: { textContent?: string }) => { if (el && typeof el.textContent === 'string') styles.push(el as { textContent: string }) } },
     createElement: () => ({ setAttribute: () => undefined, remove: () => undefined, textContent: '' }),
   }
   const fetchStub = (url: string, init?: unknown) => {
@@ -346,6 +348,7 @@ function mountClient(
   exports.apply(ctx)
 
   return { module: windowStub.__ModuleLoader__, registrations, servedWith, render, React,
+    get styleText() { return styles.map((el) => el.textContent).join('\n') },
     focus() { for (const fn of [...focusListeners]) fn() },
     outsideClick() { for (const fn of [...pointerListeners]) fn({ target: {} }) },
   }
@@ -2132,5 +2135,121 @@ describe('task center usability', () => {
     expect((await chip()).props['data-count']).toBe(3)
     props.sessionId='sess_second'
     expect((await chip()).props['data-count']).toBeUndefined()
+  })
+})
+
+describe('Apple HIG UI polish and accessibility', () => {
+  it('defines semantic light/dark tokens, accessibility media queries, and avoids external assets', () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID])
+    const css = harness.styleText
+    for (const token of ['--dbte-bg-grouped', '--dbte-bg-cell', '--dbte-accent-fill', '--dbte-accent-text', '--dbte-glass-bg']) {
+      expect(css).toContain(token)
+    }
+    expect(css).toContain('prefers-reduced-motion:reduce')
+    expect(css).toContain('prefers-reduced-transparency:reduce')
+    expect(css).toContain('prefers-contrast:more')
+    expect(css).toContain('-apple-system')
+    expect(css).not.toContain('https://')
+    expect(css).not.toContain('@import')
+  })
+
+  it('scopes backdrop-filter only to floating functional chrome and keeps content rows glass-free', () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID])
+    const blocks = [...harness.styleText.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+    const glassSelectors = blocks
+      .filter(([, , body]) => body.includes('backdrop-filter') && !body.includes('backdrop-filter:none'))
+      .map(([, selector]) => selector.trim())
+    expect(glassSelectors.length).toBeGreaterThan(0)
+    for (const selector of glassSelectors) {
+      expect(selector).toMatch(/\.dbte-chip|\.dbte-board-header|\.dbte-sticky/)
+      expect(selector).not.toMatch(/\.dbte-task-row|\.dbte-management-row|\.dbte-card \.dbte-field/)
+    }
+  })
+
+  it('keeps white button labels legible on hover and disables transitions on clickable rows', () => {
+    const css = mountClient(createForm(DEFAULTS), [ROW_ID]).styleText
+    const colors = [...css.matchAll(/--dbte-accent-(?:fill|hover):#([0-9a-f]{6});/gi)]
+    expect(colors.length).toBeGreaterThanOrEqual(4)
+    for (const [, hex] of colors) {
+      const rgb = hex!.match(/../g)!.map(channel => parseInt(channel, 16) / 255)
+      const [r, g, b] = rgb.map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+      expect(1.05 / (0.2126 * r! + 0.7152 * g! + 0.0722 * b! + 0.05)).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(css).not.toContain('filter:brightness(1.07)')
+    expect(css).toMatch(/prefers-reduced-motion:reduce\)\{[^{}]*\.dbte-row\[data-clickable="true"\][^{}]*\{transition:none/)
+  })
+
+  it('renders optional boolean settings as accessible pill switches', () => {
+    const form = createForm({ ...DEFAULTS, autoDispatchEnabled: false, enableBoardNotifications: true })
+    const harness = mountClient(form, [ROW_ID])
+    const { Component, options } = harness.registrations[0]!
+    const tree = harness.render(Component, { view: 'page', ...(options.inject as () => object)() })
+    const switches = findAll(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')
+    expect(switches).toHaveLength(2)
+    for (const toggle of switches) {
+      expect(toggle.props.role).toBe('switch')
+      expect(toggle.props.className).toBe('dbte-switch')
+    }
+  })
+
+  it('renders structured overview metric tiles while keeping existing accessible text', async () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      language: 'en-US',
+      fetchImpl: async (url) => {
+        if (url.includes('/overview?')) {
+          return jsonResponse({ counts: { attention: 2, running: 1, queued: 0, succeeded: 2, failed: 0, enabledTasks: 1, schedules: 0 } })
+        }
+        return jsonResponse({ items: [] })
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    const overviewBtn = findAll(await render(), (n) => n.type === 'button' && textOf(n) === 'Overview')[0]!
+    ;(overviewBtn.props.onClick as () => void)()
+    const view = await render()
+    const succeeded = findAll(view, (n) => n.type === 'button' && n.props['data-metric'] === 'succeeded')[0]!
+    expect(succeeded.props['data-positive']).toBe('true')
+    expect(textOf(succeeded)).toBe('Succeeded today · 2')
+    expect(findAll(succeeded, (n) => n.props.className === 'dbte-metric-label')).toHaveLength(1)
+    expect(findAll(succeeded, (n) => n.props.className === 'dbte-metric-value')).toHaveLength(1)
+    const queued = findAll(view, (n) => n.type === 'button' && n.props['data-metric'] === 'queued')[0]!
+    expect(queued.props['data-positive']).toBe('false')
+  })
+
+  it('exposes progressbar semantics on the run progress bar', async () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: async (url) => {
+        if (url.includes('/task?')) {
+          return jsonResponse({
+            task: { taskId: 'tsk_alpha', title: '每周巡检', status: 'active', revision: 1, steps: [] },
+            schedule: null,
+            runs: [{ runId: 'run_prog', taskId: 'tsk_alpha', status: 'running', progress: 40, startedAt: '2026-12-20T00:00:00Z' }],
+          })
+        }
+        if (url.includes('/run?')) {
+          return jsonResponse({ run: { runId: 'run_prog', taskId: 'tsk_alpha', status: 'running', progress: 40, startedAt: '2026-12-20T00:00:00Z' }, steps: [] })
+        }
+        return jsonResponse(BOARD_FIXTURE)
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    const row = findAll(await render(), (n) => n.props['data-clickable'] === 'true')[0]!
+    ;(row.props.onClick as () => void)()
+    const detail = await render()
+    const runRow = findAll(detail, (n) => n.type === 'button' && textOf(n).includes('run_prog'))[0]!
+    ;(runRow.props.onClick as () => void)()
+    const runView = await render()
+    const bars = findAll(runView, (n) => n.props.className === 'dbte-bar')
+    expect(bars.length).toBeGreaterThan(0)
+    expect(bars[0]!.props.role).toBe('progressbar')
+    expect(bars[0]!.props['aria-label']).toMatch(/运行进度|Run progress/)
+    expect(bars[0]!.props['aria-valuenow']).toBe(40)
+    expect(bars[0]!.props['aria-valuemin']).toBe(0)
+    expect(bars[0]!.props['aria-valuemax']).toBe(100)
   })
 })
