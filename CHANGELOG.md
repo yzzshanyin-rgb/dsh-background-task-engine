@@ -4,6 +4,12 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.17] - 2026-12-21
+
+- 看板与插件配置卡升级为双外观语义色 Token 与 WCAG AA 对比度规范，仅对浮动功能栏使用半透明玻璃材质，内容行保持分组底布与抬升卡片层次。
+- 补充 `prefers-reduced-motion`、`prefers-reduced-transparency`、`prefers-contrast: more` 三类系统无障碍响应，并移除外部字体或样式依赖。
+- 配置卡布尔项升级为带 `role="switch"` 的胶囊开关；概览指标改为结构化卡片并保留原有可访问文本；运行进度条补齐 `role="progressbar"` 与 `aria-value*` 语义。
+
 ## [1.2.16] - 2026-12-16
 
 - 分离定时预览和写入限流。大批量冲突可逐项核对重试，重复核对不会重新授予已用额度。
