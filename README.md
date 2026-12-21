@@ -13,6 +13,7 @@
 
 - [安装](#安装)
 - [工具](#工具)
+- [任务看板](#任务看板)
 - [执行协议](#执行协议)
 - [数据模型](#数据模型)
 - [配置](#配置)
@@ -172,6 +173,7 @@ StorageDomain 单元为 `dsh_background_task_engine`，schema 版本 `2`
 | `schedule_ops` | `operationId` | 定时操作台账：pending/processing/succeeded/failed/reconciling + `lastError` |
 | `schedule_tests` | `testId` | 定时试触发、回执及执行关联 |
 | `board_run_requests` | 会话与请求 ID | 排队创建、投递尝试及同一运行的回执 |
+| `engine_instances` | `instanceId` | 引擎实例存活记录与启动信息 |
 | `meta` | `global` | `schemaVersion`、迁移台账、恢复/清理/对账时间戳 |
 
 状态机：

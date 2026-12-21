@@ -1,6 +1,5 @@
 # dsh-background-task-engine
 
-[![GitHub Release](https://img.shields.io/github/v/release/yzzshanyin-rgb/dsh-background-task-engine?label=GitHub%20Release)](https://github.com/yzzshanyin-rgb/dsh-background-task-engine/releases/latest)
 [![npm latest](https://img.shields.io/npm/v/dsh-background-task-engine?label=npm%20latest)](https://www.npmjs.com/package/dsh-background-task-engine)
 [![license](https://img.shields.io/github/license/yzzshanyin-rgb/dsh-background-task-engine)](LICENSE)
 
@@ -182,10 +181,16 @@ StorageDomain unit `dsh_background_task_engine`, schema version `2`
 | Table | Key | Contents |
 |---|---|---|
 | `tasks` | `taskId` | template, status, revision, owner Session, steps, schedule reference |
-| `task_runs` | `runId` | status, trigger, snapshot, progress, times, summary/error, `resumesRunId` |
-| `task_run_steps` | `runId/stepId` | per-run step status, attempt, times, summary/error |
+| `task_runs` | `runId` | status, trigger, snapshot, progress, times, summary/error, `resumesRunId`, heartbeat/lease/execution token/failure category |
+| `task_run_steps` | `runId/stepId` | per-run step status, attempt, times, summary/error, failure category, retry policy |
+| `idempotency` | `taskId/idempotencyKey` | idempotency reservation (`reserved`/`committed`), released only when proven unexecuted |
+| `active_runs` | `runId` | concurrency slot index per Session and task, released on terminal state |
+| `run_index` | `taskId/startedAt/runId` | keyset index by task and start time for paginated history |
+| `schedule_ops` | `operationId` | schedule operation journal: pending/processing/succeeded/failed/reconciling + `lastError` |
+| `schedule_tests` | `testId` | schedule test triggers, receipts, and matched runs |
 | `board_run_requests` | session and request ID | queued run creation, delivery attempts, and receipts for the same run |
-| `meta` | `global` | `schemaVersion`, applied-migration ledger, recovery/prune timestamps |
+| `engine_instances` | `instanceId` | engine instance liveness and startup metadata |
+| `meta` | `global` | `schemaVersion`, applied-migration ledger, recovery/prune/reconcile timestamps |
 
 Status machines:
 
@@ -378,7 +383,7 @@ src/
   storage/spec.ts       domain declaration, migrations, integrity check
   storage/repository.ts the only reader/writer of domain tables
   services/             audit, task, run, schedule adapter, engine
-  tools/                12 tool definitions + shared plumbing
+  tools/                14 tool definitions + shared plumbing
   prompt/guidance.ts    execution protocol and delivery parsing
 tests/                  domain, storage, rendering, integration (+ fakes)
 docs/                   API compatibility audit, test report, detail page
