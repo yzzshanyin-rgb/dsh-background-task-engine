@@ -4,6 +4,14 @@ All notable changes to `dsh-background-task-engine` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-24
+
+- **入口徽标后台感知（REQ-01）**：新增 `/overview?summary=1` 轻量汇总接口；看板关闭且页面可见时后台低频探测待处理与运行中数量，移除 60 秒自动清零，无待处理但有活跃运行时展示运行中圆点，切会话立即清空并取消请求。
+- **单次运行参数（REQ-02）**：任务模板支持可选 `inputs` 定义（最多 5 项，保持 schema v2 兼容）；运行记录支持 `runtimeInputs` 校验、脱敏、幂等冲突校验与定时默认值守卫；看板支持参数编辑器、启动参数确认框与运行详情展示，对话工具与提示词同步支持。
+- **内置模板库与 JSON 导入导出（REQ-03）**：内置 5 个中英文场景模板（空态与新建页可直接填入草稿）；支持脱敏单条/批量 JSON 导出（不含会话/任务/定时 ID）及 `POST /task-import` 预览校验导入（≤ 20 条、≤ 256KB、重建步骤 ID）。
+- **运行详情闭环（REQ-04）**：新增「查看任务」「复制报告 (Markdown)」「再次运行」按钮，明确区分完整重跑与恢复续跑。
+- **效率与体验升级（REQ-05–REQ-11）**：快捷筛选胶囊与非嵌套可点击 `#tag` 标签；批量操作支持 `add-tags` / `remove-tags` / `set-tags` 与导出 JSON；`localStorage` 记忆宽/紧凑模式、上次视图与最多 10 条本地手动会话书签；运行历史与待处理列表卡片化并支持原因分类筛选；配置卡支持「撤销修改」与「全部恢复默认」；编辑页支持「另存为新任务」与 `retryPolicy` 场景说明；任务详情新增最近 20 次运行健康摘要（成功率、平均耗时、连续失败告警）。
+
 ## [1.2.17] - 2026-12-21
 
 - 看板与插件配置卡升级为双外观语义色 Token 与 WCAG AA 对比度规范，仅对浮动功能栏使用半透明玻璃材质，内容行保持分组底布与抬升卡片层次。
