@@ -107,6 +107,13 @@ export declare const domainSchemas: {
         description: import("zod").ZodOptional<import("zod").ZodString>;
         favorite: import("zod").ZodOptional<import("zod").ZodBoolean>;
         tags: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodString>>;
+        inputs: import("zod").ZodOptional<import("zod").ZodArray<import("zod").ZodObject<{
+            key: import("zod").ZodString;
+            label: import("zod").ZodString;
+            description: import("zod").ZodOptional<import("zod").ZodString>;
+            defaultValue: import("zod").ZodOptional<import("zod").ZodString>;
+            required: import("zod").ZodBoolean;
+        }, import("zod/v4/core").$strip>>>;
         boardCreation: import("zod").ZodOptional<import("zod").ZodObject<{
             requestId: import("zod").ZodString;
             fingerprint: import("zod").ZodString;
@@ -229,6 +236,7 @@ export declare const domainSchemas: {
             label: import("zod").ZodString;
             ref: import("zod").ZodString;
         }, import("zod/v4/core").$strip>>>;
+        runtimeInputs: import("zod").ZodOptional<import("zod").ZodRecord<import("zod").ZodString, import("zod").ZodString>>;
         attentionAcknowledged: import("zod").ZodOptional<import("zod").ZodObject<{
             reason: import("zod").ZodEnum<{
                 failed: "failed";

@@ -2123,7 +2123,7 @@ describe('task center usability', () => {
     const props = {sessionId:'sess_first'}
     const rule='DTSTART;TZID=Asia/Shanghai:20261216T090000\nRRULE:FREQ=DAILY'
     const render = await board({fetchImpl:async url=>jsonResponse(url.includes('/overview?') ?
-      {counts:{attention:3}}:{items:[rule,rule+';INTERVAL=2'].map((rrule,i)=>({
+      {counts:{attention:url.includes('sess_first')?3:0}}:{items:[rule,rule+';INTERVAL=2'].map((rrule,i)=>({
         ...BOARD_FIXTURE.items[0],taskId:'tsk_'+i,trigger:'schedule',
         schedule:{timingKind:'daily',rule:{kind:'rrule',rrule},timing:rrule}
       }))})},props)
@@ -2251,5 +2251,188 @@ describe('Apple HIG UI polish and accessibility', () => {
     expect(bars[0]!.props['aria-valuenow']).toBe(40)
     expect(bars[0]!.props['aria-valuemin']).toBe(0)
     expect(bars[0]!.props['aria-valuemax']).toBe(100)
+  })
+})
+
+describe('P0+P1 user experience features', () => {
+  it('REQ-01 probes overview summary=1 when visible and closed without expiring after 60s', async () => {
+    const calls: string[] = []
+    const form = createForm(DEFAULTS)
+    const source = readFileSync(CLIENT_ENTRY, 'utf8')
+    const { React, render } = createReact()
+    let definition: { factory: (require: (id: string) => unknown) => { apply: (ctx: Record<string, unknown>) => void } } | undefined
+    const windowStub = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      crypto: globalThis.crypto,
+      location: { search: '', hash: '' },
+      navigator: { language: 'zh-CN' },
+      localStorage: { getItem: (k: string) => (k.endsWith(':session') ? 'sess_badge_001' : null), setItem: () => undefined },
+      __ModuleLoader__: { load: (def: typeof definition) => { definition = def } },
+    }
+    const documentStub = {
+      visibilityState: 'visible',
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      baseURI: 'http://127.0.0.1:64574/',
+      head: { appendChild: () => undefined },
+      createElement: () => ({ setAttribute: () => undefined, remove: () => undefined, textContent: '' }),
+    }
+    const fetchStub = async (url: string) => {
+      calls.push(url)
+      return jsonResponse({ counts: { attention: 0, running: 2, queued: 0 }, hasActiveRuns: true, boardRefreshSeconds: 30 })
+    }
+    new Function('window', 'fetch', 'document', source)(windowStub, fetchStub, documentStub)
+    const regs: Array<{ options: Record<string, unknown>; Component: (p: Record<string, unknown>) => TreeNode | null }> = []
+    definition!.factory((id: string) => { if (id === 'react') return React; throw new Error(id) }).apply({
+      effect: (fn: () => unknown) => { fn(); return () => undefined },
+      inject: (_d: string[], cb: (s: Record<string, unknown>) => void) => cb({ effect: (fn: () => unknown) => fn(), configForms: { get: () => form, describe: () => ({ getSnapshot: () => ({ view: { namespaces: [] } }), ensure: () => undefined, subscribe: () => () => undefined }) }, slots: { inject: (_n: string, f: () => unknown) => f(), register: (o: Record<string, unknown>, c: (p: Record<string, unknown>) => TreeNode | null) => { regs.push({ options: o, Component: c }); return () => undefined } } }),
+      slots: { inject: (_n: string, f: () => unknown) => f(), register: (o: Record<string, unknown>, c: (p: Record<string, unknown>) => TreeNode | null) => { regs.push({ options: o, Component: c }); return () => undefined } },
+    })
+    const Dock = regs.find(r => r.options.name === 'conversation.composer.dock')!.Component
+    render(Dock, {})
+    await Promise.resolve()
+    await new Promise(r => setTimeout(r, 0))
+    const chip = findAll(render(Dock, {}), n => n.props.className === 'dbte-chip')[0]!
+    expect(calls.some(u => u.includes('/overview?') && u.includes('summary=1'))).toBe(true)
+    expect(chip.props['data-running']).toBe('true')
+    expect(chip.props['data-count']).toBeUndefined()
+  })
+
+  it('REQ-02 prompts for runtimeInputs when starting a parameterized task and shows them in RunView', async () => {
+    const posted: Array<Record<string, unknown>> = []
+    const task = {
+      ...BOARD_FIXTURE.items[0]!,
+      taskId: 'tsk_param',
+      title: '参数审查',
+      inputs: [{ key: 'target', label: '目标分支', required: true, defaultValue: 'main' }],
+    }
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/action')) {
+          const body = JSON.parse((init as { body: string }).body)
+          posted.push(body)
+          return jsonResponse({ taskId: 'tsk_param', runId: 'run_param_1', status: 'queued', dispatch: { status: 'unavailable', manualPrompt: 'go' } })
+        }
+        if (url.includes('/run?')) {
+          return jsonResponse({
+            run: { runId: 'run_param_1', taskId: 'tsk_param', title: '参数审查', status: 'queued', awaitingAgent: true, progress: 0, requiredCompleted: 0, requiredTotal: 1, runtimeInputs: { target: 'feat/ui' }, dispatch: { status: 'unavailable', manualPrompt: 'go' } },
+            steps: [],
+          })
+        }
+        return jsonResponse({ items: [task], nextCursor: null })
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    const runBtn = findAll(await render(), n => n.type === 'button' && textOf(n) === '立即执行')[0]!
+    ;(runBtn.props.onClick as () => void)()
+    const prompt = await render()
+    expect(textOf(prompt)).toContain('目标分支')
+    expect(posted).toHaveLength(0)
+    const input = findAll(prompt, n => n.type === 'input' && n.props.value === 'main')[0]!
+    ;(input.props.onChange as (e: unknown) => void)({ target: { value: 'feat/ui' } })
+    const form = findAll(await render(), n => n.type === 'form' && n.props['aria-label'] === '填写本次运行参数')[0]!
+    await (form.props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault() {} })
+    const runView = await render()
+    expect(posted[0]).toMatchObject({ action: 'start-run', runtimeInputs: { target: 'feat/ui' } })
+    expect(textOf(runView)).toContain('target=feat/ui')
+  })
+
+  it('REQ-03 shows built-in templates on empty list and populates TaskForm draft', async () => {
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: async (url) => url.includes('/status?') ? jsonResponse({ storageAvailable: true, stepLimit: 10 }) : jsonResponse({ items: [], nextCursor: null }),
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    const empty = await render()
+    const tplBtn = findAll(empty, n => n.type === 'button' && textOf(n).includes('PR 代码审查清单'))[0]!
+    expect(tplBtn).toBeDefined()
+    ;(tplBtn.props.onClick as () => void)()
+    const form = await render()
+    expect(findAll(form, n => n.type === 'input' && n.props.value === 'PR 代码审查清单')).toHaveLength(1)
+  })
+
+  it('REQ-04 exposes View task, Copy Markdown report, and Run again on terminal RunView', async () => {
+    const copied: string[] = []
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      clipboard: async (t) => { copied.push(t) },
+      fetchImpl: async (url) => {
+        if (url.includes('/task?')) {
+          return jsonResponse({
+            task: { taskId: 'tsk_alpha', title: '每周巡检', status: 'active', revision: 2, steps: [] },
+            schedule: null,
+            health: { sampleCount: 2, terminalCount: 2, successRate: 0, avgExecutionMs: 5000, consecutiveFailures: 2 },
+            runs: [{ runId: 'run_done', taskId: 'tsk_alpha', status: 'failed', progress: 0, requiredCompleted: 0, requiredTotal: 1, startedAt: '2026-12-20T00:00:00Z' }],
+          })
+        }
+        if (url.includes('/run?')) {
+          return jsonResponse({
+            run: { runId: 'run_done', taskId: 'tsk_alpha', title: '每周巡检', status: 'failed', progress: 0, requiredCompleted: 0, requiredTotal: 1, startedAt: '2026-12-20T00:00:00Z', summary: '超时失败' },
+            steps: [{ stepId: 's1', order: 1, title: '检查', status: 'failed', error: { message: 'boom' } }],
+            artifacts: [{ kind: 'host_file', label: '日志', ref: 'out.log' }],
+          })
+        }
+        return jsonResponse(BOARD_FIXTURE)
+      },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    ;(findAll(await render(), n => n.props['data-clickable'] === 'true')[0]!.props.onClick as () => void)()
+    const detail = await render()
+    expect(findAll(detail, n => n.props['data-alert'] === 'true')).toHaveLength(1)
+    ;(findAll(detail, n => n.type === 'button' && textOf(n).includes('run_done'))[0]!.props.onClick as () => void)()
+    const runView = await render()
+    expect(findAll(runView, n => n.type === 'button' && textOf(n) === '查看任务')).toHaveLength(1)
+    expect(findAll(runView, n => n.type === 'button' && textOf(n) === '再次运行')).toHaveLength(1)
+    ;(findAll(runView, n => n.type === 'button' && textOf(n) === '复制报告 (Markdown)')[0]!.props.onClick as () => void)()
+    await render()
+    expect(copied[0]).toContain('# 每周巡检')
+    expect(copied[0]).toContain('out.log')
+  })
+
+  it('REQ-05 renders quick filter pills and clickable tag buttons outside task button', async () => {
+    const queries: string[] = []
+    const tagged = { ...BOARD_FIXTURE.items[0]!, tags: ['巡检'] }
+    const harness = mountClient(createForm(DEFAULTS), [ROW_ID], {
+      session: 'sess_alpha_0001',
+      fetchImpl: async (url) => { queries.push(url); return jsonResponse({ items: [tagged], nextCursor: null }) },
+    })
+    const { Component } = registrationsFor(harness, 'conversation.composer.dock')[0]!
+    const render = () => settle(harness, Component, {})
+    toggleBoard(await render(), true)
+    const list = await render()
+    expect(findAll(list, n => n.props.className === 'dbte-pill-filter').length).toBeGreaterThanOrEqual(5)
+    const tagBtn = findAll(list, n => n.type === 'button' && n.props.className === 'dbte-tag-btn')[0]!
+    const rowBtn = findAll(list, n => n.type === 'button' && n.props.className === 'dbte-task-row')[0]!
+    expect(descendantOf(tagBtn, rowBtn)).toBe(false)
+    ;(tagBtn.props.onClick as () => void)()
+    await render()
+    expect(queries.at(-1)).toContain('tag=')
+  })
+
+  it('REQ-09 supports reverting unsaved config edits without writing and confirms reset-all', async () => {
+    const form = createForm(DEFAULTS)
+    const confirm = vi.fn(() => false)
+    const harness = mountClient(form, [ROW_ID], { confirm })
+    const { Component, options } = harness.registrations[0]!
+    const render = () => harness.render(Component, { view: 'page', ...(options.inject as () => object)() })
+    const input = findAll(render(), n => n.type === 'input')[0]!
+    ;(input.props.onChange as (e: unknown) => void)({ target: { value: '42' } })
+    const dirty = render()
+    const undo = findAll(dirty, n => n.type === 'button' && textOf(n) === '撤销修改')[0]!
+    ;(undo.props.onClick as () => void)()
+    expect(findAll(render(), n => n.type === 'input')[0]!.props.value).toBe('100')
+    expect(form.calls).toHaveLength(0)
+    const resetAll = findAll(render(), n => n.type === 'button' && textOf(n) === '全部恢复默认')[0]!
+    ;(resetAll.props.onClick as () => void)()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(form.calls).toHaveLength(0)
   })
 })

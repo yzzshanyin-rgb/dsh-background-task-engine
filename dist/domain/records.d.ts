@@ -92,12 +92,29 @@ export declare const scheduleRefSchema: z.ZodObject<{
 export type ScheduleRef = z.infer<typeof scheduleRefSchema>;
 export declare function invalidProtection(ref: ScheduleRef | undefined): boolean;
 export declare const MAX_RETIRED_SCHEDULE_IDS = 500;
+export declare const taskInputSpecSchema: z.ZodObject<{
+    key: z.ZodString;
+    label: z.ZodString;
+    description: z.ZodOptional<z.ZodString>;
+    defaultValue: z.ZodOptional<z.ZodString>;
+    required: z.ZodBoolean;
+}, z.core.$strip>;
+export type TaskInputSpec = z.infer<typeof taskInputSpecSchema>;
+export declare const runtimeInputsSchema: z.ZodRecord<z.ZodString, z.ZodString>;
+export type RuntimeInputs = z.infer<typeof runtimeInputsSchema>;
 export declare const taskRecordSchema: z.ZodObject<{
     taskId: z.ZodString;
     title: z.ZodString;
     description: z.ZodOptional<z.ZodString>;
     favorite: z.ZodOptional<z.ZodBoolean>;
     tags: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    inputs: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        key: z.ZodString;
+        label: z.ZodString;
+        description: z.ZodOptional<z.ZodString>;
+        defaultValue: z.ZodOptional<z.ZodString>;
+        required: z.ZodBoolean;
+    }, z.core.$strip>>>;
     boardCreation: z.ZodOptional<z.ZodObject<{
         requestId: z.ZodString;
         fingerprint: z.ZodString;
@@ -276,6 +293,7 @@ export declare const runRecordSchema: z.ZodObject<{
         label: z.ZodString;
         ref: z.ZodString;
     }, z.core.$strip>>>;
+    runtimeInputs: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
     attentionAcknowledged: z.ZodOptional<z.ZodObject<{
         reason: z.ZodEnum<{
             failed: "failed";
@@ -500,6 +518,7 @@ export declare const boardRunRequestSchema: z.ZodObject<{
     taskId: z.ZodString;
     expectedRevision: z.ZodNumber;
     runId: z.ZodOptional<z.ZodString>;
+    runtimeInputs: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
     dispatchStatus: z.ZodEnum<{
         pending: "pending";
         unknown: "unknown";

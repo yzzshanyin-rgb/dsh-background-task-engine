@@ -1,30 +1,39 @@
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
-import { RUN_STATUSES, type RunRecord } from '../domain/records.js'
+import { RUN_STATUSES, taskInputSpecSchema, type RunRecord } from '../domain/records.js'
 import { sanitizeMessage, TaskEngineError, toErrorPayload } from '../errors.js'
 import { compareDesc, decodeCursor, paginate } from '../utils/page.js'
 import type { TaskEngine } from './engine.js'
 import { previewSchedule, toHostTiming, type TimingInput } from './schedule-adapter.js'
-import { taskStepInputSchema } from './task-service.js'
+import { normalizeTaskTags, taskStepInputSchema } from './task-service.js'
 
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
 const revision = z.number().int().positive()
 const id = z.string().trim().min(4).max(64)
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,100}$/)
 const tags = z.array(z.string().max(160)).max(50)
+const taskInputs = z.array(taskInputSpecSchema).max(5)
 const taskFields = z.object({
   title: z.string().trim().min(2).max(80),
   description: z.string().trim().max(2000).optional(),
   steps: z.array(taskStepInputSchema).min(1).max(10),
   tags: tags.optional(),
+  inputs: taskInputs.optional(),
 })
 const creation = taskFields.extend({ requestId })
 const update = taskFields.partial().extend({ expectedRevision: revision })
 const batch = z.object({
-  action: z.enum(['pause', 'resume', 'archive', 'set-tags']),
+  action: z.enum(['pause', 'resume', 'archive', 'set-tags', 'add-tags', 'remove-tags']),
   tags: tags.optional(),
   confirmed: z.boolean().optional(),
   items: z.array(z.object({ taskId: id, expectedRevision: revision })).min(1).max(50),
+})
+const importItemSchema = z.object({
+  title: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(2000).optional(),
+  steps: z.array(taskStepInputSchema).min(1).max(10),
+  tags: tags.optional(),
+  inputs: taskInputs.optional(),
 })
 const zone = z.string().trim().min(1).max(64).optional()
 const timings = z.discriminatedUnion('kind', [
@@ -48,6 +57,50 @@ function input<T>(schema: z.ZodType<T>, value: unknown): T {
 
 export function createBoardTask(engine: TaskEngine, sessionId: string, body: unknown) {
   return engine.taskService.create({ sessionId, ...input(creation, body) })
+}
+
+export async function importBoardTasks(engine: TaskEngine, sessionId: string, body: unknown) {
+  const raw = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+  const list = Array.isArray(raw.tasks) ? raw.tasks : null
+  if (!list || list.length === 0) {
+    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请提供至少 1 条待导入的任务模板。')
+  }
+  if (list.length > 20) {
+    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '单次最多导入 20 条任务模板。')
+  }
+  const items = []
+  for (let index = 0; index < list.length; index += 1) {
+    const entry = list[index]
+    const parsed = importItemSchema.safeParse(entry)
+    const fallbackTitle = entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).title === 'string'
+      ? String((entry as Record<string, unknown>).title).slice(0, 80) : `#${index + 1}`
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]
+      items.push({
+        index,
+        title: fallbackTitle,
+        success: false,
+        error: { code: 'TASK_INVALID_ARGUMENTS', message: `字段 ${issue?.path.join('.') || 'task'}：${issue?.message ?? '格式无效'}` },
+      })
+      continue
+    }
+    try {
+      // Strip stepIds on import so every imported task gets fresh independent step IDs.
+      const cleanSteps = parsed.data.steps.map(({ stepId: _stepId, ...rest }) => rest)
+      const created = await engine.taskService.create({
+        sessionId,
+        title: parsed.data.title,
+        description: parsed.data.description,
+        tags: parsed.data.tags,
+        inputs: parsed.data.inputs,
+        steps: cleanSteps,
+      })
+      items.push({ index, title: created.title, success: true, taskId: created.taskId, revision: created.revision })
+    } catch (error) {
+      items.push({ index, title: parsed.data.title, success: false, error: toErrorPayload(error) })
+    }
+  }
+  return { items }
 }
 
 export async function editBoardTask(engine: TaskEngine, sessionId: string, taskId: string,
@@ -100,19 +153,35 @@ export async function applyBatch(engine: TaskEngine, sessionId: string, value: u
   if (request.action === 'archive' && request.confirmed !== true) {
     throw new TaskEngineError('TASK_PERMISSION_DENIED', '请确认归档选中的任务。')
   }
-  const batchTags = request.action === 'set-tags' ? input(tags, request.tags) : undefined
-  if (batchTags && !batchTags.some(tag => tag.trim()) && !request.confirmed)
+  const isTagOp = request.action === 'set-tags' || request.action === 'add-tags' || request.action === 'remove-tags'
+  const rawBatchTags = isTagOp ? normalizeTaskTags(input(tags, request.tags)) : undefined
+  if (request.action === 'set-tags' && (!rawBatchTags || rawBatchTags.length === 0) && !request.confirmed) {
     throw new TaskEngineError('TASK_PERMISSION_DENIED', '请确认清空标签。')
+  }
+  if ((request.action === 'add-tags' || request.action === 'remove-tags') && (!rawBatchTags || rawBatchTags.length === 0)) {
+    throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请至少填写 1 个标签。')
+  }
   const items = []
   for (const item of request.items) {
     try {
       const args = { ...item, sessionId }
+      let nextTags = request.action === 'set-tags' ? rawBatchTags : undefined
+      if (request.action === 'add-tags' || request.action === 'remove-tags') {
+        const existing = engine.repository.requireOwnedTask(item.taskId, sessionId)
+        const currentTags = existing.tags ?? []
+        if (request.action === 'add-tags') {
+          nextTags = normalizeTaskTags([...currentTags, ...rawBatchTags!])
+        } else {
+          const removeKeys = new Set(rawBatchTags!.map(tag => tag.toLowerCase()))
+          nextTags = currentTags.filter(tag => !removeKeys.has(tag.toLowerCase()))
+        }
+      }
       const task =
         request.action === 'archive'
           ? await engine.taskService.archive(args)
           : await engine.taskService.update({
               ...args,
-              tags: batchTags,
+              tags: nextTags,
               status: request.action === 'pause' ? 'paused' : request.action === 'resume' ? 'active' : undefined,
               expectedStatus:
                 request.action === 'pause' ? 'active' : request.action === 'resume' ? 'paused' : undefined,
@@ -188,20 +257,57 @@ function calendar(zone: string, now: Date) {
   return (value?: string) => Boolean(value && Number.isFinite(Date.parse(value)) && date.format(new Date(value)) === today)
 }
 
-export function boardOverview(engine: TaskEngine, sessionId: string, timeZone: string, now = new Date()) {
-  const today = calendar(timeZone, now)
+export function computeTaskHealth(runs: readonly RunRecord[]) {
+  const sample = runs.slice(0, 20)
+  const terminal = sample.filter(run => run.status === 'succeeded' || run.status === 'failed' || run.status === 'interrupted')
+  const succeeded = terminal.filter(run => run.status === 'succeeded').length
+  let consecutiveFailures = 0
+  for (const run of terminal) {
+    if (run.status === 'failed' || run.status === 'interrupted') consecutiveFailures += 1
+    else break
+  }
+  const durations = sample
+    .filter(run => run.claimedAt && run.finishedAt)
+    .map(run => Math.max(0, Date.parse(run.finishedAt!) - Date.parse(run.claimedAt!)))
+    .filter(ms => Number.isFinite(ms))
+  const avgExecutionMs = durations.length > 0
+    ? Math.round(durations.reduce((sum, ms) => sum + ms, 0) / durations.length)
+    : null
+  return {
+    sampleCount: sample.length,
+    terminalCount: terminal.length,
+    successRate: terminal.length > 0 ? Math.round((succeeded / terminal.length) * 100) : null,
+    avgExecutionMs,
+    consecutiveFailures,
+  }
+}
+
+export function boardOverview(engine: TaskEngine, sessionId: string, timeZone: string, now = new Date(), summaryOnly = false) {
   const runs = engine.repository.listRunsByOwner(sessionId)
+  const hasActiveRuns = runs.some(run => engine.runService.isLiveRun(run, now))
+  const attention = boardAttention(engine, sessionId, 1, undefined, runs).total
+  const running = runs.filter(run => run.status === 'running').length
+  const queued = runs.filter(run => run.status === 'queued' && !engine.runService.isQueueExpired(run, now)).length
+  if (summaryOnly) {
+    return {
+      counts: { running, queued, attention },
+      timeZone,
+      hasActiveRuns,
+      boardRefreshSeconds: engine.config.boardRefreshSeconds.get(),
+    }
+  }
+  const today = calendar(timeZone, now)
   const tasks = engine.repository.listTasksByOwner(sessionId)
   const counts = {
-    running: runs.filter(run => run.status === 'running').length,
-    queued: runs.filter(run => run.status === 'queued' && !engine.runService.isQueueExpired(run, now)).length,
-    attention: boardAttention(engine, sessionId, 1, undefined, runs).total,
+    running,
+    queued,
+    attention,
     succeeded: runs.filter(run => run.status === 'succeeded' && today(run.finishedAt)).length,
     failed: runs.filter(run => run.status === 'failed' && today(run.finishedAt)).length,
     enabledTasks: tasks.filter(task => task.status === 'active').length,
     schedules: tasks.filter(task => task.scheduleRef && task.scheduleRef.state !== 'unlinked').length,
   }
-  return { counts, timeZone, hasActiveRuns: runs.some(run => engine.runService.isLiveRun(run, now)), boardRefreshSeconds: engine.config.boardRefreshSeconds.get() }
+  return { counts, timeZone, hasActiveRuns, boardRefreshSeconds: engine.config.boardRefreshSeconds.get() }
 }
 
 export function boardRuns(engine: TaskEngine, sessionId: string, params: URLSearchParams, limit: number, now = new Date()) {

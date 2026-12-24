@@ -128,12 +128,25 @@ export function invalidProtection(ref: ScheduleRef | undefined): boolean {
 
 export const MAX_RETIRED_SCHEDULE_IDS = 500;
 
+export const taskInputSpecSchema = z.object({
+  key: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/),
+  label: z.string().trim().min(1).max(40),
+  description: z.string().trim().max(120).optional(),
+  defaultValue: z.string().max(500).optional(),
+  required: z.boolean(),
+});
+export type TaskInputSpec = z.infer<typeof taskInputSpecSchema>;
+
+export const runtimeInputsSchema = z.record(z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/), z.string().max(1000));
+export type RuntimeInputs = z.infer<typeof runtimeInputsSchema>;
+
 export const taskRecordSchema = z.object({
   taskId: idSchema,
   title: z.string().min(2).max(80),
   description: z.string().max(2000).optional(),
   favorite: z.boolean().optional(),
   tags: z.array(z.string().min(1).max(20)).max(10).optional(),
+  inputs: z.array(taskInputSpecSchema).max(5).optional(),
   boardCreation: z.object({
     requestId: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/),
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -242,6 +255,7 @@ export const runRecordSchema = z.object({
   summary: z.string().max(20000).optional(),
   error: stepErrorSchema.optional(),
   artifacts: runArtifactsSchema.optional(),
+  runtimeInputs: runtimeInputsSchema.optional(),
   attentionAcknowledged: z.object({
     reason: z.enum(['failed', 'interrupted']),
     acknowledgedAt: timestampSchema,
@@ -404,6 +418,7 @@ export const boardRunRequestSchema = z.object({
   taskId: idSchema,
   expectedRevision: z.number().int().positive(),
   runId: idSchema.optional(),
+  runtimeInputs: runtimeInputsSchema.optional(),
   dispatchStatus: z.enum(['pending', 'sending', 'accepted', 'rejected', 'unknown', 'unavailable']),
   dispatchAttempts: z.array(z.string().regex(/^[A-Za-z0-9_-]{8,100}$/)).max(20),
   hostMessageId: z.string().min(1).max(256).optional(),

@@ -1,3 +1,4 @@
+import { type RunRecord } from '../domain/records.js';
 import type { TaskEngine } from './engine.js';
 export declare function createBoardTask(engine: TaskEngine, sessionId: string, body: unknown): Promise<{
     taskId: string;
@@ -20,6 +21,13 @@ export declare function createBoardTask(engine: TaskEngine, sessionId: string, b
     description?: string | undefined;
     favorite?: boolean | undefined;
     tags?: string[] | undefined;
+    inputs?: {
+        key: string;
+        label: string;
+        required: boolean;
+        description?: string | undefined;
+        defaultValue?: string | undefined;
+    }[] | undefined;
     boardCreation?: {
         requestId: string;
         fingerprint: string;
@@ -39,6 +47,33 @@ export declare function createBoardTask(engine: TaskEngine, sessionId: string, b
         timeZone?: string | undefined;
     } | undefined;
     retiredScheduleIds?: string[] | undefined;
+}>;
+export declare function importBoardTasks(engine: TaskEngine, sessionId: string, body: unknown): Promise<{
+    items: ({
+        index: number;
+        title: string;
+        success: boolean;
+        error: {
+            code: string;
+            message: string;
+        };
+        taskId?: undefined;
+        revision?: undefined;
+    } | {
+        index: number;
+        title: string;
+        success: boolean;
+        taskId: string;
+        revision: number;
+        error?: undefined;
+    } | {
+        index: number;
+        title: string;
+        success: boolean;
+        error: import("../errors.js").TaskErrorPayload;
+        taskId?: undefined;
+        revision?: undefined;
+    })[];
 }>;
 export declare function editBoardTask(engine: TaskEngine, sessionId: string, taskId: string, action: 'update-task' | 'copy-task' | 'set-tags' | 'set-favorite', body: Record<string, unknown>): Promise<{
     taskId: string;
@@ -61,6 +96,13 @@ export declare function editBoardTask(engine: TaskEngine, sessionId: string, tas
     description?: string | undefined;
     favorite?: boolean | undefined;
     tags?: string[] | undefined;
+    inputs?: {
+        key: string;
+        label: string;
+        required: boolean;
+        description?: string | undefined;
+        defaultValue?: string | undefined;
+    }[] | undefined;
     boardCreation?: {
         requestId: string;
         fingerprint: string;
@@ -137,7 +179,23 @@ export declare function configureBoardSchedule(engine: TaskEngine, sessionId: st
     revision: number;
     scheduleId: string | null;
 }>;
-export declare function boardOverview(engine: TaskEngine, sessionId: string, timeZone: string, now?: Date): {
+export declare function computeTaskHealth(runs: readonly RunRecord[]): {
+    sampleCount: number;
+    terminalCount: number;
+    successRate: number | null;
+    avgExecutionMs: number | null;
+    consecutiveFailures: number;
+};
+export declare function boardOverview(engine: TaskEngine, sessionId: string, timeZone: string, now?: Date, summaryOnly?: boolean): {
+    counts: {
+        running: number;
+        queued: number;
+        attention: number;
+    };
+    timeZone: string;
+    hasActiveRuns: boolean;
+    boardRefreshSeconds: number;
+} | {
     counts: {
         running: number;
         queued: number;
@@ -230,6 +288,7 @@ export declare function boardAttention(engine: TaskEngine, sessionId: string, li
         label: string;
         ref: string;
     }[] | undefined;
+    runtimeInputs?: Record<string, string> | undefined;
     attentionAcknowledged?: {
         reason: "failed" | "interrupted";
         acknowledgedAt: string;

@@ -18,8 +18,9 @@ import { inspectOccurrences, identity, original, validPrune } from '../storage/o
 import { createHash, randomBytes } from 'node:crypto';
 
 import { TaskEngineError } from '../errors.js';
-import type { LivenessDecision, RunRecord, RunStepRecord, TaskRecord, StepError, FailureCategory, RetryPolicy, RunArtifact } from '../domain/records.js';
+import type { LivenessDecision, RunRecord, RunStepRecord, TaskRecord, StepError, FailureCategory, RetryPolicy, RunArtifact, RuntimeInputs } from '../domain/records.js';
 import { invalidProtection, FINISH_STATUSES, DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
+import { resolveRuntimeInputs } from './task-service.js';
 import {
   ACTIVE_RUN_STATUSES,
   RESUMABLE_RUN_STATUSES,
@@ -63,6 +64,7 @@ export interface StartRunInput {
   idempotencyKey?: string;
   manualRunId?: string;
   defer?: boolean;
+  runtimeInputs?: RuntimeInputs;
   board?: { requestId: string; expectedRevision: number };
   source?: string;
 }
@@ -291,6 +293,11 @@ export class RunService {
 
       const deferred = input.board !== undefined || input.defer === true;
       this.assertConcurrency(currentTask.taskId, input.sessionId, deferred);
+      const runtimeInputs = resolveRuntimeInputs(
+        currentTask.inputs,
+        input.runtimeInputs,
+        triggerType === 'schedule' ? 'schedule' : 'manual',
+      );
 
       const at = this.nowIso();
       const lease = this.leaseFrom(at);
@@ -318,6 +325,7 @@ export class RunService {
         startedAt: at,
         claimedAt: deferred ? undefined : at,
         ...(deferred ? {} : this.claimIdentity(input.sessionId, currentTask.taskId, runId)),
+        ...(runtimeInputs ? { runtimeInputs } : {}),
         boardRequestId: input.board?.requestId,
         updatedAt: at,
         templateSnapshot: {

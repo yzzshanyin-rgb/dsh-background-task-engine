@@ -1,4 +1,4 @@
-import type { LivenessDecision, RunRecord, RunStepRecord, StepError, FailureCategory, RunArtifact } from '../domain/records.js';
+import type { LivenessDecision, RunRecord, RunStepRecord, StepError, FailureCategory, RunArtifact, RuntimeInputs } from '../domain/records.js';
 import { FINISH_STATUSES, runIndexKey } from '../domain/records.js';
 import { orderedSteps, runTransitionProblem } from '../domain/state.js';
 import { KeyedMutex } from '../utils/mutex.js';
@@ -18,6 +18,7 @@ export interface StartRunInput {
     idempotencyKey?: string;
     manualRunId?: string;
     defer?: boolean;
+    runtimeInputs?: RuntimeInputs;
     board?: {
         requestId: string;
         expectedRevision: number;
@@ -224,6 +225,7 @@ export declare class RunService {
             label: string;
             ref: string;
         }[] | undefined;
+        runtimeInputs?: Record<string, string> | undefined;
         attentionAcknowledged?: {
             reason: "failed" | "interrupted";
             acknowledgedAt: string;

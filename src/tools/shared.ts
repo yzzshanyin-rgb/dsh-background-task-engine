@@ -13,7 +13,7 @@ import type { ContentBlock, ToolDefinitionLike, ToolRunContextLike } from '../ho
 import { sessionIdOf } from '../host.js'
 import type { TaskEngine } from '../services/engine.js'
 import { TaskEngineError, TASK_ERROR_CODES, toErrorPayload } from '../errors.js'
-import { RUN_STATUSES, type RunStepRecord, type StepDefinition } from '../domain/records.js'
+import { RUN_STATUSES, type RunStepRecord, type StepDefinition, type TaskInputSpec, type RuntimeInputs } from '../domain/records.js'
 import { elapsedLabel } from '../utils/time.js'
 
 /**
@@ -95,6 +95,7 @@ export function statusText(status: string): string {
 export const TASK_FIELDS: Record<string, JsonSchemaNode> = {
   tags: { type: 'array', items: { type: 'string' } },
   favorite: { type: 'boolean' },
+  inputs: { type: 'array', items: { type: 'object', additionalProperties: true } },
   taskId: { type: 'string' },
   title: { type: 'string' },
   description: { type: 'string' },
@@ -131,6 +132,7 @@ export const RUN_FIELDS: Record<string, JsonSchemaNode> = {
   currentStepId: { type: 'string' },
   steps: STEPS_ARRAY_SCHEMA,
   summary: { type: 'string' },
+  runtimeInputs: { type: 'object', additionalProperties: true },
   errorSummary: { type: 'string' },
   resumesRunId: { type: 'string' },
   executionToken: { type: 'string' },
@@ -145,6 +147,7 @@ export const RUN_FIELDS: Record<string, JsonSchemaNode> = {
 export interface TaskLike {
   tags?: string[]
   favorite?: boolean
+  inputs?: TaskInputSpec[]
   taskId: string
   title: string
   description?: string
@@ -178,6 +181,7 @@ export interface RunLike {
   startedAt: string
   finishedAt?: string
   summary?: string
+  runtimeInputs?: RuntimeInputs
   error?: { code: string; message: string }
   resumesRunId?: string
   executionToken?: string
@@ -225,6 +229,7 @@ export function taskView(task: TaskLike): Record<string, unknown> {
     updatedAt: task.updatedAt,
   }
   if (task.description) view.description = task.description
+  if (task.inputs?.length) view.inputs = task.inputs
   if (task.scheduleRef) {
     view.schedule = {
       scheduleId: task.scheduleRef.scheduleId,
@@ -271,6 +276,7 @@ export function runView(run: RunLike, steps: RunStepRecord[], includeToken = fal
   if (run.scheduleId) view.scheduleId = run.scheduleId
   if (run.occurrenceKey) view.occurrenceKey = run.occurrenceKey
   if (run.currentStepId) view.currentStepId = run.currentStepId
+  if (run.runtimeInputs && Object.keys(run.runtimeInputs).length > 0) view.runtimeInputs = run.runtimeInputs
   if (run.summary) view.summary = run.summary
   if (run.error) view.errorSummary = `${run.error.code}: ${run.error.message}`
   if (run.resumesRunId) view.resumesRunId = run.resumesRunId

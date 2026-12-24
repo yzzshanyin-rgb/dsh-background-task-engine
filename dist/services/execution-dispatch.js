@@ -1,6 +1,7 @@
 import { TaskEngineError } from '../errors.js';
 import { boardExecutionPrompt } from '../prompt/guidance.js';
 import { KeyedMutex } from '../utils/mutex.js';
+import { canonicalRuntimeInputs, resolveRuntimeInputs } from './task-service.js';
 export class ExecutionDispatchService {
     repo;
     runs;
@@ -27,7 +28,7 @@ export class ExecutionDispatchService {
                 : !enabled ? '自动投递已关闭，请复制指令。' : undefined,
         };
     }
-    async start(sessionId, taskId, expectedRevision, requestId) {
+    async start(sessionId, taskId, expectedRevision, requestId, runtimeInputs) {
         return this.requests.runExclusive(sessionId, async () => {
             const task = this.repo.requireOwnedTask(taskId, sessionId);
             const usedDispatchId = this.repo.findBoardDispatchAttempt(sessionId, requestId);
@@ -37,6 +38,12 @@ export class ExecutionDispatchService {
             let row = this.repo.getBoardRunRequest(sessionId, requestId);
             if (row && (row.taskId !== taskId || row.expectedRevision !== expectedRevision)) {
                 throw new TaskEngineError('TASK_REQUEST_CONFLICT', '此请求 ID 已用于其他执行参数，请重新发起。');
+            }
+            const resolvedInputs = runtimeInputs !== undefined || task.inputs?.length
+                ? resolveRuntimeInputs(task.inputs, runtimeInputs, 'manual')
+                : undefined;
+            if (row && canonicalRuntimeInputs(row.runtimeInputs) !== canonicalRuntimeInputs(resolvedInputs)) {
+                throw new TaskEngineError('TASK_REQUEST_CONFLICT', '此请求 ID 已用于不同的运行参数，请重新发起。');
             }
             let run;
             let deduplicated = row?.runId !== undefined;
@@ -49,10 +56,15 @@ export class ExecutionDispatchService {
                         throw new TaskEngineError('TASK_REVISION_CONFLICT', '请刷新任务版本后重新执行。');
                     const at = this.now();
                     row = { ownerSessionId: sessionId, requestId, taskId, expectedRevision,
+                        ...(resolvedInputs ? { runtimeInputs: resolvedInputs } : {}),
                         dispatchStatus: 'pending', dispatchAttempts: [], createdAt: at, updatedAt: at };
                     await this.repo.saveBoardRunRequest(row);
                 }
-                const started = await this.runs.start({ sessionId, taskId, board: { requestId, expectedRevision }, source: 'board' });
+                const started = await this.runs.start({
+                    sessionId, taskId,
+                    ...(resolvedInputs ? { runtimeInputs: resolvedInputs } : {}),
+                    board: { requestId, expectedRevision }, source: 'board',
+                });
                 run = started.run;
                 deduplicated = started.deduplicated;
                 row = { ...row, runId: run.runId, updatedAt: this.now() };
@@ -97,7 +109,7 @@ export class ExecutionDispatchService {
             awaitingAgent,
             canRetry: awaitingAgent && !!row && this.canRetry(row) && this.capabilities().autoDispatchAvailable
                 && this.canContinue(run),
-            manualPrompt: awaitingAgent ? boardExecutionPrompt(run.taskId, run.runId) : null,
+            manualPrompt: awaitingAgent ? boardExecutionPrompt(run.taskId, run.runId, run.runtimeInputs) : null,
         };
     }
     canContinue(run) {
@@ -124,7 +136,7 @@ export class ExecutionDispatchService {
             dispatchAttempts: [...row.dispatchAttempts, requestId], updatedAt: this.now() };
         await this.repo.saveBoardRunRequest(sending);
         const input = { ownerSessionId: row.ownerSessionId, taskId: row.taskId, runId, requestId,
-            message: boardExecutionPrompt(row.taskId, runId) };
+            message: boardExecutionPrompt(row.taskId, runId, row.runtimeInputs) };
         let result = { status: 'unknown' };
         let timer;
         try {

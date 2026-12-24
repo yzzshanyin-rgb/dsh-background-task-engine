@@ -9,7 +9,7 @@
 import type { ZodTypeAny } from 'zod';
 import type { ContentBlock, ToolDefinitionLike } from '../host.js';
 import type { TaskEngine } from '../services/engine.js';
-import { type RunStepRecord, type StepDefinition } from '../domain/records.js';
+import { type RunStepRecord, type StepDefinition, type TaskInputSpec, type RuntimeInputs } from '../domain/records.js';
 /**
  * The JSON Schema subset accepted by `assertSupportedJsonSchema`. Keys outside
  * this set (minLength, pattern, maximum, format) throw at registration, so all
@@ -40,6 +40,7 @@ export declare const RUN_FIELDS: Record<string, JsonSchemaNode>;
 export interface TaskLike {
     tags?: string[];
     favorite?: boolean;
+    inputs?: TaskInputSpec[];
     taskId: string;
     title: string;
     description?: string;
@@ -76,6 +77,7 @@ export interface RunLike {
     startedAt: string;
     finishedAt?: string;
     summary?: string;
+    runtimeInputs?: RuntimeInputs;
     error?: {
         code: string;
         message: string;

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { EngineConfig } from '../config.js';
-import { type RunRecord, type ScheduleRef, type ScheduleTest, type TaskRecord, type TaskStatus } from '../domain/records.js';
+import { type RunRecord, type RuntimeInputs, type ScheduleRef, type ScheduleTest, type TaskInputSpec, type TaskRecord, type TaskStatus } from '../domain/records.js';
 import { KeyedMutex } from '../utils/mutex.js';
 import type { Repository } from '../storage/repository.js';
 import type { AuditTrail } from './audit.js';
@@ -29,6 +29,7 @@ export interface CreateTaskInput {
     requestId?: string;
     favorite?: boolean;
     tags?: string[];
+    inputs?: TaskInputSpec[];
 }
 export interface UpdateTaskInput {
     sessionId: string;
@@ -40,6 +41,7 @@ export interface UpdateTaskInput {
     status?: 'active' | 'paused';
     tags?: string[];
     favorite?: boolean;
+    inputs?: TaskInputSpec[];
     expectedStatus?: TaskStatus;
     source?: 'board';
 }
@@ -65,6 +67,7 @@ export interface TaskSummaryRow {
     description?: string;
     favorite: boolean;
     tags: string[];
+    inputs?: TaskInputSpec[];
     createdAt: string;
     updatedAt: string;
     schedule: {
@@ -85,6 +88,12 @@ export interface TaskSummaryRow {
     };
 }
 export declare function normalizeTaskTags(input: string[]): string[];
+export declare const MAX_RUNTIME_INPUTS = 5;
+export declare const MAX_RUNTIME_INPUTS_BYTES = 6144;
+export declare function normalizeTaskInputs(input: unknown[]): TaskInputSpec[];
+export declare function missingScheduleInputDefaults(specs: readonly TaskInputSpec[] | undefined): string[];
+export declare function canonicalRuntimeInputs(inputs: RuntimeInputs | undefined): string;
+export declare function resolveRuntimeInputs(specs: readonly TaskInputSpec[] | undefined, provided: Record<string, string> | undefined, mode?: 'manual' | 'schedule'): RuntimeInputs | undefined;
 export declare class TaskService {
     private readonly repo;
     private readonly config;
@@ -160,6 +169,7 @@ export declare class TaskService {
                 label: string;
                 ref: string;
             }[] | undefined;
+            runtimeInputs?: Record<string, string> | undefined;
             attentionAcknowledged?: {
                 reason: "failed" | "interrupted";
                 acknowledgedAt: string;
@@ -363,6 +373,7 @@ export declare class TaskService {
                 label: string;
                 ref: string;
             }[] | undefined;
+            runtimeInputs?: Record<string, string> | undefined;
             attentionAcknowledged?: {
                 reason: "failed" | "interrupted";
                 acknowledgedAt: string;
@@ -452,6 +463,7 @@ export declare class TaskService {
                     label: string;
                     ref: string;
                 }[] | undefined;
+                runtimeInputs?: Record<string, string> | undefined;
                 attentionAcknowledged?: {
                     reason: "failed" | "interrupted";
                     acknowledgedAt: string;
@@ -548,6 +560,7 @@ export declare class TaskService {
                     label: string;
                     ref: string;
                 }[] | undefined;
+                runtimeInputs?: Record<string, string> | undefined;
                 attentionAcknowledged?: {
                     reason: "failed" | "interrupted";
                     acknowledgedAt: string;

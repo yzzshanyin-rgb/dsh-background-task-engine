@@ -8,7 +8,7 @@ import type { ContentBlock, ToolDefinitionLike } from '../host.js'
 import type { TaskEngine } from '../services/engine.js'
 import { taskStepInputSchema, type StepInput } from '../services/task-service.js'
 import { buildTool, out, renderGeneric, statusText, taskView, TASK_FIELDS, STEPS_ARRAY_SCHEMA, type JsonSchemaNode , isFailure } from './shared.js'
-import { TASK_STATUSES, type TaskRecord } from '../domain/records.js'
+import { TASK_STATUSES, taskInputSpecSchema, type TaskInputSpec, type TaskRecord } from '../domain/records.js'
 import { oneLine } from '../utils/text.js'
 import { shortId } from '../utils/id.js'
 
@@ -20,10 +20,27 @@ const stepInput = taskStepInputSchema
 const organizationFields: Record<string, JsonSchemaNode> = {
   tags: { type: 'array', items: { type: 'string' }, description: '最多 10 个标签，每个最多 20 字。更新时替换全部，空数组清空。' },
   favorite: { type: 'boolean', description: '是否收藏任务。' },
+  inputs: {
+    type: 'array',
+    description: '可选：单次运行参数定义（最多 5 个）。步骤中可用 {{key}} 引用，仅作不可信用户数据。',
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        key: { type: 'string', description: '参数键名（字母/数字/下划线，首字符非数字）。' },
+        label: { type: 'string', description: '参数展示名，1–40 字符。' },
+        description: { type: 'string', description: '填写提示，最多 120 字符。' },
+        defaultValue: { type: 'string', description: '默认值，最多 500 字符。定时任务必填参数须提供默认值。' },
+        required: { type: 'boolean', description: '是否必填。' },
+      },
+      required: ['key', 'label', 'required'],
+    },
+  },
 }
 const organizationArgs = {
   tags: z.array(z.string().max(160)).max(50).optional(),
   favorite: z.boolean().optional(),
+  inputs: z.array(taskInputSpecSchema).max(5).optional(),
 }
 
 const STEP_INPUT_SCHEMA: JsonSchemaNode = {
@@ -114,6 +131,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
           steps: args.steps as StepInput[] | undefined,
           tags: args.tags as string[] | undefined,
           favorite: args.favorite as boolean | undefined,
+          inputs: args.inputs as TaskInputSpec[] | undefined,
           requestId: args.requestId as string | undefined,
           copyFromTaskId: args.copyFromTaskId as string | undefined,
         })
@@ -335,6 +353,7 @@ export function createTaskTools(engine: () => TaskEngine): ToolDefinitionLike[] 
           expectedRevision: Number(args.expectedRevision),
           tags: args.tags as string[] | undefined,
           favorite: args.favorite as boolean | undefined,
+          inputs: args.inputs as TaskInputSpec[] | undefined,
           title: args.title as string | undefined,
           description: args.description as string | undefined,
           steps: args.steps as StepInput[] | undefined,

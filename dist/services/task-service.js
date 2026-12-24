@@ -9,7 +9,7 @@ import { compareTimes, parseInstant, sameCanonicalOccurrence } from '../utils/oc
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { sanitizeMessage, TaskEngineError } from '../errors.js';
-import { SCHEMA_VERSION, RETRY_POLICIES, DEFAULT_RETRY_POLICY, } from '../domain/records.js';
+import { SCHEMA_VERSION, RETRY_POLICIES, DEFAULT_RETRY_POLICY, taskInputSpecSchema, } from '../domain/records.js';
 import { newStepId, newTaskId } from '../utils/id.js';
 import { nowIso } from '../utils/time.js';
 import { truncateText } from '../utils/text.js';
@@ -39,6 +39,84 @@ export function normalizeTaskTags(input) {
     if (tags.size > 10)
         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '每个任务最多 10 个标签。');
     return [...tags.values()];
+}
+export const MAX_RUNTIME_INPUTS = 5;
+export const MAX_RUNTIME_INPUTS_BYTES = 6144;
+export function normalizeTaskInputs(input) {
+    if (!Array.isArray(input))
+        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', 'inputs 必须是数组。');
+    if (input.length > MAX_RUNTIME_INPUTS) {
+        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `运行参数最多 ${MAX_RUNTIME_INPUTS} 个。`);
+    }
+    const seen = new Set();
+    const result = [];
+    for (const [index, raw] of input.entries()) {
+        const parsed = taskInputSpecSchema.safeParse(raw);
+        if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `第 ${index + 1} 个运行参数无效：${issue?.path.join('.') || 'input'} ${issue?.message ?? ''}`.trim());
+        }
+        if (seen.has(parsed.data.key)) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `运行参数名重复：${parsed.data.key}`);
+        }
+        seen.add(parsed.data.key);
+        const spec = {
+            key: parsed.data.key,
+            label: parsed.data.label,
+            required: parsed.data.required,
+            ...(parsed.data.description ? { description: parsed.data.description } : {}),
+            ...(parsed.data.defaultValue !== undefined && parsed.data.defaultValue !== '' ? { defaultValue: parsed.data.defaultValue } : {}),
+        };
+        result.push(spec);
+    }
+    return result;
+}
+export function missingScheduleInputDefaults(specs) {
+    if (!specs?.length)
+        return [];
+    return specs
+        .filter(spec => spec.required && (spec.defaultValue === undefined || spec.defaultValue.trim() === ''))
+        .map(spec => spec.key);
+}
+export function canonicalRuntimeInputs(inputs) {
+    if (!inputs)
+        return '';
+    const entries = Object.entries(inputs).sort(([a], [b]) => a.localeCompare(b));
+    return entries.length ? JSON.stringify(Object.fromEntries(entries)) : '';
+}
+export function resolveRuntimeInputs(specs, provided, mode = 'manual') {
+    const list = specs ?? [];
+    const allowed = new Set(list.map(spec => spec.key));
+    const source = mode === 'schedule' ? {} : (provided ?? {});
+    for (const key of Object.keys(source)) {
+        if (!allowed.has(key)) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `未知的运行参数：${key}`);
+        }
+    }
+    if (list.length === 0)
+        return undefined;
+    const resolved = {};
+    for (const spec of list) {
+        const raw = Object.hasOwn(source, spec.key) ? source[spec.key] : spec.defaultValue;
+        if (raw !== undefined && typeof raw !== 'string') {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `运行参数 ${spec.key} 必须是文本。`);
+        }
+        if (raw !== undefined && raw.length > 1000) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `运行参数 ${spec.key} 最多 1000 个字符。`);
+        }
+        const trimmed = raw?.trim() ?? '';
+        if (spec.required && !trimmed) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `缺少必填运行参数：${spec.label}（${spec.key}）`);
+        }
+        if (raw !== undefined && raw !== '')
+            resolved[spec.key] = raw;
+    }
+    if (Object.keys(resolved).length === 0)
+        return undefined;
+    if (Buffer.byteLength(JSON.stringify(resolved), 'utf8') > MAX_RUNTIME_INPUTS_BYTES) {
+        throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '运行参数总大小超过 6KB 限制。');
+    }
+    return resolved;
 }
 // Never evict a known but unpersisted receipt. Reserve room before host RPCs.
 const MAX_PENDING_RECEIPTS = 256;
@@ -114,12 +192,14 @@ export class TaskService {
     async createTask(input) {
         const owner = input.sessionId;
         const tags = input.tags === undefined ? undefined : normalizeTaskTags(input.tags);
+        const inputs = input.inputs === undefined ? undefined : normalizeTaskInputs(input.inputs);
         const request = input.requestId ? {
             requestId: input.requestId,
             fingerprint: createHash('sha256').update(JSON.stringify([
                 input.title, input.description, input.steps, input.copyFromTaskId, tags,
                 // Preserve existing creation fingerprints for the default (unstarred) case.
                 ...(input.favorite ? [true] : []),
+                ...(inputs?.length ? ['inputs', inputs] : []),
             ])).digest('hex'),
         } : undefined;
         if (request) {
@@ -161,6 +241,7 @@ export class TaskService {
             updatedAt: stamp,
             schemaVersion: SCHEMA_VERSION,
             tags: tags ?? source?.tags,
+            ...(inputs?.length ? { inputs } : source?.inputs?.length ? { inputs: source.inputs } : {}),
             ...(input.favorite ? { favorite: true } : {}),
             boardCreation: request,
         };
@@ -318,6 +399,7 @@ export class TaskService {
             description: task.description,
             favorite: task.favorite ?? false,
             tags: task.tags ?? [],
+            ...(task.inputs?.length ? { inputs: task.inputs } : {}),
             createdAt: task.createdAt,
             updatedAt: task.updatedAt,
             schedule: task.scheduleRef
@@ -357,11 +439,21 @@ export class TaskService {
         if (input.steps)
             steps = this.normaliseSteps(input.steps, task.steps, false, input.source === 'board');
         const tags = input.tags === undefined ? undefined : normalizeTaskTags(input.tags);
+        const inputs = input.inputs === undefined ? undefined : normalizeTaskInputs(input.inputs);
         const title = input.title?.trim();
         if (title !== undefined && (title.length < 2 || title.length > 80)) {
             throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '任务标题长度必须为 2–80 个字符');
         }
         const description = input.description !== undefined ? truncateText(input.description.trim(), 2000) : undefined;
+        const effectiveInputs = inputs !== undefined ? inputs : task.inputs;
+        const effectiveStatus = input.status ?? task.status;
+        const effectiveScheduleState = task.scheduleRef?.state;
+        if (effectiveStatus === 'active' && effectiveScheduleState === 'active') {
+            const missingDefaults = missingScheduleInputDefaults(effectiveInputs);
+            if (missingDefaults.length > 0 && (inputs !== undefined || input.status === 'active')) {
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `任务已关联启用的定时规则，以下必填运行参数需要默认值：${missingDefaults.join(', ')}`);
+            }
+        }
         const ref = task.scheduleRef;
         const status = input.status;
         const changeSchedule = status !== undefined && status !== task.status
@@ -384,6 +476,12 @@ export class TaskService {
                 next.steps = steps;
             if (tags !== undefined)
                 next.tags = tags;
+            if (inputs !== undefined) {
+                if (inputs.length > 0)
+                    next.inputs = inputs;
+                else
+                    delete next.inputs;
+            }
             if (input.favorite !== undefined)
                 next.favorite = input.favorite;
             if (status)
@@ -493,6 +591,10 @@ export class TaskService {
         if (task.scheduleRef) {
             throw new TaskEngineError('TASK_SCHEDULE_FAILED', `任务已有定时规则 ${task.scheduleRef.scheduleId}；请使用 action="update" 修改或 action="delete" 后重建`);
         }
+        const missingDefaults = missingScheduleInputDefaults(task.inputs);
+        if (missingDefaults.length > 0) {
+            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `定时任务无法交互填写参数，请先为必填参数设置默认值：${missingDefaults.join(', ')}`);
+        }
         const hasUnsettledCreate = this.repo.listScheduleOps(task.taskId)
             .some((op) => op.action === 'create' && op.status !== 'succeeded' && (op.reconciledAt === undefined || op.status === 'failed_needs_user'));
         if (hasUnsettledCreate && await this.schedules.hasTaskHint(task.taskId, task.ownerSessionId)) {
@@ -592,6 +694,12 @@ export class TaskService {
         const ref = task.scheduleRef;
         if (!ref)
             throw new TaskEngineError('TASK_SCHEDULE_FAILED', '任务尚未关联定时规则');
+        if (input.active) {
+            const missingDefaults = missingScheduleInputDefaults(task.inputs);
+            if (missingDefaults.length > 0) {
+                throw new TaskEngineError('TASK_INVALID_ARGUMENTS', `启用定时前，请先为必填运行参数设置默认值：${missingDefaults.join(', ')}`);
+            }
+        }
         const targetState = input.active ? 'active' : 'paused';
         if (ref.state === targetState) {
             const live = await this.schedules.view(ref.scheduleId);

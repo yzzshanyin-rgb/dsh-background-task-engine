@@ -55,6 +55,7 @@ export function statusText(status) {
 export const TASK_FIELDS = {
     tags: { type: 'array', items: { type: 'string' } },
     favorite: { type: 'boolean' },
+    inputs: { type: 'array', items: { type: 'object', additionalProperties: true } },
     taskId: { type: 'string' },
     title: { type: 'string' },
     description: { type: 'string' },
@@ -90,6 +91,7 @@ export const RUN_FIELDS = {
     currentStepId: { type: 'string' },
     steps: STEPS_ARRAY_SCHEMA,
     summary: { type: 'string' },
+    runtimeInputs: { type: 'object', additionalProperties: true },
     errorSummary: { type: 'string' },
     resumesRunId: { type: 'string' },
     executionToken: { type: 'string' },
@@ -143,6 +145,8 @@ export function taskView(task) {
     };
     if (task.description)
         view.description = task.description;
+    if (task.inputs?.length)
+        view.inputs = task.inputs;
     if (task.scheduleRef) {
         view.schedule = {
             scheduleId: task.scheduleRef.scheduleId,
@@ -190,6 +194,8 @@ export function runView(run, steps, includeToken = false) {
         view.occurrenceKey = run.occurrenceKey;
     if (run.currentStepId)
         view.currentStepId = run.currentStepId;
+    if (run.runtimeInputs && Object.keys(run.runtimeInputs).length > 0)
+        view.runtimeInputs = run.runtimeInputs;
     if (run.summary)
         view.summary = run.summary;
     if (run.error)

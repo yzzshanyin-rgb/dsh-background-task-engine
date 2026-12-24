@@ -17,6 +17,7 @@ import { inspectOccurrences, identity, original, validPrune } from '../storage/o
 import { createHash, randomBytes } from 'node:crypto';
 import { TaskEngineError } from '../errors.js';
 import { invalidProtection, FINISH_STATUSES, DEFAULT_RETRY_POLICY, idempotencyKeyOf, runIndexKey, runArtifactsSchema, taskRecordSchema } from '../domain/records.js';
+import { resolveRuntimeInputs } from './task-service.js';
 import { ACTIVE_RUN_STATUSES, RESUMABLE_RUN_STATUSES, failedSteps, firstPendingStep, isTerminalRun, isClaimExpired, occupiesSlot, orderedSteps, requiredProgress, runHealth, runTimeoutBase, runTransitionProblem, startBlockers, stepTransitionProblem, inspectSnapshotSteps, } from '../domain/state.js';
 import { parseTriggerMessage } from '../prompt/guidance.js';
 import { newRunId } from '../utils/id.js';
@@ -169,6 +170,7 @@ export class RunService {
             }
             const deferred = input.board !== undefined || input.defer === true;
             this.assertConcurrency(currentTask.taskId, input.sessionId, deferred);
+            const runtimeInputs = resolveRuntimeInputs(currentTask.inputs, input.runtimeInputs, triggerType === 'schedule' ? 'schedule' : 'manual');
             const at = this.nowIso();
             const lease = this.leaseFrom(at);
             const runId = newRunId();
@@ -195,6 +197,7 @@ export class RunService {
                 startedAt: at,
                 claimedAt: deferred ? undefined : at,
                 ...(deferred ? {} : this.claimIdentity(input.sessionId, currentTask.taskId, runId)),
+                ...(runtimeInputs ? { runtimeInputs } : {}),
                 boardRequestId: input.board?.requestId,
                 updatedAt: at,
                 templateSnapshot: {

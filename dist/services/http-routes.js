@@ -19,8 +19,8 @@ import { isIP } from 'node:net';
 import { sanitizeMessage, TaskEngineError, toErrorPayload } from '../errors.js';
 import { HEALTH_LABELS, runHealth } from '../domain/state.js';
 import { describeNextRun } from './schedule-adapter.js';
-import { RUN_STATUSES, livenessDecisions } from '../domain/records.js';
-import { batchStatus, applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns, configureBoardSchedule, createBoardTask, editBoardTask, previewDraft } from './board-center.js';
+import { RUN_STATUSES, livenessDecisions, runtimeInputsSchema } from '../domain/records.js';
+import { batchStatus, applyBatch, boardAttention, boardDiagnostics, boardOverview, boardRuns, computeTaskHealth, configureBoardSchedule, createBoardTask, editBoardTask, importBoardTasks, previewDraft } from './board-center.js';
 export const ROUTE_PREFIX = '/dsh-background-task/api';
 const BOARD_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
 /** Limit bursts across all board routes without persisting client selectors. */
@@ -191,7 +191,8 @@ export function registerUiRoutes(ctx, engine, onRegistered) {
             await handler(req, res);
         };
         const routes = [
-            { path: `${ROUTE_PREFIX}/overview`, handler: centerRead(engine, (active, session, q) => boardOverview(active, session, q.get('timeZone') ?? 'UTC')) },
+            { path: `${ROUTE_PREFIX}/overview`, handler: centerRead(engine, (active, session, q) => boardOverview(active, session, q.get('timeZone') ?? 'UTC', new Date(), q.get('summary') === '1')) },
+            { path: `${ROUTE_PREFIX}/task-import`, handler: centerWrite(engine, session => admitWrite(session), (active, session, body) => importBoardTasks(active, session, body), 256 * 1024) },
             { path: `${ROUTE_PREFIX}/runs`, handler: centerRead(engine, (active, session, q) => boardRuns(active, session, q, clampLimit(q.get('limit'), 20, 50))) },
             { path: `${ROUTE_PREFIX}/diagnostics`, handler: centerRead(engine, (active, session) => boardDiagnostics(active, session), false) },
             { path: `${ROUTE_PREFIX}/task-edit`, handler: centerRead(engine, (active, session, q) => {
@@ -335,6 +336,7 @@ function tasksRoute(engine) {
                     description: row.description ?? null,
                     favorite: row.favorite,
                     tags: row.tags,
+                    ...(row.inputs?.length ? { inputs: row.inputs } : {}),
                     createdAt: row.createdAt,
                     status: row.status,
                     revision: row.revision,
@@ -380,10 +382,14 @@ function taskRoute(engine) {
             const taskId = requireParam(q.get('taskId'), 'taskId');
             const active = engine();
             await active.waitReady();
-            const detail = active.taskService.get(session, taskId, { includeRuns: true });
+            const detail = active.taskService.get(session, taskId, { includeRuns: false });
             const task = detail.task;
-            const runs = detail.recentRuns;
+            const runs = active.repository.listRunsByTask(taskId)
+                .filter((run) => run.taskOwnerSessionId === session)
+                .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.runId.localeCompare(a.runId))
+                .slice(0, 20);
             const now = new Date();
+            const taskHealth = computeTaskHealth(runs);
             const scheduleData = await active.taskService.boardSchedule(session, task);
             const success = active.taskService.latestBoardRuns(session, [{ taskId }]).get(taskId)?.latestSuccess;
             const test = scheduleData?.latestTest;
@@ -402,6 +408,7 @@ function taskRoute(engine) {
                     description: task.description ?? null,
                     favorite: task.favorite ?? false,
                     tags: task.tags ?? [],
+                    inputs: task.inputs ?? [],
                     status: task.status,
                     revision: task.revision,
                     createdAt: task.createdAt,
@@ -415,6 +422,7 @@ function taskRoute(engine) {
                     })),
                 },
                 schedule,
+                health: taskHealth,
                 latestSuccessfulRun: success ? {
                     runId: success.runId, finishedAt: success.finishedAt ?? null, summary: boardText(success.summary),
                     artifacts: success.artifacts ?? [],
@@ -599,7 +607,14 @@ function actionRoute(engine, admitWrite, admitPreview) {
                     if (expectedRevision === undefined || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
                         throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '缺少有效任务版本，请刷新后重试。');
                     }
-                    return active.executionDispatch.start(session, taskId, expectedRevision, requestId);
+                    let runtimeInputs;
+                    if (body.runtimeInputs !== undefined) {
+                        const parsed = runtimeInputsSchema.safeParse(body.runtimeInputs);
+                        if (!parsed.success)
+                            throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '运行参数格式无效。');
+                        runtimeInputs = parsed.data;
+                    }
+                    return active.executionDispatch.start(session, taskId, expectedRevision, requestId, runtimeInputs);
                 }
                 if (body.confirmed !== true)
                     throw new TaskEngineError('TASK_INVALID_ARGUMENTS', '请先确认继续投递。');
@@ -718,6 +733,9 @@ function summarizeRun(engine, run, now) {
         interruptionRepairPending: run.interruptionRepairPending === true,
         livenessReview: run.livenessReview ? { decision: run.livenessReview.decision, at: run.livenessReview.at } : null,
         summary: boardText(run.summary),
+        runtimeInputs: run.runtimeInputs
+            ? Object.fromEntries(Object.entries(run.runtimeInputs).map(([k, v]) => [k, sanitizeMessage(v, 1000)]))
+            : null,
         error: run.error ? { code: sanitizeMessage(run.error.code, 64), message: boardText(run.error.message) } : null,
         failureCategory: run.failureCategory ?? null,
         needsUserConfirmation: run.needsUserConfirmation ?? false,

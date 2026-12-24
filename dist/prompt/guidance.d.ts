@@ -29,4 +29,4 @@ export interface TriggerEnvelope {
  */
 export declare function parseTriggerMessage(text: string | undefined, taskIdHint?: string, scheduleIdHint?: string): TriggerEnvelope;
 /** An instruction for a human to submit in the same conversation. */
-export declare function boardExecutionPrompt(taskId: string, runId: string): string;
+export declare function boardExecutionPrompt(taskId: string, runId: string, runtimeInputs?: Record<string, string>): string;

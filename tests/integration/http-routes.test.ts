@@ -465,6 +465,7 @@ describe('board routes', () => {
       `${ROUTE_PREFIX}/task`,
       `${ROUTE_PREFIX}/task-create`,
       `${ROUTE_PREFIX}/task-edit`,
+      `${ROUTE_PREFIX}/task-import`,
       `${ROUTE_PREFIX}/tasks`,
     ])
     await engine.dispose()
@@ -1313,4 +1314,208 @@ it('returns an empty page when the tag query exceeds the write limit', async () 
     expect(await call(routes, '/tasks?session=' + SESSION_A + '&tag=' + 'x'.repeat(21)))
       .toMatchObject({ status: 200, body: { items: [] } })
   } finally { await engine.dispose() }
+})
+
+describe('P0+P1 task center APIs', () => {
+  const postJson = (routes: Parameters<typeof call>[0], path: string, body: unknown) =>
+    call(routes, path, { method: 'POST', body })
+
+  it('REQ-01 supports lightweight overview summary=1', async () => {
+    const { routes, engine, taskId } = await build()
+    try {
+      const summary = await call(routes, `/overview?session=${SESSION_A}&timeZone=UTC&summary=1`)
+      expect(summary.status).toBe(200)
+      expect(summary.body.counts).toMatchObject({ running: 1, queued: 0 })
+      expect(summary.body.hasActiveRuns).toBe(true)
+      expect(taskId).toBeTruthy()
+    } finally {
+      await engine.dispose()
+    }
+  })
+
+  it('REQ-02 validates runtimeInputs, preserves requestId conflict check, and blocks schedule without defaults', async () => {
+    const { routes, engine } = await build()
+    try {
+      const created = await postJson(routes, '/task-create', {
+        session: SESSION_A,
+        requestId: 'req_inputs_001',
+        title: '带参数巡检',
+        inputs: [
+          { key: 'target', label: '目标文件', required: true },
+          { key: 'note', label: '补充说明', required: false, defaultValue: '默认备注' },
+        ],
+        steps: [{ title: '检查', instruction: '检查 {{target}}，备注：{{note}}', required: true }],
+      })
+      expect(created.status).toBe(200)
+      const taskId = String(created.body.taskId)
+
+      const schedFail = await postJson(routes, '/action', {
+        session: SESSION_A,
+        taskId,
+        action: 'configure-schedule',
+        operation: 'create',
+        expectedRevision: 1,
+        timing: { kind: 'daily', hour: 9, minute: 0, timeZone: 'Asia/Shanghai' },
+      })
+      expect(schedFail.status).toBe(400)
+      expect((schedFail.body.error as Record<string, unknown>).code).toBe('TASK_INVALID_ARGUMENTS')
+
+      const missing = await postJson(routes, '/action', {
+        session: SESSION_A,
+        taskId,
+        action: 'start-run',
+        expectedRevision: 1,
+        requestId: 'req_run_missing_01',
+      })
+      expect(missing.status).toBe(400)
+      expect((missing.body.error as Record<string, unknown>).code).toBe('TASK_INVALID_ARGUMENTS')
+
+      const unknown = await postJson(routes, '/action', {
+        session: SESSION_A,
+        taskId,
+        action: 'start-run',
+        expectedRevision: 1,
+        requestId: 'req_run_unknown_01',
+        runtimeInputs: { target: 'a.ts', extra: 'x' },
+      })
+      expect(unknown.status).toBe(400)
+
+      const started = await postJson(routes, '/action', {
+        session: SESSION_A,
+        taskId,
+        action: 'start-run',
+        expectedRevision: 1,
+        requestId: 'req_run_ok_0001',
+        runtimeInputs: { target: 'README.md' },
+      })
+      expect(started.status).toBe(200)
+      const runId = String(started.body.runId)
+
+      const conflict = await postJson(routes, '/action', {
+        session: SESSION_A,
+        taskId,
+        action: 'start-run',
+        expectedRevision: 1,
+        requestId: 'req_run_ok_0001',
+        runtimeInputs: { target: 'CHANGELOG.md' },
+      })
+      expect((conflict.body.error as Record<string, unknown>).code).toBe('TASK_REQUEST_CONFLICT')
+
+      const runDetail = await call(routes, `/run?session=${SESSION_A}&runId=${runId}`)
+      expect(runDetail.status).toBe(200)
+      expect((runDetail.body.run as Record<string, unknown>).runtimeInputs).toEqual({
+        target: 'README.md',
+        note: '默认备注',
+      })
+      expect(String(((started.body.dispatch as Record<string, unknown>).manualPrompt) ?? '')).toContain('README.md')
+    } finally {
+      await engine.dispose()
+    }
+  })
+
+  it('REQ-03 imports valid templates with fresh stepIds and isolates invalid rows', async () => {
+    const { routes, engine } = await build()
+    try {
+      const res = await postJson(routes, '/task-import', {
+        session: SESSION_A,
+        tasks: [
+          {
+            title: '导入任务A',
+            ownerSessionId: SESSION_B,
+            tags: ['import'],
+            steps: [{ stepId: 'old_step_1', title: '步骤1', instruction: '做事', required: true }],
+          },
+          { title: 'x', steps: [] },
+          {
+            title: '导入任务B',
+            steps: [{ title: '步骤1', instruction: '做事2', required: true }],
+          },
+        ],
+      })
+      expect(res.status).toBe(200)
+      const items = res.body.items as Array<Record<string, unknown>>
+      expect(items).toHaveLength(3)
+      expect(items[0]!.success).toBe(true)
+      expect(items[1]!.success).toBe(false)
+      expect(items[2]!.success).toBe(true)
+      const imported = engine.repository.requireOwnedTask(String(items[0]!.taskId), SESSION_A)
+      expect(imported.ownerSessionId).toBe(SESSION_A)
+      expect(imported.steps[0]!.stepId).not.toBe('old_step_1')
+    } finally {
+      await engine.dispose()
+    }
+  })
+
+  it('REQ-06 supports batch add-tags and remove-tags with case-insensitive dedupe', async () => {
+    const { routes, engine, taskId } = await build()
+    try {
+      const second = await engine.taskService.create({
+        sessionId: SESSION_A,
+        title: '第二任务',
+        tags: ['Alpha'],
+        steps: [{ title: '步骤', instruction: '说明', required: true }],
+      })
+      await engine.taskService.update({ sessionId: SESSION_A, taskId, expectedRevision: 1, tags: ['Beta'] })
+      const added = await postJson(routes, '/batch-action', {
+        session: SESSION_A,
+        action: 'add-tags',
+        tags: ['alpha', 'Q4'],
+        items: [
+          { taskId, expectedRevision: 2 },
+          { taskId: second.taskId, expectedRevision: 1 },
+        ],
+      })
+      expect(added.status).toBe(200)
+      expect(engine.repository.requireOwnedTask(taskId, SESSION_A).tags).toEqual(['Beta', 'alpha', 'Q4'])
+      expect(engine.repository.requireOwnedTask(second.taskId, SESSION_A).tags).toEqual(['Alpha', 'Q4'])
+
+      const removed = await postJson(routes, '/batch-action', {
+        session: SESSION_A,
+        action: 'remove-tags',
+        tags: ['ALPHA'],
+        items: [
+          { taskId, expectedRevision: 3 },
+          { taskId: second.taskId, expectedRevision: 2 },
+        ],
+      })
+      expect(removed.status).toBe(200)
+      expect(engine.repository.requireOwnedTask(taskId, SESSION_A).tags).toEqual(['Beta', 'Q4'])
+      expect(engine.repository.requireOwnedTask(second.taskId, SESSION_A).tags).toEqual(['Q4'])
+    } finally {
+      await engine.dispose()
+    }
+  })
+
+  it('REQ-11 computes task health summary from recent runs', async () => {
+    const { routes, engine } = await build()
+    try {
+      const fresh = await engine.taskService.create({
+        sessionId: SESSION_A,
+        title: '健康度测试任务',
+        steps: [{ title: '步骤', instruction: '说明', required: true }],
+      })
+      const empty = await call(routes, `/task?session=${SESSION_A}&taskId=${fresh.taskId}`)
+      expect(empty.body.health).toEqual({
+        sampleCount: 0,
+        terminalCount: 0,
+        successRate: null,
+        avgExecutionMs: null,
+        consecutiveFailures: 0,
+      })
+      const run1 = await engine.runService.start({ sessionId: SESSION_A, taskId: fresh.taskId })
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId: run1.run.runId, stepId: run1.steps[0]!.stepId, action: 'started', executionToken: run1.run.executionToken })
+      await engine.runService.reportStep({ sessionId: SESSION_A, runId: run1.run.runId, stepId: run1.steps[0]!.stepId, action: 'completed', summary: 'ok', executionToken: run1.run.executionToken })
+      await engine.runService.finish({ sessionId: SESSION_A, runId: run1.run.runId, status: 'succeeded', summary: 'done', executionToken: run1.run.executionToken })
+
+      const detail = await call(routes, `/task?session=${SESSION_A}&taskId=${fresh.taskId}`)
+      expect(detail.body.health).toMatchObject({
+        sampleCount: 1,
+        terminalCount: 1,
+        successRate: 100,
+        consecutiveFailures: 0,
+      })
+    } finally {
+      await engine.dispose()
+    }
+  })
 })

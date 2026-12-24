@@ -1,5 +1,5 @@
 import type { EngineConfig } from '../config.js';
-import type { RunRecord } from '../domain/records.js';
+import type { RunRecord, RuntimeInputs } from '../domain/records.js';
 import type { Repository } from '../storage/repository.js';
 import type { AuditTrail } from './audit.js';
 import type { RunService } from './run-service.js';
@@ -33,7 +33,7 @@ export declare class ExecutionDispatchService {
         composerAvailable: boolean;
         reason: string | undefined;
     };
-    start(sessionId: string, taskId: string, expectedRevision: number, requestId: string): Promise<{
+    start(sessionId: string, taskId: string, expectedRevision: number, requestId: string, runtimeInputs?: RuntimeInputs): Promise<{
         taskId: string;
         runId: string;
         status: "succeeded" | "failed" | "blocked" | "interrupted" | "queued" | "running" | "skipped";
@@ -67,6 +67,7 @@ export declare class ExecutionDispatchService {
         createdAt: string;
         updatedAt: string;
         runId?: string | undefined;
+        runtimeInputs?: Record<string, string> | undefined;
         hostMessageId?: string | undefined;
     } | undefined;
     projection(run: RunRecord, row?: {
@@ -79,6 +80,7 @@ export declare class ExecutionDispatchService {
         createdAt: string;
         updatedAt: string;
         runId?: string | undefined;
+        runtimeInputs?: Record<string, string> | undefined;
         hostMessageId?: string | undefined;
     } | undefined): {
         status: "pending" | "unknown" | "accepted" | "rejected" | "unavailable";

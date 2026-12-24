@@ -447,7 +447,49 @@ window.__ModuleLoader__.load({
             busy ? tr('保存中…', "Saving…") : tr('保存', "Save"),
           ),
         ]
-        if (changed) foot.push(h('span', { key:'dirty', role:'status' }, tr('有未保存的修改','Unsaved changes')))
+        if (changed) {
+          foot.push(h('button', {
+            className: 'dbte-reset', type: 'button', key: 'undo', disabled: !writable || busy,
+            onClick: function () { setDraft(draftOf(snapshot.value)); setNotice(null) },
+          }, tr('撤销修改', 'Revert changes')))
+          foot.push(h('span', { key: 'dirty', className: 'dbte-note', role: 'status' }, tr('有未保存的修改', 'Unsaved changes')))
+        }
+        foot.push(h('button', {
+          className: 'dbte-reset', type: 'button', key: 'reset-all', style: { marginInlineStart: 'auto' },
+          disabled: !writable || busy,
+          onClick: function () {
+            if (busy || !writable) return
+            var msg = snapshot.value && snapshot.value.historyRetentionDays > 90
+              ? tr('确认将全部配置恢复默认值？缩短历史保留期会立即收紧接受范围，已写入的保护下界不会回退。',
+                'Restore all settings to defaults? Shortening retention immediately limits new deliveries and cannot undo saved replay floors.')
+              : tr('确认将全部配置恢复为默认值？', 'Restore all settings to defaults?')
+            if (!window.confirm(msg)) return
+            var ops = []
+            for (var fi = 0; fi < FIELDS.length; fi++) {
+              var f = FIELDS[fi]
+              if (f.optional && snapshot.value && snapshot.value[f.key] === undefined) continue
+              if (!f.boolean && f.min === f.max) continue
+              var cur = snapshot.value && snapshot.value[f.key]
+              if (cur !== undefined && cur !== f.fallback) ops.push({ op: 'set', path: [f.key], value: f.fallback })
+            }
+            if (ops.length === 0) {
+              setNotice({ kind: 'info', text: tr('当前已是默认值', 'Already at defaults') })
+              return
+            }
+            setBusy(true)
+            setNotice(null)
+            Promise.resolve(form.mutate(ops, snapshot.revision)).then(
+              function (saved) {
+                setBusy(false)
+                setNotice(saved ? { kind: 'ok', text: tr('已恢复全部默认值', 'All defaults restored') } : { kind: 'error', text: tr('恢复失败，配置已在别处变更', 'Settings changed elsewhere. Refresh and retry.') })
+              },
+              function (error) {
+                setBusy(false)
+                setNotice({ kind: 'error', text: tr('恢复失败：', 'Could not restore. ') + (error && error.message ? error.message : String(error)) })
+              },
+            )
+          },
+        }, tr('全部恢复默认', 'Restore all defaults')))
         if (notice !== null) {
           foot.push(
             h('span', { className: 'dbte-note', key: 'note', 'data-kind': notice.kind, role: 'status' }, notice.text),
@@ -477,6 +519,365 @@ window.__ModuleLoader__.load({
     var API_PREFIX = '/dsh-background-task/api'
     /** 手动填写的会话 id 存在这里，用于宿主插槽拿不到会话时兜底。 */
     var SESSION_STORAGE_KEY = 'dsh-background-task-engine:session'
+    /** 看板偏好设置（展开状态、上次视图、本地手动会话书签）。 */
+    var PREFS_STORAGE_KEY = 'dsh-background-task-engine:prefs'
+
+    function readBoardPrefs() {
+      var fallback = { wide: false, lastView: 'list', bookmarks: [] }
+      try {
+        var raw = window.localStorage ? window.localStorage.getItem(PREFS_STORAGE_KEY) : null
+        if (!raw) return fallback
+        var parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object') return fallback
+        var allowedViews = ['overview', 'list', 'schedules', 'history', 'attention', 'notifications', 'diagnostics']
+        var bookmarks = Array.isArray(parsed.bookmarks)
+          ? parsed.bookmarks.filter(function (b) { return b && validSessionId(b.sessionId) }).slice(0, 10)
+              .map(function (b) { return { sessionId: b.sessionId, label: typeof b.label === 'string' ? b.label.slice(0, 40) : '' } })
+          : []
+        return {
+          wide: parsed.wide === true,
+          lastView: allowedViews.includes(parsed.lastView) ? parsed.lastView : 'list',
+          bookmarks: bookmarks,
+        }
+      } catch (error) {
+        return fallback
+      }
+    }
+
+    function writeBoardPrefs(patch) {
+      try {
+        if (!window.localStorage) return readBoardPrefs()
+        var current = readBoardPrefs()
+        var next = { ...current, ...patch }
+        window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next))
+        return next
+      } catch (error) {
+        return readBoardPrefs()
+      }
+    }
+
+    function builtinTemplates() {
+      return [
+        {
+          id: 'git-audit',
+          title: tr('Git 仓库巡检', 'Git Repository Check'),
+          description: tr('检查工作区状态、未提交改动与近期提交风险。', 'Check working tree status, uncommitted changes, and recent commit risks.'),
+          tags: [tr('巡检', 'audit'), 'git'],
+          steps: [
+            { title: tr('检查工作区状态', 'Check working tree'), instruction: tr('查看 git status、当前分支及与远端的差异。', 'Inspect git status, active branch, and remote divergence.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('梳理未提交改动', 'Review diffs'), instruction: tr('总结已暂存和未暂存改动的主要模块与潜在风险。', 'Summarize staged and unstaged diffs by module and flag risks.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('输出巡检摘要', 'Write summary'), instruction: tr('给出可直接执行的后续建议（提交、拆分或回滚）。', 'Provide actionable next steps (commit, split, or revert).'), required: true, retryPolicy: 'safe_retry' },
+          ],
+        },
+        {
+          id: 'pr-review',
+          title: tr('PR 代码审查清单', 'PR Code Review'),
+          description: tr('围绕变更范围、安全边界与测试覆盖执行结构化审查。', 'Structured code review covering scope, safety boundaries, and test coverage.'),
+          tags: [tr('审查', 'review'), tr('代码', 'code')],
+          inputs: [{ key: 'target', label: tr('目标分支或 PR', 'Target branch or PR'), description: tr('例如 main 或 #42', 'e.g. main or #42'), defaultValue: 'main', required: true }],
+          steps: [
+            { title: tr('确认变更范围', 'Inspect scope'), instruction: tr('对比 {{target}} 查看修改文件列表与主要逻辑变动。', 'Compare against {{target}} and list changed files and key behavior edits.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('检查边界与安全', 'Check edge cases and security'), instruction: tr('检查权限校验、输入验证、并发竞态与错误处理。', 'Audit permission checks, input validation, races, and error handling.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('核对测试覆盖', 'Verify test coverage'), instruction: tr('确认新增逻辑是否有对应测试并列出遗漏场景。', 'Confirm tests cover new behavior and note missing scenarios.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('生成审查结论', 'Draft review feedback'), instruction: tr('按严重度输出审查意见（阻断/建议/可选）。', 'Write prioritized review comments (blocker/suggestion/nit).'), required: true, retryPolicy: 'safe_retry' },
+          ],
+        },
+        {
+          id: 'work-review',
+          title: tr('每日/每周工作复盘', 'Work Progress Review'),
+          description: tr('汇总进展、阻塞事项并生成下一步待办清单。', 'Summarize progress, blockers, and next-step action items.'),
+          tags: [tr('复盘', 'review'), tr('待办', 'todo')],
+          steps: [
+            { title: tr('收集近期进展', 'Collect recent updates'), instruction: tr('整理指定时间范围内已完成的重要事项与产出。', 'Gather completed milestones and deliverables for the period.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('识别阻塞与风险', 'Identify blockers'), instruction: tr('列出未完成项、等待确认的事项及潜在延期风险。', 'List open items, pending approvals, and schedule risks.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('输出复盘与待办', 'Draft action plan'), instruction: tr('输出简洁的复盘摘要及按优先级排序的下一步待办表。', 'Produce a concise summary and prioritized action table.'), required: true, retryPolicy: 'safe_retry' },
+          ],
+        },
+        {
+          id: 'docs-check',
+          title: tr('文档一致性核对', 'Docs Consistency Check'),
+          description: tr('对照代码核查 README、配置项和命令说明是否过期。', 'Verify README, config tables, and CLI instructions against code.'),
+          tags: [tr('文档', 'docs'), tr('巡检', 'audit')],
+          steps: [
+            { title: tr('对比配置与命令', 'Compare config and scripts'), instruction: tr('核对文档里的配置项默认值、范围及 npm 命令是否与源码一致。', 'Check documented defaults, ranges, and scripts against source files.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('输出修订清单', 'Produce edit checklist'), instruction: tr('列出文件路径、过期内容与建议更新文本。', 'List file paths, stale text, and recommended replacements.'), required: true, retryPolicy: 'safe_retry' },
+          ],
+        },
+        {
+          id: 'issue-triage',
+          title: tr('报错与根因排查', 'Issue & Root-Cause Triage'),
+          description: tr('从报错现象出发定位根因并给出最小修复方案。', 'Trace error symptoms to root cause and propose minimal fixes.'),
+          tags: [tr('排障', 'debug')],
+          inputs: [{ key: 'symptom', label: tr('报错现象或关键词', 'Error symptom or keyword'), description: tr('粘贴关键报错信息', 'Paste the key error message'), required: false }],
+          steps: [
+            { title: tr('收集报错上下文', 'Gather context'), instruction: tr('围绕「{{symptom}}」梳理触发路径、相关日志与涉及模块。', 'Collect trigger path, logs, and affected modules for "{{symptom}}".'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('定位根因', 'Identify root cause'), instruction: tr('核实根本原因，区分表面报错与真实缺陷。', 'Pinpoint root cause and separate symptoms from defects.'), required: true, retryPolicy: 'safe_retry' },
+            { title: tr('给出修复与验证步骤', 'Propose fix & verification'), instruction: tr('提出最小改动方案及对应的回归验证步骤。', 'Outline the minimal fix and regression test steps.'), required: true, retryPolicy: 'verify_before_retry' },
+          ],
+        },
+      ]
+    }
+
+    function exportableTaskTemplate(task) {
+      var out = {
+        title: task.title,
+        ...(task.description ? { description: task.description } : {}),
+        ...(task.tags?.length ? { tags: task.tags } : {}),
+        ...(task.inputs?.length ? { inputs: task.inputs.map(function (inp) {
+          return {
+            key: inp.key,
+            label: inp.label,
+            required: inp.required !== false,
+            ...(inp.description ? { description: inp.description } : {}),
+            ...(inp.defaultValue !== undefined && inp.defaultValue !== '' ? { defaultValue: inp.defaultValue } : {}),
+          }
+        }) } : {}),
+        steps: (task.steps || []).map(function (step) {
+          return {
+            title: step.title,
+            instruction: step.instruction,
+            required: step.required !== false,
+            ...(step.completionCriteria ? { completionCriteria: step.completionCriteria } : {}),
+            ...(step.retryPolicy ? { retryPolicy: step.retryPolicy } : {}),
+          }
+        }),
+      }
+      return out
+    }
+
+    function exportTasksPayload(tasks) {
+      return JSON.stringify({
+        format: 'dsh-task-template/v1',
+        exportedAt: new Date().toISOString(),
+        tasks: tasks.map(exportableTaskTemplate),
+      }, null, 2)
+    }
+
+    function triggerJsonDownload(filename, content) {
+      try {
+        if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof document.createElement !== 'function') return false
+        var blob = new Blob([content], { type: 'application/json;charset=utf-8' })
+        var url = URL.createObjectURL(blob)
+        var link = document.createElement('a')
+        link.href = url
+        link.download = filename
+        document.body?.appendChild?.(link)
+        link.click?.()
+        link.remove?.()
+        setTimeout(function () { URL.revokeObjectURL?.(url) }, 1000)
+        return true
+      } catch (error) {
+        return false
+      }
+    }
+
+    function buildRunMarkdownReport(data) {
+      var run = data.run
+      var steps = Array.isArray(data.steps) ? data.steps : []
+      var artifacts = Array.isArray(data.artifacts) ? data.artifacts : []
+      var lines = [
+        '# ' + (run.title || run.taskId),
+        '',
+        '- **Run ID**: `' + run.runId + '`',
+        '- **Status**: ' + runLabel(run),
+        '- **Trigger**: ' + (run.triggerType === 'schedule' ? tr('定时', 'Schedule') : tr('手动', 'Manual')),
+        '- **Started**: ' + shortTime(run.startedAt),
+        run.finishedAt ? '- **Finished**: ' + shortTime(run.finishedAt) : null,
+        run.executionMs != null ? '- **Duration**: ' + elapsedMs(run.executionMs) : null,
+        '- **Progress**: ' + run.progress + '% (' + run.requiredCompleted + '/' + run.requiredTotal + ')',
+      ].filter(Boolean)
+      if (run.runtimeInputs && Object.keys(run.runtimeInputs).length > 0) {
+        lines.push('', '## ' + tr('运行参数', 'Runtime inputs'))
+        Object.entries(run.runtimeInputs).forEach(function (pair) {
+          lines.push('- `' + pair[0] + '`: ' + pair[1])
+        })
+      }
+      if (run.summary) {
+        lines.push('', '## ' + tr('结果摘要', 'Summary'), '', run.summary)
+      }
+      if (run.error?.message) {
+        lines.push('', '## ' + tr('错误信息', 'Error'), '', run.error.message)
+      }
+      if (steps.length > 0) {
+        lines.push('', '## ' + tr('步骤结果', 'Steps'), '')
+        steps.forEach(function (step) {
+          var status = labelOf(STEP_STATUS_LABELS, step.status)
+          lines.push('- ' + step.order + '. **' + step.title + '** — ' + status + (step.summary ? '：' + step.summary : ''))
+          if (step.error?.message) lines.push('  - ' + tr('失败原因', 'Failure') + ': ' + step.error.message)
+        })
+      }
+      if (artifacts.length > 0) {
+        lines.push('', '## ' + tr('产出引用', 'Outputs'), '')
+        artifacts.forEach(function (item) {
+          lines.push('- ' + item.label + ': `' + item.ref + '`')
+        })
+      }
+      return lines.join('\n')
+    }
+
+    function retryPolicyHelp(policy) {
+      if (policy === 'safe_retry') return tr('幂等只读操作（查状态、读文档、做汇总），失败后可放心重试。', 'Idempotent read-only step; safe to retry after failure.')
+      if (policy === 'manual_only') return tr('高风险动作（发消息、部署、删除），严禁自动重试，须人工决定。', 'High-risk action; never retry automatically without human approval.')
+      return tr('可能写入文件或外部系统，重试前需核对上一次是否已生效（默认）。', 'May modify files or external state; verify previous effects before retrying.')
+    }
+
+    function RuntimeInputsPrompt(props) {
+      var specs = props.task.inputs || []
+      var initial = {}
+      specs.forEach(function (spec) {
+        initial[spec.key] = (props.initialValues && props.initialValues[spec.key] !== undefined)
+          ? String(props.initialValues[spec.key])
+          : (spec.defaultValue ?? '')
+      })
+      var values = React.useState(initial)
+      var error = React.useState('')
+      function submit(event) {
+        event.preventDefault()
+        for (var i = 0; i < specs.length; i++) {
+          var spec = specs[i]
+          var v = values[0][spec.key] ?? ''
+          if (spec.required && !v.trim()) {
+            error[1](tr('请填写必填参数：', 'Fill required input: ') + spec.label)
+            return
+          }
+          if (v.length > 1000) {
+            error[1](spec.label + tr(' 最多 1000 字。', ' must be at most 1000 chars.'))
+            return
+          }
+        }
+        error[1]('')
+        var cleaned = {}
+        Object.keys(values[0]).forEach(function (k) {
+          if (values[0][k] !== '') cleaned[k] = values[0][k]
+        })
+        props.onSubmit(cleaned)
+      }
+      return h('form', { className: 'dbte-form-block', onSubmit: submit, 'aria-label': tr('填写本次运行参数', 'Runtime inputs') },
+        h('div', { className: 'dbte-head' },
+          h('h4', null, tr('运行参数 · ', 'Run inputs · ') + props.task.title),
+          h('span', { className: 'dbte-spacer' }),
+          button(tr('取消', 'Cancel'), props.onCancel)),
+        h('p', { className: 'dbte-meta' }, tr('参数仅用于本次运行，不会修改原任务模板。', 'Values apply to this run only and will not edit the template.')),
+        error[0] ? h('p', { className: 'dbte-note', 'data-kind': 'error', role: 'alert' }, error[0]) : null,
+        specs.map(function (spec) {
+          return h('label', { className: 'dbte-field', key: spec.key },
+            h('span', null, spec.label, spec.required ? ' *' : '', ' ', h('code', { className: 'dbte-id' }, '{{' + spec.key + '}}')),
+            spec.description ? h('span', { className: 'dbte-meta' }, spec.description) : null,
+            h('input', {
+              className: 'dbte-input',
+              value: values[0][spec.key] ?? '',
+              maxLength: 1000,
+              required: spec.required,
+              onChange: function (event) {
+                var nextVal = event.target.value
+                values[1](function (prev) { return { ...prev, [spec.key]: nextVal } })
+                error[1]('')
+              },
+            }))
+        }),
+        h('div', { className: 'dbte-head' },
+          h('button', { type: 'submit', className: 'dbte-btn', 'data-variant': 'primary', disabled: props.busy },
+            tr('确认并排队运行', 'Queue run with inputs'))))
+    }
+
+    function ImportTasksPanel(props) {
+      var raw = React.useState('')
+      var parsed = React.useState(null)
+      var error = React.useState('')
+      var busy = React.useState(false)
+      var result = React.useState(null)
+      function inspect(text) {
+        error[1]('')
+        result[1](null)
+        if (!text.trim()) { parsed[1](null); return }
+        if (text.length > 262144) {
+          error[1](tr('JSON 内容超过 256KB 限制。', 'JSON exceeds the 256KB limit.'))
+          parsed[1](null)
+          return
+        }
+        try {
+          var data = JSON.parse(text)
+          var list = Array.isArray(data) ? data : (data && Array.isArray(data.tasks) ? data.tasks : (data && data.title && Array.isArray(data.steps) ? [data] : null))
+          if (!list || list.length === 0) {
+            error[1](tr('未识别到任务数组或 dsh-task-template/v1 格式。', 'Expected a task list or dsh-task-template/v1 payload.'))
+            parsed[1](null)
+            return
+          }
+          if (list.length > 20) {
+            error[1](tr('单次最多导入 20 条任务模板。', 'You can import up to 20 templates at a time.'))
+            parsed[1](null)
+            return
+          }
+          var rows = list.map(function (item, idx) {
+            var issues = []
+            if (!item || typeof item !== 'object') issues.push(tr('不是对象', 'Not an object'))
+            else {
+              if (typeof item.title !== 'string' || item.title.trim().length < 2) issues.push(tr('标题至少 2 字', 'Title min 2 chars'))
+              if (!Array.isArray(item.steps) || item.steps.length === 0 || item.steps.length > 10) issues.push(tr('步骤需 1–10 个', 'Steps must be 1–10'))
+              else if (item.steps.some(function (s) { return !s || typeof s.title !== 'string' || !s.title.trim() || typeof s.instruction !== 'string' || !s.instruction.trim() })) {
+                issues.push(tr('存在缺少标题或指令的步骤', 'Step missing title or instruction'))
+              }
+            }
+            return { index: idx, raw: item, title: item && typeof item.title === 'string' ? item.title : ('#' + (idx + 1)), stepCount: Array.isArray(item?.steps) ? item.steps.length : 0, issues: issues }
+          })
+          parsed[1](rows)
+        } catch (err) {
+          error[1](tr('JSON 解析失败：', 'Invalid JSON: ') + (err && err.message ? err.message : String(err)))
+          parsed[1](null)
+        }
+      }
+      function pickFile(event) {
+        var file = event.target.files && event.target.files[0]
+        if (!file) return
+        if (file.size > 262144) { error[1](tr('文件超过 256KB 限制。', 'File exceeds the 256KB limit.')); return }
+        var reader = new FileReader()
+        reader.onload = function () {
+          var content = String(reader.result || '')
+          raw[1](content)
+          inspect(content)
+        }
+        reader.readAsText(file)
+      }
+      function doImport() {
+        var valid = (parsed[0] || []).filter(function (row) { return row.issues.length === 0 }).map(function (row) { return row.raw })
+        if (valid.length === 0 || busy[0]) return
+        busy[1](true)
+        error[1]('')
+        requestJson('/task-import', undefined, { session: props.session, tasks: valid }).then(function (res) {
+          result[1](res.items || [])
+          props.onImported?.()
+        }).catch(function (err) {
+          error[1](errorText(err))
+        }).finally(function () { busy[1](false) })
+      }
+      var validCount = (parsed[0] || []).filter(function (r) { return r.issues.length === 0 }).length
+      return h('section', { className: 'dbte-form-block', 'aria-label': tr('导入任务模板 JSON', 'Import task template JSON') },
+        h('div', { className: 'dbte-head' },
+          h('h4', null, tr('导入任务模板 JSON', 'Import templates (JSON)')),
+          h('span', { className: 'dbte-spacer' }),
+          button(tr('关闭', 'Close'), props.onClose)),
+        h('p', { className: 'dbte-meta' }, tr('仅导入标题、描述、标签、参数和步骤；不会导入定时规则或历史记录。单次 ≤ 20 条、≤ 256KB。',
+          'Imports template fields only (no schedules or history). Max 20 items, 256KB.')),
+        h('input', { type: 'file', accept: '.json,application/json', onChange: pickFile, 'aria-label': tr('选择 JSON 文件', 'Choose JSON file') }),
+        h('textarea', {
+          className: 'dbte-prompt', value: raw[0], placeholder: '{"format":"dsh-task-template/v1","tasks":[...]}',
+          'aria-label': tr('粘贴任务模板 JSON', 'Paste template JSON'),
+          onChange: function (event) { raw[1](event.target.value); inspect(event.target.value) },
+        }),
+        error[0] ? h('p', { className: 'dbte-note', 'data-kind': 'error', role: 'alert' }, error[0]) : null,
+        parsed[0] ? h('ul', { className: 'dbte-steps' }, parsed[0].map(function (row) {
+          return h('li', { key: row.index },
+            h('span', { className: 'dbte-tag', 'data-tone': row.issues.length ? 'bad' : 'ok' },
+              row.issues.length ? tr('无效', 'Invalid') : tr('可导入', 'Ready')),
+            h('div', null, h('strong', null, row.title), ' · ' + row.stepCount + tr(' 步', ' steps'),
+              row.issues.length ? h('div', { className: 'dbte-note', 'data-kind': 'error' }, row.issues.join('；')) : null))
+        })) : null,
+        parsed[0] && validCount > 0 ? button(tr('导入合法项（', 'Import valid (') + validCount + tr('）', ')'), doImport,
+          { 'data-variant': 'primary', disabled: busy[0] }) : null,
+        result[0] ? h('div', { role: 'status', className: 'dbte-note', 'data-kind': 'ok' },
+          tr('导入完成：成功 ', 'Imported: ') + result[0].filter(function (i) { return i.success }).length +
+          tr(' / 失败 ', ' succeeded, ') + result[0].filter(function (i) { return !i.success }).length + tr('', ' failed')) : null)
+    }
 
     var BOARD_CSS = [
       '.dbte-board,.dbte-panel[popover]{color-scheme:light dark;',
@@ -702,6 +1103,37 @@ window.__ModuleLoader__.load({
       '.dbte-empty{padding:18px 8px;color:var(--dbte-label-2);text-align:center}',
       '.dbte-error{padding:10px 12px;border-radius:12px;border:1px solid color-mix(in srgb,var(--dbte-bad) 32%,transparent);',
       'background:var(--dbte-bad-bg);color:var(--dbte-bad);margin:6px 0}',
+      '.dbte-chip[data-running="true"]::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--dbte-accent-fill);margin-inline-start:3px;flex:none}',
+      '.dbte-quick-filters{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-block:2px 6px;margin-bottom:4px;scrollbar-width:thin}',
+      '.dbte-pill-filter{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:26px;padding:3px 10px;border-radius:999px;',
+      'border:1px solid var(--dbte-sep);background:var(--dbte-bg-cell);color:var(--dbte-label-2);font:inherit;font-size:12px;font-weight:500;cursor:pointer;',
+      'transition:background .15s ease,color .15s ease,border-color .15s ease}',
+      '.dbte-pill-filter:hover{color:var(--dbte-label);background:var(--dbte-fill)}',
+      '.dbte-pill-filter[aria-pressed="true"]{background:var(--dbte-accent-tint);color:var(--dbte-accent-text);border-color:color-mix(in srgb,var(--dbte-accent-fill) 42%,transparent);font-weight:600}',
+      '.dbte-tag-btn{border:1px solid transparent;border-radius:7px;padding:2px 7px;background:var(--dbte-fill);color:var(--dbte-label);',
+      'font:inherit;font-size:11.5px;cursor:pointer;overflow-wrap:anywhere;transition:background .15s ease,color .15s ease,border-color .15s ease}',
+      '.dbte-tag-btn:hover{background:var(--dbte-accent-tint);color:var(--dbte-accent-text);border-color:color-mix(in srgb,var(--dbte-accent-fill) 35%,transparent)}',
+      '.dbte-row-tags{grid-column:1 / -1;display:flex;gap:5px;flex-wrap:wrap;align-items:center;padding-top:2px}',
+      '.dbte-health-bar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}',
+      '.dbte-health-tile{display:flex;flex-direction:column;gap:2px;padding:9px 11px;border-radius:12px;background:var(--dbte-bg-cell);border:1px solid var(--dbte-sep)}',
+      '.dbte-health-tile[data-alert="true"]{background:var(--dbte-bad-bg);border-color:color-mix(in srgb,var(--dbte-bad) 28%,transparent)}',
+      '.dbte-health-tile[data-alert="true"] .dbte-health-value{color:var(--dbte-bad)}',
+      '.dbte-health-label{font-size:11.5px;color:var(--dbte-label-2);font-weight:500}',
+      '.dbte-health-value{font-size:16px;font-weight:650;color:var(--dbte-label);font-variant-numeric:tabular-nums}',
+      '.dbte-history-card,.dbte-attention-card{display:grid;gap:6px;padding:11px 13px;border-radius:14px;background:var(--dbte-bg-cell);border:1px solid var(--dbte-sep);box-shadow:0 1px 2px rgba(0,0,0,.03);min-width:0}',
+      '.dbte-history-card:hover,.dbte-attention-card:hover{border-color:color-mix(in srgb,var(--dbte-accent-fill) 42%,var(--dbte-sep))}',
+      '.dbte-card-list{display:grid;gap:8px;margin:8px 0 0;padding:0;list-style:none}',
+      '.dbte-template-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;margin-top:8px}',
+      '.dbte-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:10px 12px;border-radius:12px;',
+      'background:var(--dbte-bg-cell);border:1px solid var(--dbte-sep);color:var(--dbte-label);font:inherit;text-align:left;cursor:pointer}',
+      '.dbte-template-card:hover{border-color:color-mix(in srgb,var(--dbte-accent-fill) 48%,var(--dbte-sep));background:var(--dbte-accent-tint)}',
+      '.dbte-bookmarks{display:grid;gap:6px;margin-top:10px}',
+      '.dbte-bookmark-row{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:10px;background:var(--dbte-bg-cell);border:1px solid var(--dbte-sep)}',
+      '.dbte-input-spec{display:grid;gap:6px;padding:10px;border-radius:10px;border:1px solid var(--dbte-sep);background:var(--dbte-bg-grouped)}',
+      '.dbte-panel .dbte-attention-card .dbte-head{margin-bottom:0}',
+      '.dbte-panel .dbte-history-card .dbte-head{margin-bottom:0}',
+      '.dbte-policy-hint{font-size:11.5px;color:var(--dbte-label-2);margin:0}',
+      '@media (max-width:640px){.dbte-health-bar{grid-template-columns:minmax(0,1fr)}}',
       '@media (max-width:640px){.dbte-panel .dbte-board-header{gap:4px;padding:8px 10px}.dbte-board-body{padding:10px}',
       '.dbte-panel .dbte-board-body .dbte-toolbar{grid-template-columns:minmax(0,1fr) auto auto;gap:6px}',
       '.dbte-panel .dbte-board-body .dbte-task-row{grid-template-columns:minmax(0,1fr)}.dbte-panel .dbte-task-status{justify-content:start}',
@@ -1242,6 +1674,7 @@ window.__ModuleLoader__.load({
           h('h4', null, tr('运行详情', "Run details")),
           h('span', { className: 'dbte-tag', 'data-tone': healthTone(run.health) }, runLabel(run)),
           h('span', { className: 'dbte-spacer' }),
+          props.onOpenTask ? button(tr('查看任务', 'View task'), function () { props.onOpenTask(run.taskId) }) : null,
           h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, tr('刷新', "Refresh")),
           preview
             ? h(
@@ -1369,6 +1802,19 @@ window.__ModuleLoader__.load({
           }, tr('查看原运行 ','View original run ') + run.resumesRunId)) : null,
         ),
         run.summary ? h('div', { className: 'dbte-note' }, tr('结果摘要：', "Summary · ") + run.summary) : null,
+        run.runtimeInputs && Object.keys(run.runtimeInputs).length > 0 ? h('dl', { className: 'dbte-kv' },
+          h('dt', null, tr('运行参数', 'Runtime inputs')),
+          h('dd', null, Object.entries(run.runtimeInputs).map(function (pair) { return pair[0] + '=' + pair[1] }).join(' · '))) : null,
+        h('div', { className: 'dbte-head', style: { marginTop: '8px' } },
+          h(CopyPrompt, {
+            label: tr('复制报告 (Markdown)', 'Copy report (Markdown)'),
+            text: buildRunMarkdownReport(data),
+            copied: tr('已复制运行报告。', 'Run report copied.'),
+            manualLabel: tr('手动复制运行报告', 'Copy run report manually'),
+          }),
+          props.onRerun && ['succeeded', 'failed', 'interrupted', 'skipped'].includes(run.status)
+            ? button(tr('再次运行', 'Run again'), function () { props.onRerun(run) }, { disabled: props.busy, 'data-variant': 'primary' })
+            : null),
         h(RunArtifacts, { items: data.artifacts }),
         h('div', { className: 'dbte-head', style: { marginTop: '10px' } }, h('h4', null, tr('步骤时间线', "Step timeline"))),
         h(StepList, { steps: data.steps }),
@@ -1608,7 +2054,15 @@ window.__ModuleLoader__.load({
       var latest = data.runs && data.runs.length > 0 ? data.runs[0] : null
 
       var actions = [button(tr('复制','Copy'), function () { props.onCopy(task) }, { key: 'copy', disabled: props.busy }),
-        button(tr('历史','History'), function () { props.onHistory(task.taskId) }, { key: 'history' })]
+        button(tr('历史','History'), function () { props.onHistory(task.taskId) }, { key: 'history' }),
+        button(tr('导出 JSON','Export JSON'), function () {
+          var payload = exportTasksPayload([task])
+          var ok = triggerJsonDownload((task.taskId || 'task') + '.json', payload)
+          if (!ok && window.navigator?.clipboard?.writeText) {
+            window.navigator.clipboard.writeText(payload).catch(function () {})
+          }
+          props.onNotice?.(ok ? tr('已导出模板 JSON', 'Exported template JSON') : tr('已尝试复制模板 JSON', 'Tried copying template JSON'))
+        }, { key: 'export' })]
       if (task.status !== 'archived') {
         actions.push(button(tr('编辑','Edit'), function () { props.onEdit(task) }, { key: 'edit', disabled: props.busy }),
           button(task.favorite ? tr('取消收藏','Unfavorite') : tr('收藏','Favorite'), function () { props.onFavorite(task) },
@@ -1682,6 +2136,16 @@ window.__ModuleLoader__.load({
           h('dt', null, tr('步骤', "Steps")),
           h('dd', null, String(task.steps.length)),
         ),
+        data.health ? h('div', { className: 'dbte-health-bar', 'aria-label': tr('最近 20 次运行健康摘要', 'Health summary (last 20 runs)') },
+          h('div', { className: 'dbte-health-tile' },
+            h('span', { className: 'dbte-health-label' }, tr('成功率', 'Success rate')),
+            h('span', { className: 'dbte-health-value' }, data.health.successRate !== null ? data.health.successRate + '%' : '—')),
+          h('div', { className: 'dbte-health-tile' },
+            h('span', { className: 'dbte-health-label' }, tr('平均耗时', 'Avg duration')),
+            h('span', { className: 'dbte-health-value' }, data.health.avgExecutionMs !== null ? elapsedMs(data.health.avgExecutionMs) : '—')),
+          h('div', { className: 'dbte-health-tile', 'data-alert': data.health.consecutiveFailures >= 2 ? 'true' : 'false' },
+            h('span', { className: 'dbte-health-label' }, tr('连续失败', 'Consecutive failures')),
+            h('span', { className: 'dbte-health-value' }, String(data.health.consecutiveFailures)))) : null,
         data.latestSuccessfulRun ? h('section', { 'aria-label': tr('最近一次成功', "Latest success") },
           h('div', { className: 'dbte-head' }, h('h4', null, tr('最近一次成功', "Latest success")), timeView(data.latestSuccessfulRun.finishedAt),
             h('button', { type: 'button', className: 'dbte-btn',
@@ -1961,6 +2425,7 @@ window.__ModuleLoader__.load({
 
     function AttentionList(props) {
       var list=React.useRef(null)
+      var category = React.useState('all')
       var loaded=usePages(props,'attention',{scope:'all'},list)
       var snapshot=loaded[0]
       var data=snapshot.data
@@ -1973,24 +2438,55 @@ window.__ModuleLoader__.load({
         integrity: tr('存储完整性异常','Storage integrity issues'), blocked: tr('等待输入','Waiting for input'), confirmation: tr('需要人工确认','Manual confirmation required'), timeout: tr('已超时', "Timed out"),
         suspected_stale: tr('疑似失联', "Possibly disconnected"), failed: tr('失败', "Failed"), interrupted: tr('已中断', "Interrupted") }
       var action = { 'diagnostics': tr('查看诊断','View diagnostics'), 'view-task': tr('查看定时计划','View schedule'), 'view-recovery': tr('查看等待认领的恢复运行','View queued recovery'), 'review-recovery': tr('查看等待事项或恢复计划','Review recovery plan'), 'view-run': tr('查看运行','View run') }
+      var reasonTone = { confirmation: 'bad', blocked: 'warn', failed: 'bad', interrupted: 'bad', timeout: 'warn', suspected_stale: 'warn', schedule_review: 'warn', schedule_test_review: 'warn', dispatch_unknown: 'warn', claim_expired: 'warn', integrity: 'bad', queued: 'run' }
+      var filterGroups = [
+        ['all', tr('全部', 'All')],
+        ['action', tr('人工确认/阻塞', 'Confirm / Blocked')],
+        ['health', tr('失联/超时', 'Stale / Timeout')],
+        ['fail', tr('失败/中断', 'Failed / Interrupted')],
+        ['queue', tr('排队/投递', 'Queue / Delivery')],
+        ['schedule', tr('定时对账', 'Schedule')],
+      ]
+      function matchesGroup(item) {
+        if (category[0] === 'all') return true
+        if (category[0] === 'action') return ['confirmation', 'blocked'].includes(item.reason)
+        if (category[0] === 'health') return ['timeout', 'suspected_stale'].includes(item.reason)
+        if (category[0] === 'fail') return ['failed', 'interrupted'].includes(item.reason)
+        if (category[0] === 'queue') return ['queued', 'dispatch_unknown', 'claim_expired'].includes(item.reason)
+        if (category[0] === 'schedule') return ['schedule_review', 'schedule_test_review'].includes(item.reason)
+        return true
+      }
+      var visibleItems = data ? data.items.filter(matchesGroup) : []
       return h('section', { ref: list, 'aria-label': tr('待处理运行','Needs attention') },
         h('p', {className:'dbte-meta'},tr('只汇总本机已记录的异常；自然投递请在定时详情核对。','Only local issues are listed. Check natural deliveries in schedule details.')),
         h('div', { className: 'dbte-head' }, h('h4', null, tr('待处理运行','Needs attention') + (data ? '（' + data.total + '）' : '')),
           h('button', { type: 'button', className: 'dbte-btn', onClick: loaded[1] }, pages>1?tr('刷新已加载页','Refresh loaded pages'):tr('刷新', "Refresh"))),
+        data && data.items.length > 0 ? h('div', { className: 'dbte-quick-filters', role: 'group', 'aria-label': tr('按原因筛选', 'Filter by reason') },
+          filterGroups.map(function (g) {
+            return h('button', {
+              type: 'button', key: g[0], className: 'dbte-pill-filter', 'aria-pressed': category[0] === g[0],
+              onClick: function () { category[1](g[0]) },
+            }, g[1])
+          })) : null,
         readError(snapshot, loaded[3]),
         data?.stale ? h('p',{role:'status'},tr('列表可能过期，请刷新。','List may be stale. Refresh it.')):null,
         pages > 1 && data?.hasActiveRuns ? h('p', { className: 'dbte-meta', role: 'status' },
           tr('已加载多页，自动刷新已暂停；点击「刷新」更新已加载页面。',
             'Multiple pages loaded; auto-refresh is paused. Click Refresh to update loaded pages.')) : null,
-        data ? data.items.length ? h('ul', { className: 'dbte-steps' }, data.items.map(function (item) {
-          return h('li', { key: item.itemId ?? item.runId }, h('div', null,
-            h('strong', null, item.title), ' · ' + reason[item.reason] + ' · ', timeView(item.enteredAt),
-            item.detail ? h('p', { className: 'dbte-meta' }, item.detail) : null,
-            h('button', { type: 'button', className: 'dbte-btn', 'data-attention-id': item.itemId ?? item.runId,
-              onClick: function () { loaded[4](item.itemId || item.runId); props.onOpenRun(item, item.recoveryRunId || item.runId) } }, action[item.primaryAction]),
-            item.recoveryRunId ? h('button', { type: 'button', className: 'dbte-btn',
-              onClick: function () { props.onOpenRun(item, item.runId) } }, tr('查看原运行','View original run')) : null))
-        })) : h('p', { role: 'status' }, tr('当前会话没有待处理运行。', "There are no pending runs."))
+        data ? visibleItems.length ? h('ul', { className: 'dbte-card-list' }, visibleItems.map(function (item) {
+          return h('li', { key: item.itemId ?? item.runId, className: 'dbte-attention-card' },
+            h('div', { className: 'dbte-head' },
+              h('strong', null, item.title || tr('引擎诊断', 'Engine diagnostics')),
+              h('span', { className: 'dbte-tag', 'data-tone': reasonTone[item.reason] || 'warn' }, reason[item.reason] || item.reason),
+              h('span', { className: 'dbte-spacer' }),
+              h('span', { className: 'dbte-meta' }, timeView(item.enteredAt))),
+            item.detail ? h('p', { className: 'dbte-meta', style: { margin: 0 } }, item.detail) : null,
+            h('div', { className: 'dbte-head' },
+              h('button', { type: 'button', className: 'dbte-btn', 'data-variant': 'primary', 'data-attention-id': item.itemId ?? item.runId,
+                onClick: function () { loaded[4](item.itemId || item.runId); props.onOpenRun(item, item.recoveryRunId || item.runId) } }, action[item.primaryAction]),
+              item.recoveryRunId ? h('button', { type: 'button', className: 'dbte-btn',
+                onClick: function () { props.onOpenRun(item, item.runId) } }, tr('查看原运行','View original run')) : null))
+        })) : h('p', { role: 'status' }, category[0] !== 'all' ? tr('该分类下没有待处理项。', 'No items in this category.') : tr('当前会话没有待处理运行。', "There are no pending runs."))
           : snapshot.phase === 'loading' ? h('p', { role: 'status' }, tr('读取待处理运行…', "Loading pending runs\u2026")) : null,
         data?.nextCursor ? h('button', { type: 'button', className: 'dbte-btn', disabled: snapshot.phase === 'loading',
           onClick: loaded[2] }, tr('加载更多', "Load more")) : null)
@@ -2031,6 +2527,7 @@ window.__ModuleLoader__.load({
         create:tr('创建计划','Create schedule'), update:tr('更新计划','Update schedule'),
         pause:tr('暂停','Pause'), resume:tr('恢复','Resume'), archive:tr('归档','Archive'),
         delete:tr('删除计划','Delete schedule'), 'set-tags':tr('替换标签','Replace tags'),
+        'add-tags':tr('追加标签','Add tags'), 'remove-tags':tr('移除标签','Remove tags'),
         pending:tr('待执行','Pending'), processing:tr('处理中','Processing'), succeeded:tr('成功','Succeeded'),
         failed:tr('失败','Failed'), reconciling:tr('核对中','Reconciling'), failed_needs_user:tr('需人工核对','Needs review'),
         safe_retry:tr('可安全重试','Safe to retry'), verify_before_retry:tr('重试前需核对','Verify before retry'),
@@ -2073,6 +2570,7 @@ window.__ModuleLoader__.load({
       var operation = React.useState('pause')
       var bulkTags = React.useState('')
       var batchConfirm = React.useState(null)
+      var importing = React.useState(false)
       var batch = props.batch
       var batchFeedback = batch.feedback
       var batchBusy = batch.busy
@@ -2147,8 +2645,10 @@ window.__ModuleLoader__.load({
       function submitBatch() {
         if (searchPending || !data || locked || batch.lock.current || batch.latest.current?.targets.length || !selected[0].length) return
         var action = operation[0]
-        var tags = action === 'set-tags' ? tagsOf(bulkTags[0]) : undefined
-        if ((hidden.length || action === 'archive' || tags) && !reviewed) {
+        var isTagOp = action === 'set-tags' || action === 'add-tags' || action === 'remove-tags'
+        var tags = isTagOp ? tagsOf(bulkTags[0]) : undefined
+        if ((action === 'add-tags' || action === 'remove-tags') && (!tags || tags.length === 0)) return
+        if ((hidden.length || action === 'archive' || (action === 'set-tags' && tags)) && !reviewed) {
           batchConfirm[1](reviewKey)
           return
         }
@@ -2219,7 +2719,11 @@ window.__ModuleLoader__.load({
             known &&
             (intent.action === 'set-tags'
               ? JSON.stringify(current.tags) === JSON.stringify(intent.tags)
-              : current.status === { pause: 'paused', resume: 'active', archive: 'archived' }[intent.action])
+              : intent.action === 'add-tags'
+                ? (intent.tags || []).every(function (t) { return current.tags.some(function (ct) { return ct.toLowerCase() === t.toLowerCase() }) })
+                : intent.action === 'remove-tags'
+                  ? (intent.tags || []).every(function (t) { return !current.tags.some(function (ct) { return ct.toLowerCase() === t.toLowerCase() }) })
+                  : current.status === { pause: 'paused', resume: 'active', archive: 'archived' }[intent.action])
           var applicable =
             known &&
             current.status !== 'archived' &&
@@ -2373,10 +2877,7 @@ window.__ModuleLoader__.load({
           row.description ? h('span', { className: 'dbte-task-meta' }, row.description) : null,
           h('span', { className:'dbte-task-meta', title:row.schedule?.rule?.rrule || row.schedule?.timing },
             meta.join(' · '), activity.length ? null : ' · ', activity.length ? null : timeView(time)),
-          activity.length ? h('span', { className:'dbte-task-meta' }, activity.join(' · ')) : null,
-          row.tags?.length ? h('span', { className:'dbte-tags', title:row.tags.join(', ') },
-            row.tags.slice(0,3).map(function (tag) { return h('span', { key:tag }, tag) }),
-            row.tags.length > 3 ? '+' + (row.tags.length - 3) : null) : null),
+          activity.length ? h('span', { className:'dbte-task-meta' }, activity.join(' · ')) : null),
         h('span', { className: 'dbte-task-status' },
           h('span', { className: 'dbte-tag', 'data-tone': statusTone(row.status), title: tr('任务模板状态', "Task template status") },
             labelOf(TASK_STATUS_LABELS, row.status)),
@@ -2393,7 +2894,16 @@ window.__ModuleLoader__.load({
               function () { props.onFavorite(row) }, { 'aria-pressed':!!row.favorite, 'data-variant':'star', disabled: props.busy, 'aria-label': tr('收藏切换 ','Toggle favorite ') + row.title }) : null,
             row.status === 'active' ? h('button', { type: 'button', className: 'dbte-btn',
               'data-variant':'primary', disabled: props.busy, 'aria-label': tr('立即执行 ','Run now ') + row.title,
-              onClick: function () { props.onStartRun(row) } }, tr('立即执行','Run now')) : null))
+              onClick: function () { props.onStartRun(row) } }, tr('立即执行','Run now')) : null),
+          row.tags?.length ? h('div', { className: 'dbte-row-tags', title: row.tags.join(', ') },
+            row.tags.slice(0, 5).map(function (tag) {
+              return h('button', {
+                type: 'button', key: tag, className: 'dbte-tag-btn',
+                title: tr('按标签筛选：', 'Filter by tag: ') + tag,
+                onClick: function () { tagSearch[1](tag); setField('tag', tag) },
+              }, '#' + tag)
+            }),
+            row.tags.length > 5 ? h('span', { className: 'dbte-meta' }, '+' + (row.tags.length - 5)) : null) : null)
 
       }
 
@@ -2409,7 +2919,15 @@ window.__ModuleLoader__.load({
           filtered
             ? h('div', null, h('button', { type: 'button', className: 'dbte-btn', onClick: clearFilter }, tr('清除筛选', "Clear filters")))
             : props.schedulesOnly ? h('p', null, tr('在任务详情中添加定时计划。','Add a schedule in task details.'))
-            : h(CopyPrompt, { label: tr('复制示例指令', "Copy example prompt"), text: exampleTask() }))
+            : h('div', null,
+                h(CopyPrompt, { label: tr('复制示例指令', "Copy example prompt"), text: exampleTask() }),
+                props.onCreateTemplate ? h('div', { className: 'dbte-template-grid' },
+                  builtinTemplates().slice(0, 4).map(function (tpl) {
+                    return h('button', {
+                      type: 'button', key: tpl.id, className: 'dbte-template-card',
+                      onClick: function () { props.onCreateTemplate(tpl) },
+                    }, h('strong', null, tpl.title), h('span', { className: 'dbte-meta' }, tpl.description))
+                  })) : null))
       } else {
         rows = h('div', { className: 'dbte-task-list', ref: listRef }, data.items.map(taskRow))
       }
@@ -2436,6 +2954,33 @@ window.__ModuleLoader__.load({
           h('option', { value: 'archived' }, tr('已归档', "Archived"))),
           button(data?.pageCount>1?tr('刷新已加载页','Refresh loaded pages'):tr('刷新','Refresh'), loaded[1]),
           props.schedulesOnly ? null : button(tr('新建任务','New task'), props.onCreate, { 'data-variant':'primary' })),
+        !props.schedulesOnly ? h('div', { className: 'dbte-quick-filters', role: 'group', 'aria-label': tr('快捷筛选', 'Quick filters') },
+          [
+            ['all', tr('全部', 'All'), !current.status && !current.favorite && !current.schedule && !current.runStatus && !current.tag,
+              function () { clearFilter() }],
+            ['fav', tr('★ 已收藏', '★ Favorites'), current.favorite === 'true',
+              function () { setField('favorite', current.favorite === 'true' ? '' : 'true') }],
+            ['active', tr('活动中', 'Active'), current.status === 'active',
+              function () { setField('status', current.status === 'active' ? '' : 'active') }],
+            ['sched', tr('有定时', 'Scheduled'), current.schedule === 'any',
+              function () { setField('schedule', current.schedule === 'any' ? '' : 'any') }],
+            ['run', tr('运行中', 'Running'), current.runStatus === 'running',
+              function () { setField('runStatus', current.runStatus === 'running' ? '' : 'running') }],
+            ['paused', tr('已暂停', 'Paused'), current.status === 'paused',
+              function () { setField('status', current.status === 'paused' ? '' : 'paused') }],
+          ].map(function (chip) {
+            return h('button', {
+              type: 'button', key: chip[0], className: 'dbte-pill-filter',
+              'aria-pressed': Boolean(chip[2]), onClick: chip[3],
+            }, chip[1])
+          }),
+          h('span', { className: 'dbte-spacer' }),
+          button(importing[0] ? tr('收起导入', 'Close import') : tr('导入 JSON', 'Import JSON'),
+            function () { importing[1](!importing[0]) }, { 'data-variant': 'ghost' }),
+        ) : null,
+        importing[0] ? h(ImportTasksPanel, {
+          session: session, onClose: function () { importing[1](false) }, onImported: function () { loaded[1]() },
+        }) : null,
         h('div', { className:'dbte-filters' },
         h('details', { className: 'dbte-form-block' }, h('summary', null, tr('筛选与排序','Filters and sort')),
           h('div', { className: 'dbte-field-row' },
@@ -2475,13 +3020,25 @@ window.__ModuleLoader__.load({
                 h('code', null, item.taskId))
             })) : null,
           selectField(tr('批量操作','Bulk action'), operation[0], [
-            ['pause', tr('暂停','Pause')], ['resume', tr('恢复','Resume')], ['archive', tr('归档','Archive')], ['set-tags', tr('替换标签','Replace tags')],
+            ['pause', tr('暂停','Pause')], ['resume', tr('恢复','Resume')], ['archive', tr('归档','Archive')],
+            ['add-tags', tr('追加标签','Add tags')], ['remove-tags', tr('移除标签','Remove tags')], ['set-tags', tr('替换标签','Replace tags')],
           ], function(value){operation[1](value);batchConfirm[1](null)}),
-          operation[0]==='set-tags'?inputField(tr('标签（用逗号分隔）','Tags (comma separated)'),bulkTags[0],function(v){bulkTags[1](v);batchConfirm[1](null)}):null,
+          ['set-tags', 'add-tags', 'remove-tags'].includes(operation[0])?inputField(tr('标签（用逗号分隔）','Tags (comma separated)'),bulkTags[0],function(v){bulkTags[1](v);batchConfirm[1](null)}):null,
           reviewed?h('p',null,operation[0]==='archive'?tr('确认归档选中的任务？历史记录将保留。','Archive selected tasks and retain history?'):
             operation[0]==='set-tags' ? replacementPrompt(selected[0], tagsOf(bulkTags[0])) :
             tr('确认对全部已选任务执行此操作？','Apply to all selected tasks?')):null,
-          button(reviewed?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:searchPending || !data || locked || Boolean(batchFeedback[0]?.targets.length)}),
+          button(reviewed?tr('确认操作','Confirm action'):tr('执行批量操作','Apply bulk action'),submitBatch,{disabled:searchPending || !data || locked || Boolean(batchFeedback[0]?.targets.length) || ((operation[0]==='add-tags'||operation[0]==='remove-tags') && !tagsOf(bulkTags[0]).length)}),
+          button(tr('导出已选 JSON','Export selected JSON'), function () {
+            var rowsById = new Map((data?.items || []).map(function (r) { return [r.taskId, r] }))
+            var picks = selected[0].map(function (t) { return rowsById.get(t.taskId) }).filter(Boolean)
+            Promise.all(picks.map(function (r) {
+              return requestJson('/task-edit', { session: session, taskId: r.taskId }).then(function (d) { return d.task })
+            })).then(function (tasks) {
+              var payload = exportTasksPayload(tasks)
+              var ok = triggerJsonDownload('dsh-tasks-export.json', payload)
+              if (!ok) window.navigator?.clipboard?.writeText?.(payload).catch(function () {})
+            }).catch(function () {})
+          }, { disabled: locked }),
           button(tr('清除选择','Clear selection'),function(){selected[1]([]);batchConfirm[1](null)})):null,
         results(batchFeedback[0]),
         error,
@@ -2500,10 +3057,25 @@ window.__ModuleLoader__.load({
         }, tr('加载更多', "Load more")) : null)
     }
 
-    /** 拿不到会话时的人工入口：粘贴一次，之后记在本地。 */
+    /** 拿不到会话时的人工入口：粘贴一次，之后记在本地；支持本地书签。 */
     function SessionPrompt(props) {
       var draft = React.useState('')
+      var label = React.useState('')
+      var bookmarks = React.useState(function () { return readBoardPrefs().bookmarks })
       var onChange = draft[1]
+      function saveBookmark(id, name) {
+        if (!validSessionId(id)) return
+        var list = bookmarks[0].filter(function (b) { return b.sessionId !== id })
+        list.unshift({ sessionId: id, label: (name || '').trim().slice(0, 40) })
+        var next = list.slice(0, 10)
+        writeBoardPrefs({ bookmarks: next })
+        bookmarks[1](next)
+      }
+      function removeBookmark(id) {
+        var next = bookmarks[0].filter(function (b) { return b.sessionId !== id })
+        writeBoardPrefs({ bookmarks: next })
+        bookmarks[1](next)
+      }
       return h(
         'div',
         null,
@@ -2534,6 +3106,25 @@ window.__ModuleLoader__.load({
             tr('使用', "Use"),
           ),
         ),
+        validSessionId(draft[0].trim()) ? h('div', { className: 'dbte-session-form' },
+          h('input', {
+            className: 'dbte-input', placeholder: tr('可选备注名（仅存本机）', 'Optional alias (local only)'),
+            value: label[0], maxLength: 40,
+            onChange: function (event) { label[1](event.target.value) },
+          }),
+          button(tr('加入书签', 'Bookmark'), function () {
+            saveBookmark(draft[0].trim(), label[0])
+            label[1]('')
+          })) : null,
+        bookmarks[0].length ? h('div', { className: 'dbte-bookmarks', 'aria-label': tr('常用会话书签', 'Session bookmarks') },
+          h('span', { className: 'dbte-meta' }, tr('本机书签（不枚举其他会话）：', 'Local bookmarks (no server enumeration):')),
+          bookmarks[0].map(function (b) {
+            return h('div', { key: b.sessionId, className: 'dbte-bookmark-row' },
+              button((b.label ? b.label + ' · ' : '') + '…' + b.sessionId.slice(-8),
+                function () { props.onSession(b.sessionId) }, { 'data-variant': 'ghost', title: b.sessionId }),
+              h('span', { className: 'dbte-spacer' }),
+              button(tr('移除', 'Remove'), function () { removeBookmark(b.sessionId) }, { 'data-variant': 'ghost' }))
+          })) : null,
         h('div', { className: 'dbte-note' }, tr('可从对话链接的 session 或 sessionId 参数获取（如有）。只读取指定会话的任务。', "Look for session or sessionId in the conversation URL, if present. Only tasks in the specified session are read.")),
       )
     }
@@ -2686,7 +3277,7 @@ window.__ModuleLoader__.load({
       var snapshot = loaded[0]
       var counts = snapshot.data?.counts
       React.useEffect(function () {
-        if (snapshot.phase === 'ready') props.onCount(counts?.attention)
+        if (snapshot.phase === 'ready') props.onCount(counts?.attention, counts?.running)
       }, [snapshot.data, snapshot.phase])
       var metrics = [
         ['attention', tr('待处理', 'Needs attention'), 'attention'],
@@ -2891,6 +3482,7 @@ window.__ModuleLoader__.load({
 
     function taskDraft(task) {
       return { title: task?.title ?? '', description: task?.description ?? '', tags: (task?.tags ?? []).join(', '),
+        inputs: Array.isArray(task?.inputs) ? task.inputs.map(function (inp) { return { ...inp } }) : [],
         steps: task?.steps?.map(function (step) { return { ...step } }) ?? [blankStep()] }
     }
 
@@ -2900,7 +3492,7 @@ window.__ModuleLoader__.load({
       var original = taskDraft(base)
       var merged = taskDraft(latest)
       var labels = { title: tr('名称','Name'), description: tr('描述','Description'),
-        tags: tr('标签','Tags'), steps: tr('步骤','Steps') }
+        tags: tr('标签','Tags'), inputs: tr('运行参数','Runtime inputs'), steps: tr('步骤','Steps') }
       var changed = []
       var conflicts = []
       Object.keys(labels).forEach(function (key) {
@@ -2920,7 +3512,7 @@ window.__ModuleLoader__.load({
       // and its expectedRevision must travel together until an explicit rebase.
       var draft = React.useState(null)
       var task = draft[0]?.base ?? props.task
-      var initialDraft = React.useState(function () { return taskDraft(null) })
+      var initialDraft = React.useState(function () { return taskDraft(props.initialTemplate ?? null) })
       var value = draft[0]?.value ?? (task ? taskDraft(task) : initialDraft[0])
       var openSteps = React.useState(function () { return new Map() })
       function rememberOpen(key, open) {
@@ -3030,6 +3622,15 @@ window.__ModuleLoader__.load({
         if (!task && timingProblem(timing[0])) { message[1](timingProblem(timing[0])); return }
         invalid[1](null)
         var fields = { title: value.title, description: value.description, tags: tags,
+          ...(value.inputs?.length || task?.inputs?.length ? { inputs: (value.inputs || []).map(function (inp) {
+            return {
+              key: String(inp.key || '').trim(),
+              label: String(inp.label || '').trim(),
+              required: inp.required !== false,
+              ...(inp.description && String(inp.description).trim() ? { description: String(inp.description).trim() } : {}),
+              ...(inp.defaultValue !== undefined && inp.defaultValue !== '' ? { defaultValue: String(inp.defaultValue) } : {}),
+            }
+          }) } : {}),
           steps: value.steps.map(function (step) {
             return { stepId: step.stepId, title: step.title, instruction: step.instruction,
               completionCriteria: step.completionCriteria ?? '', required: step.required !== false,
@@ -3091,10 +3692,42 @@ window.__ModuleLoader__.load({
             : !archived ? button(tr('重新获取最新版本','Retry loading latest version'), props.refresh) : null) : null,
         h('fieldset', { className: 'dbte-form-block', disabled: busy[0] || archived },
           h('legend', null, tr('基本信息','Task details')),
+          !task ? h('details', { style: { marginBottom: '4px' } },
+            h('summary', { className: 'dbte-meta' }, tr('从内置场景模板填充', 'Fill from built-in template')),
+            h('div', { className: 'dbte-template-grid' }, builtinTemplates().map(function (tpl) {
+              return h('button', {
+                type: 'button', key: tpl.id, className: 'dbte-template-card',
+                onClick: function () { setDraft(taskDraft(tpl)) },
+              }, h('strong', null, tpl.title), h('span', { className: 'dbte-meta' }, tpl.description))
+            }))) : null,
           inputField(tr('名称','Name'), value.title, change('title'), { ...fieldState('name'), autoFocus: true, required: true, minLength: 2, maxLength: 80 }),
           field(tr('描述','Description'), h('textarea', { className: 'dbte-input', rows: 2, value: value.description,
             maxLength: 2000, onChange: function (event) { change('description')(event.target.value) } })),
           inputField(tr('标签（用逗号分隔）','Tags (comma separated)'), value.tags, change('tags'), { ...fieldState('tags'), maxLength: 250 })),
+        h('details', { className: 'dbte-form-block', open: (value.inputs?.length ?? 0) > 0 || undefined },
+          h('summary', null, tr('运行参数（可选）', 'Runtime inputs (optional)'), value.inputs?.length ? ' · ' + value.inputs.length : ''),
+          h('p', { className: 'dbte-meta', style: { margin: '4px 0 8px' } }, tr('在步骤指令中用 {{key}} 引用。参数值仅作为不可信用户数据传给 Agent。', 'Reference with {{key}} in step instructions. Values are passed as untrusted user data.')),
+          (value.inputs || []).map(function (inp, idx) {
+            function patchInput(patch) {
+              change('inputs')(value.inputs.map(function (cur, pos) { return pos === idx ? { ...cur, ...patch } : cur }))
+            }
+            return h('div', { key: idx, className: 'dbte-input-spec' },
+              h('div', { className: 'dbte-field-row' },
+                inputField(tr('键名 (key)', 'Key'), inp.key ?? '', function (v) { patchInput({ key: v }) }, { placeholder: 'target_file', maxLength: 32 }),
+                inputField(tr('显示名', 'Label'), inp.label ?? '', function (v) { patchInput({ label: v }) }, { maxLength: 40 }),
+                inputField(tr('默认值', 'Default value'), inp.defaultValue ?? '', function (v) { patchInput({ defaultValue: v }) }, { maxLength: 500 })),
+              h('div', { className: 'dbte-head' },
+                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                  h('input', { type: 'checkbox', checked: inp.required !== false, onChange: function (e) { patchInput({ required: e.target.checked }) } }),
+                  tr('必填', 'Required')),
+                h('span', { className: 'dbte-spacer' }),
+                button(tr('移除参数', 'Remove input'), function () {
+                  change('inputs')(value.inputs.filter(function (_, pos) { return pos !== idx }))
+                }, { 'data-variant': 'ghost' })))
+          }),
+          button(tr('添加运行参数', 'Add runtime input'), function () {
+            change('inputs')((value.inputs || []).concat({ key: 'param_' + ((value.inputs?.length || 0) + 1), label: tr('参数', 'Input'), required: false, defaultValue: '' }))
+          }, { disabled: (value.inputs?.length || 0) >= 5 })),
         h('fieldset', { className: 'dbte-form-block', disabled: busy[0] || archived },
           h('legend', null, tr('步骤','Steps')),
           value.steps.map(function (step, index) {
@@ -3119,6 +3752,7 @@ window.__ModuleLoader__.load({
                 ['safe_retry', tr('可安全重试（safe_retry）','Safe to retry (safe_retry)')],
                 ['manual_only', tr('仅人工处理（manual_only）','Manual only (manual_only)')],
               ], function (next) { changeStep(index, 'retryPolicy', next) }),
+              h('p', { className: 'dbte-policy-hint' }, retryPolicyHelp(step.retryPolicy ?? 'verify_before_retry')),
               h('div', { className: 'dbte-head' },
                 button(tr('上移','Move up'), function () { move(index, -1) }, { disabled: index === 0, 'aria-label': prefix + ' ' + tr('上移','Move up') }),
                 button(tr('下移','Move down'), function () { move(index, 1) },
@@ -3141,8 +3775,31 @@ window.__ModuleLoader__.load({
           button(tr('预览下次时间','Preview next occurrence'), previewDraft, { disabled:busy[0] || draftPreview[0]?.busy }),
           draftPreview[0]?.result ? h(SchedulePreview, { data:draftPreview[0].result }) : null,
           draftPreview[0]?.error ? h('p', { role:'alert' }, draftPreview[0].error) : null) : null,
-        h('button', { type: 'submit', className: 'dbte-btn', disabled: busy[0] || archived || !!diff || conflict[0] },
-          busy[0] ? tr('保存中…','Saving…') : tr('保存任务','Save task')))
+        h('div', { className: 'dbte-head' },
+          h('button', { type: 'submit', className: 'dbte-btn', disabled: busy[0] || archived || !!diff || conflict[0] },
+            busy[0] ? tr('保存中…','Saving…') : tr('保存任务','Save task')),
+          task ? button(tr('另存为新任务', 'Save as new task'), function () {
+            if (pending.current || busy[0]) return
+            var tags = tagsOf(value.tags)
+            if (value.title.trim().length < 2) { message[1](tr('任务名至少需要两个字符。', 'Use at least two characters for the name.')); return }
+            pending.current = true
+            busy[1](true)
+            var cleanSteps = value.steps.map(function (s) {
+              return { title: s.title, instruction: s.instruction, completionCriteria: s.completionCriteria ?? '', required: s.required !== false, ...(s.retryPolicy ? { retryPolicy: s.retryPolicy } : {}) }
+            })
+            requestJson('/task-create', undefined, {
+              session: props.session, requestId: newRecoveryRequestId(),
+              title: value.title, description: value.description, tags: tags,
+              ...(value.inputs?.length ? { inputs: value.inputs } : {}),
+              steps: cleanSteps,
+            }).then(function (created) {
+              dirty.current = false
+              props.setDirty(false)
+              props.onSaved(created.taskId)
+            }).catch(function (error) {
+              message[1](errorText(error))
+            }).finally(function () { pending.current = false; busy[1](false) })
+          }, { disabled: busy[0] }) : null))
     }
 
     function EditTaskView(props) {
@@ -3359,12 +4016,21 @@ window.__ModuleLoader__.load({
         readError(snapshot, loaded[1]),
         !data ? snapshot.phase === 'loading' ? h('p', { role: 'status' }, tr('读取运行记录…','Loading runs…')) : null
           : data.items.length === 0 ? h('p', null, tr('没有匹配的运行。','No matching runs.')) :
-            h('ul', { className: 'dbte-steps dbte-history' }, data.items.map(function (item) {
-              return h('li', { key: item.runId }, button(item.title + ' · ' + runLabel(item) + ' · ' + item.runId,
-                function () { props.onOpen(item, values) }), h('p', { className: 'dbte-meta' },
-                values.day === 'today' ? tr('完成于 ','Finished ') : tr('创建于 ','Created '),
-                timeView(values.day === 'today' ? item.finishedAt : item.startedAt), ' · ', item.triggerType === 'schedule' ? tr('定时','Schedule') : tr('手动','Manual'),
-                item.resumesRunId ? ' · ' + tr('恢复自 ','Resumed from ') + item.resumesRunId : ''))
+            h('ul', { className: 'dbte-card-list' }, data.items.map(function (item) {
+              return h('li', { key: item.runId, className: 'dbte-history-card' },
+                h('div', { className: 'dbte-head' },
+                  button(item.title || item.taskId, function () { props.onOpen(item, values) }, { 'data-variant': 'ghost', style: { fontWeight: 600, paddingInline: 0 } }),
+                  h('span', { className: 'dbte-spacer' }),
+                  h('span', { className: 'dbte-tag', 'data-tone': statusTone(item.status) }, runLabel(item))),
+                typeof item.progress === 'number' && item.status !== 'succeeded' ? h(Bar, { percent: item.progress }) : null,
+                h('p', { className: 'dbte-meta', style: { margin: 0 } },
+                  values.day === 'today' ? tr('完成于 ','Finished ') : tr('创建于 ','Created '),
+                  timeView(values.day === 'today' ? item.finishedAt : item.startedAt), ' · ',
+                  item.triggerType === 'schedule' ? tr('定时','Schedule') : tr('手动','Manual'),
+                  item.resumesRunId ? ' · ' + tr('恢复自 ','Resumed from ') + item.resumesRunId : '',
+                  ' · ', h('code', { className: 'dbte-id' }, item.runId)),
+                h('div', { className: 'dbte-head' },
+                  button(tr('查看详情', 'View details'), function () { props.onOpen(item, values) })))
             })),
         previous[0].length ? button(tr('上一页','Previous'), function () {
           cursor[1](previous[0].at(-1)); previous[1](previous[0].slice(0, -1))
@@ -3433,8 +4099,9 @@ window.__ModuleLoader__.load({
     }
 
     function BoardPanel(props) {
-      var stack = React.useState({ view: 'list', taskId: undefined, runId: undefined })
+      var stack = React.useState(function () { return { view: readBoardPrefs().lastView || 'list', taskId: undefined, runId: undefined } })
       var route = stack[0]
+      var pendingInputs = React.useState(null)
       var scheduleDirty = React.useRef(false)
       function setScheduleDirty(next) {
         scheduleDirty.current = next
@@ -3442,6 +4109,10 @@ window.__ModuleLoader__.load({
       }
       function setRoute(next) {
         if (scheduleDirty.current && !window.confirm(tr('放弃未保存的定时修改？','Discard unsaved schedule changes?'))) return
+        if (['overview', 'list', 'schedules', 'history', 'attention', 'notifications'].includes(next.view)) {
+          writeBoardPrefs({ lastView: next.view })
+        }
+        pendingInputs[1](null)
         stack[1](next)
       }
       var listFilter = React.useState({ status: '', query: '', pages: 1 })
@@ -3557,9 +4228,9 @@ window.__ModuleLoader__.load({
       var submitting = React.useRef(false)
       var recoveryRequest = React.useRef(null)
       var startRequest = React.useRef(null)
-      function queueAction(action, subject) {
+      function queueAction(action, subject, runtimeInputs) {
         if (submitting.current || busy[0]) return
-        var key = 'dbte-execution:' + JSON.stringify([props.session, action, subject.taskId, subject.runId, subject.revision])
+        var key = 'dbte-execution:' + JSON.stringify([props.session, action, subject.taskId, subject.runId, subject.revision, runtimeInputs || null])
         var requestId = savedRecoveryRequest(key)
           || (startRequest.current?.key === key ? startRequest.current.id : newRecoveryRequestId())
         startRequest.current = { key: key, id: requestId }
@@ -3570,9 +4241,11 @@ window.__ModuleLoader__.load({
         requestJson('/action', undefined, {
           action: action, session: props.session, taskId: subject.taskId, runId: subject.runId,
           expectedRevision: subject.revision, requestId: requestId, confirmed: action === 'dispatch-run',
+          ...(runtimeInputs !== undefined ? { runtimeInputs: runtimeInputs } : {}),
         }).then(function (result) {
           saveRecoveryRequest(key, undefined)
           startRequest.current = null
+          pendingInputs[1](null)
           setNotice({ kind: 'ok', text: result.status === 'queued' ? dispatchLabel(result.dispatch?.status) : tr('已找到原运行。', "Original run found.") })
           setRoute({ view: 'run', taskId: result.taskId, runId: result.runId })
           refresh()
@@ -3584,6 +4257,27 @@ window.__ModuleLoader__.load({
           setNotice({ kind: 'error', text: errorText(error) })
           if (error.code === 'TASK_REVISION_CONFLICT') refresh()
         }).finally(function () { submitting.current = false; setBusy(false) })
+      }
+
+      function requestStartRun(task, initialValues) {
+        if (task.inputs && task.inputs.length > 0) {
+          pendingInputs[1]({ task: task, initialValues: initialValues || null })
+          return
+        }
+        queueAction('start-run', task)
+      }
+
+      function rerunFromRun(run) {
+        if (busy[0]) return
+        requestJson('/task', { session: props.session, taskId: run.taskId }).then(function (detail) {
+          if (!detail.task || detail.task.status !== 'active') {
+            setNotice({ kind: 'error', text: tr('当前任务已暂停或归档，无法再次运行。', 'Task is paused or archived and cannot run again.') })
+            return
+          }
+          requestStartRun(detail.task, run.runtimeInputs || null)
+        }).catch(function (error) {
+          setNotice({ kind: 'error', text: errorText(error) })
+        })
       }
 
       function resumeRun(run, preview, confirmed) {
@@ -3641,6 +4335,10 @@ window.__ModuleLoader__.load({
           onBack: function () {
             setRoute(route.back ?? (route.attention ? { view: 'attention' } : { view: 'detail', taskId: route.taskId }))
           },
+          onOpenTask: function (taskId) {
+            setRoute({ view: 'detail', taskId: taskId, back: route })
+          },
+          onRerun: rerunFromRun,
           onResumeRun: resumeRun,
           onOpenRun: function (runId) {
             setRoute({ view: 'run', taskId: route.taskId, runId: runId })
@@ -3660,9 +4358,10 @@ window.__ModuleLoader__.load({
           onEdit: function (task) { setRoute({ view: 'edit', taskId: task.taskId, back: route }) },
           onCopy: function (task) { manageTask(task, 'copy-task') },
           onFavorite: function (task) { manageTask(task, 'set-favorite') },
+          onNotice: function (text) { setNotice({ kind: 'ok', text: text }) },
           onHistory: function (id) { navigate('history', { taskId: id }) },
           onAction: runAction,
-          onStartRun: function (task) { queueAction('start-run', task) },
+          onStartRun: function (task) { requestStartRun(task) },
           onChanged: refresh,
           onOpenRun: function (runId) {
             setRoute({ view: 'run', taskId: route.taskId, runId: runId })
@@ -3678,6 +4377,7 @@ window.__ModuleLoader__.load({
         body = h(DiagnosticsView, { session: props.session, reloadToken: reloadToken })
       } else if (route.view === 'create' || route.view === 'edit') {
         body = h(route.view === 'create' ? CreateTaskView : EditTaskView, { session: props.session, taskId: route.taskId,
+          initialTemplate: route.template,
           setDirty: props.setDirty, onBack: function () { setRoute(route.back ?? { view: 'list' }) },
           onSaved: function (taskId, scheduleError) {
             setNotice(scheduleError ? { kind: 'error', text: scheduleError } : { kind: 'ok', text: tr('任务已保存','Task saved') })
@@ -3707,8 +4407,9 @@ window.__ModuleLoader__.load({
           schedulesOnly: route.view === 'schedules',
           busy: busy[0],
           onCreate: function () { setRoute({ view: 'create', back: route }) },
+          onCreateTemplate: function (tpl) { setRoute({ view: 'create', template: tpl, back: route }) },
           onFavorite: function (task) { manageTask(task, 'set-favorite') },
-          onStartRun: function (task) { queueAction('start-run', task) },
+          onStartRun: function (task) { requestStartRun(task) },
           session: props.session,
           reloadToken: reloadToken,
           onOpenTask: function (taskId) {
@@ -3743,6 +4444,11 @@ window.__ModuleLoader__.load({
                 { key: tab[0], 'aria-pressed': route.view === tab[0],
                   'data-count':tab[0] === 'attention' ? props.count : undefined }) }))
           : null,
+        pendingInputs[0] ? h(RuntimeInputsPrompt, {
+          task: pendingInputs[0].task, initialValues: pendingInputs[0].initialValues, busy: busy[0],
+          onCancel: function () { pendingInputs[1](null) },
+          onSubmit: function (vals) { queueAction('start-run', pendingInputs[0].task, vals) },
+        }) : null,
         body,
         h(
           'details',
@@ -3754,13 +4460,8 @@ window.__ModuleLoader__.load({
     }
 
     function BoardDock(props) {
-      var wide = React.useState(false)
+      var wide = React.useState(function () { return readBoardPrefs().wide })
       var badge = React.useState(null)
-      React.useEffect(function () {
-        if (!badge[0]) return
-        var timer = setTimeout(function () { badge[1](null) }, 60000)
-        return function () { clearTimeout(timer) }
-      }, [badge[0]])
       var panelId = React.useId()
       var panelRef = React.useRef(null)
       var trigger = React.useRef(null)
@@ -3775,12 +4476,70 @@ window.__ModuleLoader__.load({
       var detected = detectSessionId(props)
       var activeOverride = override[0] && override[0].forDetected === detected ? override[0].value : ''
       var sessionId = activeOverride || detected || savedSession[0]
-      var attentionCount = badge[0]?.session === sessionId && badge[0]?.count > 0 &&
-        Date.now() - badge[0].at < 60000 ? badge[0].count : undefined
-      function updateBadge(count) {
-        badge[1](Number.isSafeInteger(count) ? { session:sessionId, count:count, at:Date.now() } : null)
+      var attentionCount = badge[0]?.session === sessionId && badge[0]?.count > 0 ? badge[0].count : undefined
+      var hasRunning = badge[0]?.session === sessionId && badge[0]?.running > 0 && !attentionCount
+      function updateBadge(count, running) {
+        badge[1](function (prev) {
+          if (count === null) return null
+          var nextCount = Number.isSafeInteger(count) ? count : (prev?.session === sessionId ? prev.count : 0)
+          var nextRun = Number.isSafeInteger(running) ? running : (prev?.session === sessionId ? prev.running : 0)
+          return { session: sessionId, count: nextCount, running: nextRun, at: Date.now() }
+        })
       }
       var hasManualSession = Boolean(activeOverride || (!detected && savedSession[0]))
+
+      // REQ-01: lightweight background summary badge probe when board is closed and document is visible.
+      React.useEffect(function () {
+        if (!sessionId || isOpen || typeof document === 'undefined' || document.visibilityState !== 'visible') return
+        var cancelled = false
+        var controller = null
+        var timer
+        var failures = 0
+        function schedule(hasActive, refreshSeconds) {
+          clearTimeout(timer)
+          if (cancelled || document.visibilityState !== 'visible') return
+          if (failures > 0) {
+            var backoff = Math.min(300000, 60000 * Math.pow(2, failures - 1))
+            timer = setTimeout(probe, backoff)
+          } else if (hasActive) {
+            timer = setTimeout(probe, Math.max(15000, (refreshSeconds || 30) * 1000))
+          }
+        }
+        function probe() {
+          clearTimeout(timer)
+          if (cancelled || controller || document.visibilityState !== 'visible') return
+          controller = new AbortController()
+          requestJson('/overview', { session: sessionId, timeZone: localZone(), summary: '1' }, undefined, controller.signal)
+            .then(function (data) {
+              if (cancelled) return
+              failures = 0
+              if (data && data.counts) {
+                badge[1]({ session: sessionId, count: Number(data.counts.attention) || 0, running: Number(data.counts.running) || 0, at: Date.now() })
+              }
+              schedule(Boolean(data?.hasActiveRuns), data?.boardRefreshSeconds)
+            })
+            .catch(function () {
+              if (cancelled) return
+              failures += 1
+              schedule(false)
+            })
+            .finally(function () { controller = null })
+        }
+        function onVis() {
+          if (document.visibilityState === 'visible') probe()
+          else clearTimeout(timer)
+        }
+        window.addEventListener?.('focus', probe)
+        document.addEventListener?.('visibilitychange', onVis)
+        probe()
+        return function () {
+          cancelled = true
+          clearTimeout(timer)
+          controller?.abort()
+          window.removeEventListener?.('focus', probe)
+          document.removeEventListener?.('visibilitychange', onVis)
+        }
+      }, [sessionId, isOpen])
 
       React.useEffect(function () {
         var panel = panelRef.current
@@ -3870,7 +4629,8 @@ window.__ModuleLoader__.load({
             popoverTarget: panelId,
             'aria-expanded': isOpen,
             'data-count':attentionCount,
-            'aria-label':attentionCount ? tr('任务，待处理 ','Tasks, needs attention ') + attentionCount : undefined,
+            'data-running': hasRunning ? 'true' : undefined,
+            'aria-label':attentionCount ? tr('任务，待处理 ','Tasks, needs attention ') + attentionCount : hasRunning ? tr('任务，有运行中任务','Tasks, runs active') : undefined,
             'data-active': isOpen ? 'true' : 'false',
           },
           tr('📋 任务','📋 Tasks'),
@@ -3900,8 +4660,11 @@ window.__ModuleLoader__.load({
                       hasManualSession ? tr('上次手动会话','Saved session') : tr('当前会话','Current session')) +
                       ' · …' + sessionId.slice(-6)),
                     h('code', null, sessionId)) : null,
-                  button(wide[0] ? tr('紧凑','Compact') : tr('展开','Expand'), function () { wide[1](!wide[0]) },
-                    { 'aria-pressed':wide[0] }),
+                  button(wide[0] ? tr('紧凑','Compact') : tr('展开','Expand'), function () {
+                    var next = !wide[0]
+                    writeBoardPrefs({ wide: next })
+                    wide[1](next)
+                  }, { 'aria-pressed':wide[0] }),
                   sessionId ? button(picking[0] ? tr('取消切换','Cancel switch') : tr('切换会话','Switch session'),
                     function () { changeSession() }) : null,
                   hasManualSession ? button(tr('清除手动会话','Clear manual session'), function () { changeSession('') }) : null,
